@@ -143,6 +143,25 @@ def test_only_finished_sessions_are_asked_and_a_licence_answer_stops_the_run(set
         assert conn.execute("SELECT COUNT(*) FROM day WHERE date = '2026-11-30'").fetchone()[0] == 0
 
 
+def test_a_session_with_a_member_that_could_not_be_reached_is_not_counted_as_whole(settings):
+    class Flaky(Feed):
+        down = True
+
+        def ask(self, command, timeout=30.0, tries=3):
+            if self.down and command.startswith("akdk,ZRY,"):
+                self.calls.append(command)
+                raise takas.TakasError("timed out")
+            return super().ask(command, timeout, tries)
+
+    feed = Flaky(book_for(DAY))
+    out = akd.fetch_day(settings, DAY, feed)
+    assert out["failed"] >= 1 and out["incomplete"] and "unbalanced" not in out             # asked again through the stocks that did not balance
+    assert akd.status(settings)["sessions"] == 0 and akd._pending(settings, [DAY]) == [DAY]       # no window is built on a partial table
+    feed.down = False
+    out = akd.fetch_day(settings, DAY, feed)                                                      # the next run asks only the member that failed
+    assert (out["asked"], out["failed"], out["unbalanced"]) == (1, 0, 0) and akd.status(settings)["sessions"] == 1
+
+
 def test_a_weekday_without_trading_is_remembered_once_it_is_old_enough(settings):
     feed = Feed({})
     out = akd.fetch_day(settings, date(2026, 10, 29), feed)                       # a public holiday

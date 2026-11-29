@@ -259,7 +259,9 @@ def fetch_day(settings: Settings, day: date, feed=None) -> dict:
                 _ask(conn, feed, day, sorted(missing), stats, workers)
             elif not fixed:
                 break
-        if not stats["aborted"]:
+        if stats["failed"] and not stats["aborted"]:    # a member could not be reached: the session is not whole, the next run asks again
+            stats.update(published=True, incomplete=True)
+        elif not stats["aborted"]:
             brokers, symbols, lots, value = conn.execute(
                 "SELECT COUNT(DISTINCT broker), COUNT(DISTINCT symbol), SUM(buy_lots), SUM(buy_value) FROM trade WHERE date = ?", (d,)).fetchone()
             gaps = unbalanced(conn, day)
