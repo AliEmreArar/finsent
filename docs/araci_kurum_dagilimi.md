@@ -51,7 +51,7 @@ Takas verisinin geldiği girişsiz WebSocket (bkz. [takas_sinyalleri.md](takas_s
 
 **Kurallar** (takas modülününkiler; veri başkasının ücretsiz hizmeti): dürüst User-Agent, giriş yapılmaz, hiçbir koruma aşılmaz; istekler aralıklıdır (varsayılan 0,5 sn, en çok iki bağlantı); yanıtlanan her (gün, kurum) kaydedilir ve bir daha sorulmaz; art arda 15 hata olursa iş durur.
 
-**Yalnızca bitmiş seanslar istenir.** Kaynak, gün içindeki canlı veri için `{"needLicence": true}` yanıtını veriyor. Günün tablosu kapanış seansı bittikten sonra (İstanbul saatiyle 18:45) istenir; bu yanıt gelirse iş orada durur, yeniden denenmez, başka bir yoldan da istenmez.
+**Yalnızca bitmiş seanslar istenir.** Kaynak, gün içindeki canlı veri için `{"needLicence": true}` yanıtını veriyor. Günün tablosu kapanış seansı bittikten sonra (İstanbul saatiyle 18:45) istenir; bu yanıt gelirse iş orada durur, yeniden denenmez, başka bir yoldan da istenmez. Kaynak aynı akşam da lisans isterse (bir işlem gününde henüz denenmedi) o gün, son beş işlem gününe bakan ertesi günkü çalışmada alınır.
 
 ### Tablo kendini doğrular
 
