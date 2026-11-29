@@ -318,6 +318,7 @@ async function pageStock(v, sym) {
     </div>
     <div class="card reveal" id="fc-card" style="margin-top:16px;animation-delay:.08s"><div class="card-head"><h2>Sırada ne olabilir?</h2><span class="hint">Tüm BIST verisiyle eğitilmiş model · kalibre olasılıklar</span></div><div id="fc-model"></div><div id="fc">${skel(150)}</div></div>
     <div class="card reveal" id="tk-card" style="margin-top:16px;animation-delay:.09s"><div class="card-head"><h2>Takas: hisse kimde duruyor?</h2><span class="hint"></span></div><div id="tk">${skel(220)}</div></div>
+    <div class="card reveal" id="akd-card" style="margin-top:16px;animation-delay:.095s"><div class="card-head"><h2>Aracı kurum dağılımı: kim aldı, kim sattı?</h2><span class="hint"></span></div><div id="akd">${skel(220)}</div></div>
     <div class="card reveal" id="fh-card" style="margin-top:16px;animation-delay:.1s"><div class="card-head"><h2>Bu hisseyi tutan fonlar</h2><span class="hint"></span></div><div id="fh">${skel(160)}</div></div>
     <div class="grid g-2" style="margin-top:16px">
       <div class="card reveal" style="animation-delay:.1s"><div class="card-head"><h2>Yapay zekâ yorumu</h2><button class="btn" id="ins-go">
@@ -397,6 +398,7 @@ async function pageStock(v, sym) {
     document.querySelectorAll('#soc-go, #ins-go').forEach((b) => b.closest('.grid')?.remove());
     document.getElementById('sig')?.closest('.grid')?.remove();
     document.getElementById('tk-card')?.remove();
+    document.getElementById('akd-card')?.remove();
     document.getElementById('fh-card')?.remove();
     if (GOLD_FC.has(sym)) {
       $('#gold-card').insertAdjacentHTML('beforebegin', `<div class="card reveal" id="gfc-card" style="margin-top:16px"><div class="card-head"><h2>Sırada ne olabilir?</h2>
@@ -409,6 +411,7 @@ async function pageStock(v, sym) {
   loadForecast(sym);
   window.loadModelRank?.(sym);
   window.loadTakas?.(sym);
+  window.loadAkd?.(sym);
   window.loadFundHolders?.(sym);
   loadNewsAlert(sym);
   loadSocial(sym);
@@ -1158,7 +1161,7 @@ async function initSearch() {
 const ROUTES = { piyasa: pageMarket, hisse: pageStock, cift: (v, a) => pagePair(v, a, location.hash.split('/')[3]), bildirimler: (v, a) => pageNews(v, a), sinyaller: pageSignals, analiz: pageAnalyze, sistem: pageSystem,
   strateji: (v, a) => window.pageLab(v, a), stratejiler: (v) => window.pageStrategies(v),
   portfoy: (v, a) => window.pagePaper(v, a),
-  model: (v) => window.pageModel(v), takas: (v, a) => window.pageTakas(v, a), fonlar: (v, a) => window.pageFunds(v, a) };
+  model: (v) => window.pageModel(v), takas: (v, a) => window.pageTakas(v, a), akd: (v, a) => window.pageAkd(v, a), fonlar: (v, a) => window.pageFunds(v, a) };
 async function route() {
   const [, name = 'piyasa', arg] = location.hash.split('/');
   const page = ROUTES[name] || pageMarket;

@@ -224,6 +224,38 @@ check('fund holdings: lots of an earlier report are restated in the shares of a 
     eq($F::restate(0, 0), 1.0);                                // a zero is no factor
 });
 
+check('broker distribution: totals, lots that changed hands, net buyers and sellers', function () {
+    $A = \FinSent\Controllers\AkdController::class;
+    // four members in one stock: whatever one buys another sells (lots bought = lots sold = 1,000)
+    $rows = [
+        ['broker' => 'AAA', 'name' => 'A Yatırım', 'buy_lots' => 700, 'sell_lots' => 100, 'buy_value' => 7000, 'sell_value' => 1010],
+        ['broker' => 'BBB', 'name' => 'B Yatırım', 'buy_lots' => 200, 'sell_lots' => 500, 'buy_value' => 2000, 'sell_value' => 5050],
+        ['broker' => 'CCC', 'name' => null, 'buy_lots' => 100, 'sell_lots' => 400, 'buy_value' => 1000, 'sell_value' => 4040],
+        ['broker' => 'DDD', 'name' => 'D Yatırım', 'buy_lots' => 50, 'sell_lots' => 50, 'buy_value' => 500, 'sell_value' => 505],   // both sides, no net
+    ];
+    $s = $A::summarise($rows);
+    $t = $s['totals'];
+    eq($t['lots'], 1050.0);
+    eq($t['value'], 10500.0);
+    eq($t['members'], 4);
+    eq($t['net_lots'], 600.0);                                 // what the one net buyer took from the two net sellers
+    eq(round($t['net_pct'], 2), 57.14);
+    eq([$t['net_buyers'], $t['net_sellers']], [1, 2]);
+    eq(array_column($s['buyers'], 'broker'), ['AAA']);
+    eq(array_column($s['sellers'], 'broker'), ['BBB', 'CCC']);   // largest net seller first; a member without a net is on neither side
+    eq($s['buyers'][0]['net_lots'], 600.0);
+    eq($s['buyers'][0]['avg_buy'], 10.0);
+    eq($s['sellers'][0]['avg_sell'], 10.1);
+    eq($s['sellers'][1]['name'], 'CCC');                         // a member the list has no name for is shown by its code
+    eq($s['buyers'][0]['net_share_pct'], 100.0);
+    eq($s['sellers'][0]['net_share_pct'], 50.0);
+    eq(round($s['buyers'][0]['share_pct'], 2), 38.10);           // (700 + 100) of the 2,100 lots on both sides
+    eq($t['top5_buy_pct'], 100.0);
+    eq($A::summarise([])['totals']['net_pct'], null);            // nothing traded: no shares, and no division by zero
+    eq(count($A::summarise($rows, 1)['sellers']), 1);
+    eq(in_array(21, $A::WINDOWS, true), true);
+});
+
 check('agent context from the Funds pages is checked before it reaches the prompt', function () {
     $A = \FinSent\Controllers\AgentController::class;
     eq($A::fundContext(['fund' => 'ak3', 'fund_company' => 'azimut', 'fund_basket' => [['code' => 'gsp', 'weight' => '2'], ['code' => 'tı2'], ['code' => 'ABC', 'weight' => -1], 'x']]),
