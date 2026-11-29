@@ -36,11 +36,12 @@ final class AkdController
 
     /**
      * The window asked for (?w=1|5|21|63, a week when none is given) with the sessions it covers.
+     * The assistant's tools pass the window themselves.
      * @return array{window_days:int,sessions:int,first_date:string,last_date:string}
      */
-    private static function window(): array
+    private static function window(?int $days = null): array
     {
-        $w = Http::intQuery('w', 5, 1, 63);
+        $w = $days ?? Http::intQuery('w', 5, 1, 63);
         $row = in_array($w, self::WINDOWS, true) ? Db::one('SELECT window_days, sessions, first_date, last_date FROM akd_windows WHERE window_days = ?', [$w]) : null;
         if (!$row) {
             throw new HttpError(404, 'bu dönem için aracı kurum dağılımı yok');
@@ -103,13 +104,13 @@ final class AkdController
     }
 
     /** GET /api/akd/{symbol}?w=5 @return array<string,mixed> */
-    public static function show(string $symbol): array
+    public static function show(string $symbol, ?int $days = null): array
     {
         $symbol = Http::symbol($symbol);
         if (!self::ready()) {
             throw new HttpError(404, 'Aracı kurum dağılımı henüz yüklenmedi');
         }
-        $w = self::window();
+        $w = self::window($days);
         $rows = Db::all(
             'SELECT f.broker, COALESCE(b.name, f.broker) AS name, f.buy_lots, f.sell_lots, f.buy_value, f.sell_value
                FROM akd_flows f LEFT JOIN brokers b ON b.code = f.broker
@@ -164,13 +165,13 @@ final class AkdController
     }
 
     /** GET /api/akd/broker/{code}?w=5: what one member bought and sold. @return array<string,mixed> */
-    public static function broker(string $code): array
+    public static function broker(string $code, ?int $days = null): array
     {
         $code = mb_strtoupper(trim($code));
         if (!preg_match('/^[\p{L}0-9]{2,8}$/u', $code) || !self::ready()) {
             throw new HttpError(404, 'kurum bulunamadı');
         }
-        $w = self::window();
+        $w = self::window($days);
         $days = $w['window_days'];
         $info = Db::one('SELECT code, name, kind FROM brokers WHERE code = ?', [$code]) ?? ['code' => $code, 'name' => $code, 'kind' => 'broker'];
         $rows = Db::all(

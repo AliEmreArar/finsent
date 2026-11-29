@@ -80,7 +80,14 @@ final class AgentTools
             $fn('get_saved_strategies', 'The user\'s saved Strategy Lab strategies with their last backtest summary (period, CAGR, buy-and-hold CAGR, max drawdown, Sharpe, trades).', []),
             $fn('get_paper_portfolio', 'The user\'s virtual (paper) portfolios: value, P&L, cash and positions.', []),
             $fn('market_overview', 'BIST 100 level and change, breadth, top movers and the latest AI market brief.', []),
-            $fn('get_takas', 'Custody ("takas") holdings of a stock: which brokers / custodians hold it, their share of the lots in custody and how it changed over 1 day / week / month / 3 months, the foreign-custody share and its history, concentration. Use for "takas", "kim topluyor", "yabancı oranı", "aracı kurum dağılımı", "kimde" questions. Custody reflects trades two days later (T+2) and includes transfers; "foreign" custody accounts may hold locals trading from abroad.', ['symbol' => $sym], ['symbol']),
+            $fn('get_takas', 'Custody ("takas") holdings of a stock: which brokers / custodians hold it, their share of the lots in custody and how it changed over 1 day / week / month / 3 months, the foreign-custody share and its history, concentration. Use for "takas", "kim topluyor", "yabancı oranı", "kimde duruyor" questions; for who bought and sold on given days use get_akd. Custody reflects trades two days later (T+2) and includes transfers; "foreign" custody accounts may hold locals trading from abroad.', ['symbol' => $sym], ['symbol']),
+            $fn('get_akd', 'Broker distribution ("aracı kurum dağılımı", AKD) of a stock: which exchange members were the largest net buyers and net sellers over the last 1, 5, 21 or 63 sessions, their net lots and value, average buy / sell price, how much of the trading changed hands between members and how concentrated each side was, plus the leading buyer and seller of each recent session. Use for "kim alıyor", "kim satıyor", "aracı kurum dağılımı", "AKD", "hangi kurum topluyor" questions. A member\'s trades are the sum of all its clients: they do not say who the buyer is or why. Custody (get_takas) shows where the shares sit two days later.', [
+                'symbol' => $sym, 'window' => ['type' => 'integer', 'description' => 'sessions: 1 (a day), 5 (a week, default), 21 (a month) or 63 (three months)'],
+            ], ['symbol']),
+            $fn('get_broker_trades', 'What one brokerage house (exchange member) bought and sold over the last 1, 5, 21 or 63 sessions: its total buys and sells and the stocks it bought and sold most on a net basis, with each net position as a share of the stock\'s trading. Use for "X kurumu ne alıyor / ne satıyor" questions.', [
+                'broker' => ['type' => 'string', 'description' => 'member code (e.g. YKR, MLB) or part of its name (e.g. "Yapı Kredi", "Bank of America")'],
+                'window' => ['type' => 'integer', 'description' => 'sessions: 1, 5 (default), 21 or 63'],
+            ], ['broker']),
             $fn('get_model_basket', 'The walk-forward ranking model\'s basket: the 20 stocks it currently holds (chosen every 20 sessions among the 200 most traded), the stocks it ranks lowest today ("avoid"), and the out-of-sample evidence since 2017 (excess over the equal-weight universe after costs, years ahead, drawdown, USD returns, known limits). With `symbol`, also that stock\'s rank today. Use for "model sepeti", "hangi hisseler", "model ne diyor", "sepette mi" questions. Always state the limits; this is a historical test, not advice.', [
                 'symbol' => ['type' => 'string', 'description' => 'optional: BIST ticker to look up in the ranking'],
             ]),
@@ -150,6 +157,8 @@ final class AgentTools
             'backtest_strategy' => self::backtest($sym(), $a),
             'market_overview' => self::overview(),
             'get_takas' => self::takas($sym()),
+            'get_akd' => self::akd($sym(), $a),
+            'get_broker_trades' => self::brokerTrades($a),
             'get_model_basket' => self::modelBasket(isset($a['symbol']) && $a['symbol'] ? $sym() : null),
             'funds_overview' => FundTools::overview(),
             'search_funds' => FundTools::search($a),
@@ -170,6 +179,57 @@ final class AgentTools
     }
 
     /** @return array<string,mixed> */
+    /** A window in sessions as the assistant gave it, or null for the default. */
+    private static function akdWindow(array $a): ?int
+    {
+        $w = (int) ($a['window'] ?? 0);
+        return in_array($w, \FinSent\Controllers\AkdController::WINDOWS, true) ? $w : null;
+    }
+
+    private static function akd(string $symbol, array $a): array
+    {
+        $d = \FinSent\Controllers\AkdController::show($symbol, self::akdWindow($a));
+        $t = $d['totals'];
+        $row = fn(array $r) => ['member' => $r['name'], 'net_lots' => round($r['net_lots']), 'net_value_tl' => round($r['net_value']),
+            'avg_buy' => self::r($r['avg_buy']), 'avg_sell' => self::r($r['avg_sell']),
+            'share_of_lots_that_changed_hands_pct' => self::r($r['net_share_pct'], 1), 'share_of_trading_pct' => self::r($r['share_pct'], 1)];
+        return [
+            'symbol' => $symbol, 'sessions' => $d['window']['sessions'], 'from' => $d['window']['first_date'], 'to' => $d['window']['last_date'],
+            'traded_value_tl' => round($t['value']), 'traded_lots' => round($t['lots']), 'members' => $t['members'],
+            'changed_hands_between_members_pct' => self::r($t['net_pct'], 1),
+            'top5_net_buyers_share_pct' => self::r($t['top5_buy_pct'], 0), 'top5_net_sellers_share_pct' => self::r($t['top5_sell_pct'], 0),
+            'net_buyers' => $t['net_buyers'], 'net_sellers' => $t['net_sellers'],
+            'largest_net_buyers' => array_map($row, array_slice($d['buyers'], 0, 8)),
+            'largest_net_sellers' => array_map($row, array_slice($d['sellers'], 0, 8)),
+            'recent_sessions' => array_map(fn(array $h) => ['date' => $h['trade_date'], 'traded_value_tl' => round((float) $h['value']),
+                'leading_buyer' => $h['top_buyer_name'], 'leading_buyer_net_tl' => $h['top_buyer_value'] !== null ? round((float) $h['top_buyer_value']) : null,
+                'leading_seller' => $h['top_seller_name'], 'leading_seller_net_tl' => $h['top_seller_value'] !== null ? round((float) $h['top_seller_value']) : null],
+                array_slice(array_reverse($d['history']), 0, 6)),
+            'note' => $d['note'] . ' Bir kurumun net alımı tek başına al/sat sinyali değildir; bu veriyle yapılmış bir getiri sınaması yok.',
+        ];
+    }
+
+    private static function brokerTrades(array $a): array
+    {
+        $q = trim((string) ($a['broker'] ?? ''));
+        if ($q === '') {
+            throw new HttpError(422, 'kurum adı ya da kodu gerekli');
+        }
+        $hit = Db::one('SELECT code FROM brokers WHERE code = ?', [mb_strtoupper($q)])
+            ?? Db::one('SELECT code FROM brokers WHERE name LIKE ? ORDER BY CHAR_LENGTH(name) LIMIT 1', ['%' . $q . '%']);
+        if (!$hit) {
+            throw new HttpError(404, "\"$q\" adında bir kurum bulunamadı");
+        }
+        $d = \FinSent\Controllers\AkdController::broker((string) $hit['code'], self::akdWindow($a));
+        $row = fn(array $r) => ['symbol' => $r['symbol'], 'company' => $r['title'], 'net_value_tl' => round((float) $r['net_value']), 'net_lots' => round((float) $r['net_lots']),
+            'net_as_share_of_stock_trading_pct' => self::r((float) $r['volume_pct'], 1), 'share_of_stock_trading_pct' => self::r((float) $r['share_pct'], 1)];
+        return ['member' => $d['broker']['name'], 'code' => $d['broker']['code'], 'sessions' => $d['window']['sessions'],
+                'from' => $d['window']['first_date'], 'to' => $d['window']['last_date'], 'stocks_traded' => $d['stocks'],
+                'bought_tl' => round($d['buy_value']), 'sold_tl' => round($d['sell_value']), 'net_tl' => round($d['net_value']),
+                'largest_net_buys' => array_map($row, array_slice($d['bought'], 0, 12)),
+                'largest_net_sells' => array_map($row, array_slice($d['sold'], 0, 12)), 'note' => $d['note']];
+    }
+
     private static function takas(string $symbol): array
     {
         $t = \FinSent\Controllers\TakasController::show($symbol);
