@@ -540,9 +540,9 @@ Kullanıcının isteği: "BIST'in bir açığını yakala, otonom strateji". Ayr
 | Komut | Yanıt |
 |---|---|
 | `takasanaliz,ASELS,20261127` | `p` fiyat, `t` saklamadaki toplam lot, `i[]`: `rc` kurum kodu (`CIY.B`), `a` lot, `dd`/`wd`/`md`/`qd` 1 gün / 1 hafta / 1 ay / 3 ay değişim. İşlem günü değilse ya da sembol yoksa `{}`. Geçmiş en az 2015'e iniyor. |
-| `akdh,ASELS,20261127/to/20261127` | Aracı kurum dağılımı (gün içi alış/satış lotu, net, ortalama maliyet). Tarih aralığı verilebilir. **Kullanılmıyor.** |
-| `akdk,YKR,…/to/…` | Bir kurumun tüm hisselerdeki AKD'si. Kullanılmıyor. |
-| `paragiris` | Tüm hisselerin son gün AKD'si tek yanıtta (4,5 MB). Bazı hisselerde `needLicence` dönüyor (THYAO, AKBNK dahil): **güvenilir değil.** |
+| `akdh,ASELS,20261127/to/20261127` | Bir hissenin aracı kurum dağılımı: kurum başına alış / satış lotu ve tutarı. Tarih aralığı verilirse **aralığın toplamı** döner, gün gün değil. §26'da dengesiz hisseyi çözmek için kullanılıyor. |
+| `akdk,YKR,…/to/…` | Bir kurumun bütün araçlardaki alış / satışı (paylar `KOD.E.BIST`, varantlar `.V.BIST`). §26'nın asıl komutu: bir gün ~90 istekle tam alınıyor. |
+| `paragiris` | Her hissenin sunucuda önbellekte duran **son `akdh` yanıtı** (hangi tarih aralığı sorulduysa o; başkalarının isteğiyle değişir), tek yanıtta 4,6 MB. Gün içinde canlı veri sorulmuş hisselerde `needLicence` kalıyor. **Güvenilir değil, kullanılmıyor.** |
 | `piyasa` | Endeks ve döviz özeti. |
 
 Kurum adları `pipeline/finsent/resources/brokers_tr.json` içinde (113 kod; sitenin kendi etiketleri). `kind`: `foreign` yalnızca kaynağın "Yabancı" diye etiketlediği saklama hesapları (CIY, DBY); `fund` XEM / XYA / XYO.

@@ -331,7 +331,8 @@
     let d;
     try { d = await api(`/takas/broker/${encodeURIComponent(code)}`); } catch (e) { $('#bk').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
     $('#bk-name').textContent = d.broker.name;
-    $('#bk-sub').textContent = `${KIND[d.broker.kind] || ''} · ${d.count} hissede pozisyon · saklamadaki değer ${money(d.value)}`;
+    $('#bk-sub').innerHTML = `${esc(KIND[d.broker.kind] || '')} · ${num(d.count, 0)} hissede pozisyon · saklamadaki değer ${money(d.value)}`
+      + (d.broker.kind === 'broker' ? ` · <a href="#/akd/kurum/${encodeURIComponent(d.broker.code)}" style="color:var(--accent-text)">alım ve satımları →</a>` : '');
     const list = (rows) => (rows.length ? `<div class="rows">${rows.map((x) => `<a class="row" href="#/hisse/${esc(x.symbol)}"><span class="sym">${esc(x.symbol)}</span>
       <span class="name">${esc(cleanTitle(x.title || ''))}</span><span class="num small muted">${share(Number(x.share_pct), 1)}</span>
       <span class="num ${dirCls(Number(x.net_m1))}" style="width:110px;text-align:right">${money(Number(x.net_m1))}</span></a>`).join('')}</div>` : '<div class="empty">Yok</div>');
