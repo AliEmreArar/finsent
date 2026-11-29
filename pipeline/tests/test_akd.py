@@ -21,15 +21,17 @@ def member_reply(deals: dict[str, tuple]) -> str:
     return json.dumps({"gba": sum(v[0] for v in deals.values()), "gsa": sum(v[1] for v in deals.values()), "i": items})
 
 
-def stock_reply(members: list[str]) -> str:
-    return json.dumps({"i": [{"code": f"{m}.B", "tba": 1, "tsa": 1} for m in members]})
+def stock_reply(deals: dict[str, tuple]) -> str:
+    """deals: member -> (lots bought, lots sold, average price)"""
+    return json.dumps({"i": [{"code": f"{m}.B", "tba": b, "tsa": s, "tbv": b * p, "tsv": s * p} for m, (b, s, p) in deals.items()]})
 
 
 class Feed:
     """``book[day][member] = {instrument: (bought, sold, price)}``; a stock's reply lists the members that dealt in it."""
 
-    def __init__(self, book, licence=()):
+    def __init__(self, book, licence=(), stock_view=None):
         self.book, self.licence, self.calls = book, set(licence), []
+        self.stock_view = stock_view or {}          # what a stock's own reply says where it differs from the members' replies
 
     def ask(self, command, timeout=30.0, tries=3):
         self.calls.append(command)
@@ -40,7 +42,8 @@ class Feed:
         members = self.book.get(day, {})
         if kind == "akdk":
             return member_reply(members[who]) if who in members else "{}"
-        dealt = [m for m, deals in members.items() if f"{who}.E.BIST" in deals]
+        dealt = {m: deals[f"{who}.E.BIST"] for m, deals in members.items() if f"{who}.E.BIST" in deals}
+        dealt.update(self.stock_view.get((day, who), {}))
         return stock_reply(dealt) if dealt else "{}"
 
 
@@ -71,8 +74,8 @@ def book_for(day: date, extra=None) -> dict:
 def test_replies_are_read_and_a_licence_request_is_an_error():
     rows = akd.parse_member(member_reply({"THYAO.E.BIST": (700, 100, 300.0), "XYZ.V.BIST": (5, 5, 1.0), "IDLE.E.BIST": (0, 0, 9.0)}))
     assert rows == [("THYAO", 700.0, 100.0, 210_000.0, 30_000.0)]                # shares only, and only where something traded
-    assert akd.parse_member("{}") == [] and akd.parse_stock("{}") == set()
-    assert akd.parse_stock(stock_reply(["YKR", "ZRY"])) == {"YKR", "ZRY"}
+    assert akd.parse_member("{}") == [] and akd.parse_stock("{}") == {}
+    assert akd.parse_stock(stock_reply({"YKR": (5, 1, 2.0), "ZRY": (1, 5, 2.0)})) == {"YKR": (5.0, 1.0, 10.0, 2.0), "ZRY": (1.0, 5.0, 2.0, 10.0)}
     for parse in (akd.parse_member, akd.parse_stock):
         with pytest.raises(akd.LicenceNeeded):
             parse('{"needLicence": true}')
@@ -103,11 +106,20 @@ def test_a_member_the_list_does_not_know_is_found_through_the_stock_that_does_no
     assert out["unbalanced"] == 0 and "akdh,KUCUK,20261127/to/20261127" in feed.calls and "akdk,NEW,20261127/to/20261127" in feed.calls
     with akd.connect(settings, readonly=True) as conn:
         assert conn.execute("SELECT sell_lots FROM trade WHERE broker = 'NEW'").fetchone() == (90.0,)
-    # a gap nobody explains stays on record instead of being hidden
-    odd = book_for(date(2026, 11, 26), {"GRM": {"THYAO.E.BIST": (0, 150, 300.0)}})          # 50 lots short on the sell side
-    out = akd.fetch_day(settings, date(2026, 11, 26), Feed(odd))
-    assert out["unbalanced"] == 1
-    assert akd.status(settings)["sessions_not_balanced"] == 1
+    # a gap nobody explains stays on record instead of being hidden, and the session is looked at again by the next run
+    odd_day = date(2026, 11, 26)
+    odd = book_for(odd_day, {"GRM": {"THYAO.E.BIST": (0, 150, 300.0)}})                     # 50 lots short on the sell side, in both views
+    out = akd.fetch_day(settings, odd_day, Feed(odd))
+    assert out["unbalanced"] == 1 and "repaired" not in out
+    assert akd.status(settings)["sessions_not_balanced"] == 1 and akd._pending(settings, [odd_day, DAY]) == [odd_day]
+    # one member's reply counts a stock twice (seen in the source); the stock's own table balances and replaces its rows
+    twice = Feed(odd, stock_view={("20261126", "THYAO"): {"GRM": (0, 200, 300.0)}})
+    out = akd.fetch_day(settings, odd_day, twice)
+    assert (out["unbalanced"], out["repaired"], out["asked"]) == (0, 1, 0)                  # no member is asked again: one request for the stock
+    with akd.connect(settings, readonly=True) as conn:
+        assert conn.execute("SELECT sell_lots FROM trade WHERE date = '2026-11-26' AND symbol = 'THYAO' AND broker = 'GRM'").fetchone() == (200.0,)
+        assert conn.execute("SELECT SUM(buy_lots) - SUM(sell_lots) FROM trade WHERE date = '2026-11-26'").fetchone() == (0.0,)
+    assert akd.status(settings)["sessions_not_balanced"] == 0 and akd._pending(settings, [odd_day]) == []
 
 
 def test_only_finished_sessions_are_asked_and_a_licence_answer_stops_the_run(settings):

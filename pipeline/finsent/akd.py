@@ -26,8 +26,10 @@ Rules (those of the custody module: the data is somebody else's free service):
 * repeated failures stop the run instead of hammering the server.
 
 A session's table checks itself: every lot bought was sold by someone, so in each stock the
-members' buy lots must equal their sell lots. A stock that does not balance has a member
-missing, and the stock's own distribution is asked once to find it.
+members' buy lots must equal their sell lots. For a stock that does not balance the stock's own
+distribution is asked: it names a member that was not asked yet, and where a member's reply
+miscounts a stock (seen: one stock counted twice in one member's reply) the stock's own table,
+which does balance, replaces that stock's rows.
 
 The figures are licensed market data, as custody is. Personal research is one thing; a product
 that redistributes them needs its own data licence. They are not part of the public snapshot.
@@ -120,9 +122,15 @@ def parse_member(raw: str) -> list[tuple[str, float, float, float, float]]:
     return rows
 
 
-def parse_stock(raw: str) -> set[str]:
-    """A stock's reply -> the codes of the members that dealt in it that day."""
-    return {code for code in (str(it.get("code") or "").split(".")[0].strip() for it in _items(raw)) if code}
+def parse_stock(raw: str) -> dict[str, tuple[float, float, float, float]]:
+    """A stock's reply -> for every member that dealt in it that day: ``(lots bought, lots sold,
+    value bought, value sold)``."""
+    out = {}
+    for it in _items(raw):
+        code = str(it.get("code") or "").split(".")[0].strip()
+        if code:
+            out[code] = (float(it.get("tba") or 0.0), float(it.get("tsa") or 0.0), float(it.get("tbv") or 0.0), float(it.get("tsv") or 0.0))
+    return out
 
 
 def _span(day: date) -> str:
@@ -208,7 +216,7 @@ def fetch_day(settings: Settings, day: date, feed=None) -> dict:
         if not done:                                    # a first visit: was there a session at all?
             try:
                 for sym in takas.PROBE_SYMBOLS:
-                    seen = parse_stock(feed.ask(f"akdh,{sym},{_span(day)}"))
+                    seen = set(parse_stock(feed.ask(f"akdh,{sym},{_span(day)}")))
                     if seen:
                         break
             except LicenceNeeded:
@@ -220,25 +228,36 @@ def fetch_day(settings: Settings, day: date, feed=None) -> dict:
                     conn.commit()
                 return {**stats, "published": False}
         _ask(conn, feed, day, [c for c in _members(conn, seen) if c not in done], stats, workers)
-        for _ in range(BALANCE_ROUNDS):                 # a stock that does not balance has a member missing
+        for _ in range(BALANCE_ROUNDS):                 # a stock that does not balance: a member is missing, or one miscounted it
             gaps = unbalanced(conn, day)
             if stats["aborted"] or not gaps:
                 break
             done = {b for (b,) in conn.execute("SELECT broker FROM asked WHERE date = ?", (d,))}
             missing: set[str] = set()
+            fixed = 0
             try:
                 for sym, _gap in gaps[:BALANCE_STOCKS]:
-                    missing |= parse_stock(feed.ask(f"akdh,{sym},{_span(day)}")) - done
+                    table = parse_stock(feed.ask(f"akdh,{sym},{_span(day)}"))
+                    missing |= set(table) - done
+                    if table and abs(sum(v[0] - v[1] for v in table.values())) <= 0.5:     # the stock's own table balances: it stands
+                        conn.execute("DELETE FROM trade WHERE date = ? AND symbol = ?", (d, sym))
+                        conn.executemany("INSERT INTO trade VALUES (?,?,?,?,?,?,?)",
+                                         [(d, sym, member, *v) for member, v in table.items() if v[0] or v[1]])
+                        fixed += 1
+                if fixed:
+                    stats["repaired"] = stats.get("repaired", 0) + fixed
+                conn.commit()
             except LicenceNeeded:
                 stats["aborted"], stats["licence"] = True, True
                 break
             except Exception as exc:  # noqa: BLE001 - the check could not be finished: the session stays marked as not balanced
                 log.warning("akd %s: the members of an unbalanced stock could not be asked: %s", day, str(exc)[:160])
                 break
-            if not missing:
+            if missing:
+                log.info("akd %s: %d stocks do not balance, asking %d more members", day, len(gaps), len(missing))
+                _ask(conn, feed, day, sorted(missing), stats, workers)
+            elif not fixed:
                 break
-            log.info("akd %s: %d stocks do not balance, asking %d more members", day, len(gaps), len(missing))
-            _ask(conn, feed, day, sorted(missing), stats, workers)
         if not stats["aborted"]:
             brokers, symbols, lots, value = conn.execute(
                 "SELECT COUNT(DISTINCT broker), COUNT(DISTINCT symbol), SUM(buy_lots), SUM(buy_value) FROM trade WHERE date = ?", (d,)).fetchone()
@@ -269,7 +288,8 @@ def _pending(settings: Settings, days: list[date]) -> list[date]:
     if not db_path(settings).exists():
         return days
     with connect(settings, readonly=True) as conn:
-        have = {d for (d,) in conn.execute("SELECT date FROM day UNION SELECT date FROM closed")}
+        # a session with a stock that does not balance is looked at again: the check may settle it this time
+        have = {d for (d,) in conn.execute("SELECT date FROM day WHERE unbalanced = 0 UNION SELECT date FROM closed")}
     return [d for d in days if d.isoformat() not in have]
 
 
