@@ -53,16 +53,31 @@
     let list = [];
     try { list = (await api('/strategies')).strategies; } catch { list = []; }
     const linked = list.find((x) => x.id === a.strategy_id);
-    box.innerHTML = `<div class="card-head"><h2>Stratejiyi takip et</h2><span class="hint">bağlı strateji her gün son kapanışa göre sinyal üretir</span></div>
+    box.innerHTML = `<div class="card-head"><h2>Stratejiyi takip et</h2><span class="hint">${a.model_basket ? 'model sepeti her 20 işlem gününde bir yenilenir' : 'bağlı strateji her gün son kapanışa göre sinyal üretir'}</span></div>
       <div class="toolbar" style="margin:0 0 10px"><select class="field" id="pp-strat"><option value="">(strateji bağlı değil)</option>
-        ${list.map((x) => `<option value="${x.id}" ${x.id === a.strategy_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>
-        ${list.length ? '' : '<span class="muted small">Önce Strateji Laboratuvarı\'nda bir strateji kaydet.</span>'}</div>
+        <option value="model" ${a.model_basket ? 'selected' : ''}>Model sepeti (otomatik)</option>
+        ${list.map((x) => `<option value="${x.id}" ${!a.model_basket && x.id === a.strategy_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>
       <div id="pp-sig">${linked ? '<div class="empty"><span class="spinner"></span> Sinyaller hesaplanıyor…</div>' : '<div class="muted small">Bir strateji bağlarsan, bu sayfayı her açtığında o stratejinin bugünkü al/sat sinyallerini görür ve tek tıkla bu portföye uygularsın. Gerçek emir iletilmez.</div>'}</div>`;
     $('#pp-strat').onchange = async (e) => {
-      await api(`/paper/${a.id}/link`, { method: 'POST', body: JSON.stringify({ strategy_id: e.target.value || null }) });
-      a.strategy_id = e.target.value ? Number(e.target.value) : null;
+      const val = e.target.value;
+      await api(`/paper/${a.id}/link`, { method: 'POST', body: JSON.stringify(val === 'model' ? { model_basket: true } : { strategy_id: val || null }) });
+      a.model_basket = val === 'model';
+      a.strategy_id = val && val !== 'model' ? Number(val) : null;
       renderFollow(a);
     };
+    if (a.model_basket) {
+      let mb = null;
+      try { mb = await api('/model-basket'); } catch { /* not computed yet */ }
+      const applied = mb && a.trades.some((t) => (t.note || '').includes(`[sinyal ${mb.signal.date}]`));
+      $('#pp-sig').innerHTML = mb ? `<div class="muted small" style="margin-bottom:8px">Yürürlükteki sepet ${fdate(mb.signal.date)} akşamı seçildi
+          ${applied ? '· <span class="up">bu portföye uygulandı</span>' : mb.signal.pending ? '· bir sonraki işlem gününün kapanışında uygulanacak' : '· akşamki veri akışında uygulanacak'}
+          · sonraki yenileme ${mb.signal.next_is_estimate ? 'yaklaşık ' : ''}${fdate(mb.signal.next_date)}</div>
+        <div class="chips">${mb.basket.map((x) => `<a class="pill" href="#/hisse/${esc(x.symbol)}">${esc(x.symbol)}</a>`).join('')}</div>
+        <p class="muted small" style="margin:10px 0 0">Emirler sunucuda, sinyalden sonraki günün kapanış fiyatıyla ve eşit ağırlıkla verilir; tavan kilidindeki hisse alınmaz, taban kilidindeki satılmaz.
+          Gerçek emir iletilmez. <a href="#/model" style="color:var(--accent-text)">Kanıt ve sınırlar →</a></p>`
+        : '<div class="muted small">Model sepeti henüz hesaplanmadı; akşamki veri akışından sonra burada görünecek.</div>';
+      return;
+    }
     if (!linked) return;
     if (!window.labSignalsFor) { $('#pp-sig').innerHTML = '<div class="muted small">Strateji motoru yüklenemedi.</div>'; return; }
     try {

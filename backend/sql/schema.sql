@@ -203,6 +203,40 @@ CREATE TABLE IF NOT EXISTS research_results (
     updated_at  TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 
+-- Custody ("takas"): who holds each stock. Written by finsent.takas from its local store
+-- (data/market/takas.db), which also creates these tables on databases older than this file.
+CREATE TABLE IF NOT EXISTS brokers (
+    code  VARCHAR(8)  NOT NULL PRIMARY KEY,
+    name  VARCHAR(80) NOT NULL,
+    kind  VARCHAR(12) NOT NULL          -- foreign | fund | bank | broker | other
+) ENGINE=InnoDB;
+
+-- One row per stock and fetched session: shares of the lots in custody, in percent.
+CREATE TABLE IF NOT EXISTS takas_daily (
+    symbol      VARCHAR(12) NOT NULL,
+    trade_date  DATE        NOT NULL,
+    price       DOUBLE NULL,
+    total_lots  DOUBLE NULL,
+    holders     INT    NULL,
+    foreign_pct DOUBLE NULL, fund_pct DOUBLE NULL, top1_pct DOUBLE NULL, top5_pct DOUBLE NULL, hhi DOUBLE NULL,
+    foreign_d1  DOUBLE NULL, foreign_w1 DOUBLE NULL, foreign_m1 DOUBLE NULL, foreign_q3 DOUBLE NULL,
+    fund_m1     DOUBLE NULL, top5_m1 DOUBLE NULL, buyers_m1 INT NULL, sellers_m1 INT NULL,
+    PRIMARY KEY (symbol, trade_date),
+    KEY idx_takas_date (trade_date)
+) ENGINE=InnoDB;
+
+-- Each stock's newest snapshot, one row per holder (replaced on every load).
+CREATE TABLE IF NOT EXISTS takas_holdings (
+    symbol     VARCHAR(12) NOT NULL,
+    trade_date DATE        NOT NULL,
+    broker     VARCHAR(8)  NOT NULL,
+    lots       DOUBLE      NOT NULL,
+    share_pct  DOUBLE NULL,
+    d1 DOUBLE NULL, w1 DOUBLE NULL, m1 DOUBLE NULL, q3 DOUBLE NULL,
+    PRIMARY KEY (symbol, broker),
+    KEY idx_takas_broker (broker)
+) ENGINE=InnoDB;
+
 -- Price / indicator alerts created from the UI or by the agent; checked while the app is open.
 CREATE TABLE IF NOT EXISTS alerts (
     id              BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -246,7 +280,20 @@ CREATE TABLE IF NOT EXISTS paper_accounts (
     initial_cash DOUBLE       NOT NULL,
     fee_bps      DOUBLE       NOT NULL DEFAULT 10,
     strategy_id  BIGINT       NULL,
+    model_basket TINYINT(1)   NOT NULL DEFAULT 0,   -- follows the model basket (finsent.basket_follow)
     created_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+-- Out-of-sample scores of the walk-forward ranking model (finsent.alpha), one row per stock and
+-- session since the first test year. rank_pct: 1 = best in the liquid universe that day.
+CREATE TABLE IF NOT EXISTS model_scores (
+    symbol      VARCHAR(12) NOT NULL,
+    trade_date  DATE        NOT NULL,
+    score       DOUBLE      NOT NULL,
+    rank_pct    DOUBLE      NOT NULL,
+    liq_rank    INT         NULL,
+    PRIMARY KEY (symbol, trade_date),
+    KEY idx_model_scores_date (trade_date)
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS paper_trades (
@@ -262,4 +309,65 @@ CREATE TABLE IF NOT EXISTS paper_trades (
     traded_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     KEY idx_paper_acc (account_id, traded_at),
     CONSTRAINT fk_paper_acc FOREIGN KEY (account_id) REFERENCES paper_accounts (id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+-- Investment funds (filled by pipeline/finsent/funds.py; mirrored in its SERVING_DDL).
+-- Holdings come from KAP's monthly portfolio reports, returns from the public TEFAS table.
+-- Shares, weights and returns are percent.
+CREATE TABLE IF NOT EXISTS funds (
+    code        VARCHAR(4)   NOT NULL PRIMARY KEY,
+    name        VARCHAR(255) NOT NULL,
+    umbrella    VARCHAR(80)  NULL,
+    risk        TINYINT      NULL,              -- TEFAS risk value, 1 (low) to 7
+    on_tefas    TINYINT(1)   NOT NULL DEFAULT 0,
+    founder     VARCHAR(160) NULL,
+    founder_key VARCHAR(80)  NULL,              -- one key per management company
+    manager     VARCHAR(160) NULL,
+    inception   VARCHAR(40)  NULL,
+    r1m DOUBLE NULL, r3m DOUBLE NULL, r6m DOUBLE NULL, rytd DOUBLE NULL, r1y DOUBLE NULL, r3y DOUBLE NULL, r5y DOUBLE NULL,
+    returns_as_of DATE NULL,
+    period      CHAR(7)      NULL,              -- the fund's newest report, YYYY-MM (NULL: no report could be read)
+    period_end  DATE         NULL,
+    period_kind VARCHAR(8)   NULL,              -- month | week (hedge funds report weekly)
+    report_status VARCHAR(12) NULL,             -- the newest month's report: read | unread | exempt | no_file | pending | skipped | not_filed
+    nav DOUBLE NULL, price DOUBLE NULL, r_period DOUBLE NULL, inflow DOUBLE NULL, outflow DOUBLE NULL,
+    equity_pct DOUBLE NULL, foreign_pct DOUBLE NULL, n_stocks INT NULL, top1_pct DOUBLE NULL, top5_pct DOUBLE NULL, hhi DOUBLE NULL,
+    liq_days DOUBLE NULL,                       -- positions in days of the stocks' typical traded value, weighted
+    illiquid_pct DOUBLE NULL,                   -- share of the fund in positions above one such day
+    dense_pct DOUBLE NULL,                      -- share of the fund in stocks whose custody is crowded with investment funds
+    max_custody_pct DOUBLE NULL,                -- its largest share of one stock's lots in custody
+    KEY idx_funds_founder (founder_key),
+    KEY idx_funds_umbrella (umbrella)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS fund_monthly (
+    code VARCHAR(4) NOT NULL, period CHAR(7) NOT NULL, period_end DATE NULL, period_kind VARCHAR(8) NULL,
+    nav DOUBLE NULL, units DOUBLE NULL, price DOUBLE NULL, prev_price DOUBLE NULL,
+    r_period DOUBLE NULL, r_ytd DOUBLE NULL, r_1y DOUBLE NULL, inflow DOUBLE NULL, outflow DOUBLE NULL,
+    equity_pct DOUBLE NULL, n_stocks INT NULL,
+    PRIMARY KEY (code, period)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS fund_holdings (
+    code VARCHAR(4) NOT NULL, period CHAR(7) NOT NULL,
+    kind VARCHAR(8) NOT NULL,                   -- tr | foreign
+    symbol VARCHAR(24) NOT NULL, name VARCHAR(120) NULL,
+    nominal DOUBLE NULL, value DOUBLE NULL, pct_total DOUBLE NULL,
+    adv DOUBLE NULL,                            -- the stock's typical daily traded value (TL)
+    days_adv DOUBLE NULL,                       -- value / adv
+    custody_pct DOUBLE NULL,                    -- nominal / the stock's lots in custody
+    funds_line_pct DOUBLE NULL,                 -- share of the stock's custody held by all investment funds
+    adj DOUBLE NULL,                            -- restates nominal in today's shares: 1 unless the stock had a bonus issue or split since
+    PRIMARY KEY (code, period, kind, symbol),
+    KEY idx_fund_holdings_symbol (symbol, period)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS fund_assets (
+    code VARCHAR(4) NOT NULL, period CHAR(7) NOT NULL, class VARCHAR(60) NOT NULL, pct DOUBLE NULL,
+    PRIMARY KEY (code, period, class)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS fund_peers (
+    umbrella VARCHAR(80) NOT NULL PRIMARY KEY, n INT NOT NULL,
+    r1m DOUBLE NULL, r3m DOUBLE NULL, r6m DOUBLE NULL, rytd DOUBLE NULL, r1y DOUBLE NULL, r3y DOUBLE NULL, r5y DOUBLE NULL
 ) ENGINE=InnoDB;

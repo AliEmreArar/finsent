@@ -80,6 +80,30 @@ final class AgentTools
             $fn('get_saved_strategies', 'The user\'s saved Strategy Lab strategies with their last backtest summary (period, CAGR, buy-and-hold CAGR, max drawdown, Sharpe, trades).', []),
             $fn('get_paper_portfolio', 'The user\'s virtual (paper) portfolios: value, P&L, cash and positions.', []),
             $fn('market_overview', 'BIST 100 level and change, breadth, top movers and the latest AI market brief.', []),
+            $fn('get_takas', 'Custody ("takas") holdings of a stock: which brokers / custodians hold it, their share of the lots in custody and how it changed over 1 day / week / month / 3 months, the foreign-custody share and its history, concentration. Use for "takas", "kim topluyor", "yabancı oranı", "aracı kurum dağılımı", "kimde" questions. Custody reflects trades two days later (T+2) and includes transfers; "foreign" custody accounts may hold locals trading from abroad.', ['symbol' => $sym], ['symbol']),
+            $fn('get_model_basket', 'The walk-forward ranking model\'s basket: the 20 stocks it currently holds (chosen every 20 sessions among the 200 most traded), the stocks it ranks lowest today ("avoid"), and the out-of-sample evidence since 2017 (excess over the equal-weight universe after costs, years ahead, drawdown, USD returns, known limits). With `symbol`, also that stock\'s rank today. Use for "model sepeti", "hangi hisseler", "model ne diyor", "sepette mi" questions. Always state the limits; this is a historical test, not advice.', [
+                'symbol' => ['type' => 'string', 'description' => 'optional: BIST ticker to look up in the ranking'],
+            ]),
+            $fn('funds_overview', 'Market-wide view of investment funds from their newest portfolio reports: how many funds were read, the stocks funds hold most (value, number of funds, their share of the stock\'s lots in custody), the single positions that are largest against a stock\'s custody or against its daily traded value, the funds with the largest money inflows and outflows, what funds added and cut between their last two reports, and median returns per fund type. Use for "fonlar ne tutuyor", "fonların en çok tuttuğu hisseler", "fonlardan para çıkışı", "fonlar ne aldı / sattı".', []),
+            $fn('search_funds', 'Find and rank funds. Filter by text (fund code, name or management company) and fund type; sort by size, return, equity share, concentration, liquidity or custody share. Returns are percent.', [
+                'query' => ['type' => 'string', 'description' => 'part of the code, the name or the management company'],
+                'type' => ['type' => 'string', 'description' => 'fund type words in Turkish: "Hisse Senedi", "Değişken", "Serbest", "Katılım", "Karma", "Fon Sepeti", "Para Piyasası", "Borçlanma", "Kıymetli Madenler"'],
+                'with_holdings' => ['type' => 'boolean', 'description' => 'only funds whose portfolio report was read (default true); false also lists funds known only by their returns'],
+                'sort' => ['type' => 'string', 'enum' => ['nav', 'r1m', 'r3m', 'r6m', 'rytd', 'r1y', 'r3y', 'equity', 'stocks', 'top5', 'liq', 'illiquid', 'dense', 'custody', 'flow', 'risk'],
+                           'description' => 'nav = size; top5 = weight of the five largest stocks; liq = positions in days of the stocks\' traded value; custody = largest share of one stock\'s custody; flow = net money in'],
+                'direction' => ['type' => 'string', 'enum' => ['desc', 'asc']], 'limit' => ['type' => 'integer', 'description' => 'default 15, max 40'],
+            ]),
+            $fn('get_fund', 'One fund by its three-character code: size, returns over 1 month ... 5 years against the median of its type, holdings from its newest portfolio report (weight, value, change against the previous report), asset mix, money in and out, and its risk figures: concentration, positions against the stocks\' daily traded value, its share of each stock\'s lots in custody, and how much sits in stocks whose custody is crowded with investment funds.', [
+                'code' => ['type' => 'string', 'description' => 'three-character fund code as on TEFAS, e.g. AK3'],
+            ], ['code']),
+            $fn('get_fund_holders', 'Which funds hold a stock, from the funds\' newest portfolio reports: each fund\'s weight in it, value, share of the stock\'s lots in custody, change against its previous report, and the funds that left. Use for "X hissesini hangi fonlar tutuyor", "X\'te hangi fon var".', ['symbol' => $sym], ['symbol']),
+            $fn('get_fund_company', 'A portfolio management company: its funds and what they hold together (value, share of each stock\'s custody, position against daily traded value). Give the company name or part of it, e.g. "Ak", "Azimut", "Tera".', [
+                'name' => ['type' => 'string', 'description' => 'company name or part of it'],
+            ], ['name']),
+            $fn('analyze_fund_basket', 'Look through a basket of funds as one portfolio: combined stock exposure, overlap between the funds, concentration, liquidity, share in fund-crowded stocks and blended past returns. Weights are optional (equal when missing). When the context carries fund_basket and the user says "sepetim" or "fon sepeti", pass those funds.', [
+                'items' => ['type' => 'array', 'description' => 'funds with optional weights on any scale',
+                            'items' => ['type' => 'object', 'properties' => (object) ['code' => ['type' => 'string'], 'weight' => ['type' => 'number']]]],
+            ], ['items']),
             $fn('chart_actions', 'Change or draw on the user\'s price chart. Use whenever the user asks to show, draw, mark or switch something on the chart, and after finding levels the user would want to see.', [
                 'symbol' => ['type' => 'string', 'description' => 'open this stock first (optional)'],
                 'actions' => ['type' => 'array', 'items' => ['type' => 'object', 'properties' => (object) [
@@ -125,6 +149,14 @@ final class AgentTools
             'screen_stocks' => self::screen($a),
             'backtest_strategy' => self::backtest($sym(), $a),
             'market_overview' => self::overview(),
+            'get_takas' => self::takas($sym()),
+            'get_model_basket' => self::modelBasket(isset($a['symbol']) && $a['symbol'] ? $sym() : null),
+            'funds_overview' => FundTools::overview(),
+            'search_funds' => FundTools::search($a),
+            'get_fund' => FundTools::fund((string) ($a['code'] ?? '')),
+            'get_fund_holders' => FundTools::holders($sym()),
+            'get_fund_company' => FundTools::company((string) ($a['name'] ?? '')),
+            'analyze_fund_basket' => FundTools::basket(is_array($a['items'] ?? null) ? $a['items'] : []),
             'get_user_drawings' => DrawingController::summarise($sym()),
             'create_alert' => AlertController::create($sym(), (string) ($a['kind'] ?? ''), (float) ($a['value'] ?? 0), $a['note'] ?? null),
             'list_alerts' => AlertController::list(),
@@ -135,6 +167,85 @@ final class AgentTools
             'chart_actions' => ['ok' => true, 'applied' => count($a['actions'] ?? []), 'note' => 'Actions are applied in the user\'s browser.'],
             default => ['error' => "unknown tool $name"],
         };
+    }
+
+    /** @return array<string,mixed> */
+    private static function takas(string $symbol): array
+    {
+        $t = \FinSent\Controllers\TakasController::show($symbol);
+        $s = $t['summary'];
+        $hist = array_values(array_filter($t['history'], fn($h) => $h['foreign_pct'] !== null));
+        $step = max(1, intdiv(count($hist), 12));
+        $out = [
+            'symbol' => $symbol, 'as_of' => $t['as_of'], 'unit' => 'percent of the lots in custody; changes in percentage points',
+            'foreign_custody_pct' => self::r((float) $s['foreign_pct']), 'foreign_change_1w' => self::r($s['foreign_w1'] !== null ? (float) $s['foreign_w1'] : null),
+            'foreign_change_1m' => self::r($s['foreign_m1'] !== null ? (float) $s['foreign_m1'] : null),
+            'foreign_change_3m' => self::r($s['foreign_q3'] !== null ? (float) $s['foreign_q3'] : null),
+            'fund_pct' => self::r((float) $s['fund_pct']), 'top5_holders_pct' => self::r((float) $s['top5_pct']), 'holders' => (int) $s['holders'],
+            'holders_adding_1m' => $s['buyers_m1'], 'holders_cutting_1m' => $s['sellers_m1'],
+            'top_holders' => array_map(fn($h) => ['name' => $h['name'], 'kind' => $h['kind'], 'share_pct' => self::r((float) $h['share_pct']),
+                'change_1d' => self::r($h['d1_pp']), 'change_1w' => self::r($h['w1_pp']), 'change_1m' => self::r($h['m1_pp']),
+                'change_3m' => self::r($h['q3_pp'])], array_slice($t['holders'], 0, 12)),
+            'foreign_history' => array_map(fn($h) => ['date' => $h['trade_date'], 'pct' => self::r((float) $h['foreign_pct'], 1)],
+                array_values(array_filter($hist, fn($k) => $k % $step === 0 || $k === count($hist) - 1, ARRAY_FILTER_USE_KEY))),
+            'note' => $t['note'] . ' Bir kurumun payındaki değişim alım-satım kadar virmandan da kaynaklanabilir; tek başına al/sat sinyali değildir.',
+        ];
+        $study = Db::one('SELECT payload FROM research_results WHERE rkey = ?', ['takas_study']);
+        if ($study) {
+            $p = json_decode((string) $study['payload'], true);
+            $out['evidence'] = ['months_tested' => $p['month_ends'] ?? null, 'instruction' => 'Do custody changes predict the next 20 sessions? Rank IC and t per signal; |t| below 3 is not evidence.',
+                'signals' => array_map(fn($x) => ['signal' => $x['label'], 'ic_20d' => self::r($x['f20']['ic'] ?? null, 3), 't' => self::r($x['f20']['t'] ?? null, 1)], $p['signals'] ?? [])];
+        }
+        // where the stock sits in the fund-share follow-up (scripts/takas_overlay_lab.py): bands, not forecasts
+        $lines = array_filter($t['fund_lines'] ?? []);
+        if ($lines) {
+            $pc = fn($b, string $k, int $d = 1) => isset($b[$k]) ? self::r(100 * (float) $b[$k], $d) : null;
+            $out['fund_share_context'] = [
+                'instruction' => 'How stocks in the same fund-share band did over the same months (2021-2026). A description of the past with a single sell-off in it: '
+                    . 'not a forecast and not advice. "fund" = pension + investment funds; "investment" and "pension" are the two lines separately.',
+                'lines' => array_map(fn($b) => ['share_pct' => self::r((float) $b['pct']), 'band' => $b['band'],
+                    'band_mean_vs_average_next_20_sessions_pct' => $pc($b, 'mean', 2), 't' => self::r((float) $b['t'], 1),
+                    'months_ending_over_30pct_down_before_aug_2026_pct' => $pc($b, 'lost_30_before'),
+                    'same_in_the_other_bands_pct' => $pc($b, 'others_lost_30_before'),
+                    'band_vs_average_in_autumn_2026_selloff_pct' => $pc($b, 'mean_crash', 0)], $lines),
+            ];
+        }
+        return $out;
+    }
+
+    /** @return array<string,mixed> */
+    private static function modelBasket(?string $symbol): array
+    {
+        $p = \FinSent\Controllers\ModelController::payload();
+        $b = $p['backtest'];
+        $pc = fn($v) => $v === null ? null : round((float) $v * 100, 1);
+        $out = [
+            'as_of' => $p['as_of'],
+            'rules' => "Universe: the {$p['rules']['universe_top']} most traded stocks as of each day. Every {$p['rules']['hold_sessions']} sessions the {$p['rules']['basket']} "
+                . 'highest-scored stocks are held in equal weights; the position is opened at the close of the session after the signal. The model is refitted each year on earlier data only.',
+            'evidence' => [
+                'period' => $b['from'] . ' .. ' . $b['to'], 'excess_over_universe_pct_per_year' => $pc($b['excess']), 'excess_t' => self::r((float) $b['excess_t'], 1),
+                'excess_with_double_costs_pct' => $pc($b['excess_high_cost']), 'years_ahead' => $b['years_ahead'] . '/' . $b['years_total'],
+                'basket_cagr_pct' => $pc($b['strategy_cagr']), 'universe_cagr_pct' => $pc($b['universe_cagr']), 'bist100_cagr_pct' => $pc($b['index_cagr']),
+                'usd_cagr_pct' => array_map($pc, $b['usd_cagr']), 'max_drawdown_pct' => $pc($b['max_drawdown']),
+                'score_quintiles_excess_pct_per_20_sessions' => array_map(fn($x) => round((float) $x * 100, 2), $b['quintiles']),
+            ],
+            'limits' => ['A historical test, not a promise.', 'It is a stock portfolio: it fell about as much as the market in sell-offs.',
+                'The edge is much smaller among the 100 most traded stocks; most of it comes from ranks 100-200, where spreads are wider.',
+                'Weak in 2017-2019, stronger since 2020.', 'The price history holds only stocks that still trade (no delisted names).'],
+            'signal' => $p['signal'],
+            'basket' => array_map(fn($r) => ['symbol' => $r['symbol'], 'since_signal_pct' => $pc($r['since_signal'])], $p['basket']),
+            'entered' => $p['entered'], 'left' => $p['left'],
+            'lowest_ranked_today' => array_column($p['avoid'], 'symbol'),
+            'instruction' => 'Present this as a model output with its evidence and limits. Never call it a buy or sell recommendation; say it is not investment advice.',
+        ];
+        if ($symbol !== null) {
+            $rank = $p['ranks_today'][$symbol] ?? null;
+            $out['symbol'] = ['symbol' => $symbol, 'in_universe' => $rank !== null, 'rank_pct_today' => $rank !== null ? round((float) $rank * 100) : null,
+                'in_basket' => in_array($symbol, array_column($p['basket'], 'symbol'), true),
+                'reading' => $rank === null ? 'not among the 200 most traded stocks, so the model does not rank it' : '100 = best, 0 = worst in the universe today'];
+        }
+        return $out;
     }
 
     /** @return array<string,mixed> */

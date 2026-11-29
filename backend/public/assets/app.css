@@ -478,3 +478,29 @@ input[type=date].field { color-scheme: dark; }
   border-left: 3px solid var(--down); border-radius: 10px; background: var(--down-soft); }
 .news-alert .t { font-weight: 500; margin-bottom: 2px; }
 @media (max-width: 700px) { .news-alert { flex-wrap: wrap; } }
+
+/* ---------------------------------------------------------------- model basket + takas */
+.line-key.dashed { background: none !important; border-top: 2px dashed #8a8984; height: 0; }
+.qbars { display: flex; flex-direction: column; gap: 8px; }
+.qbar { display: grid; grid-template-columns: 120px minmax(0, 1fr) 70px; align-items: center; gap: 12px; font-size: 13px; }
+.qbar .ql { color: var(--text-2); }
+.qbar .qt { position: relative; height: 14px; border-left: 0; background: linear-gradient(to right, transparent calc(50% - .5px), var(--line-2) calc(50% - .5px), var(--line-2) calc(50% + .5px), transparent calc(50% + .5px)); }
+.qbar .qt i { position: absolute; top: 2px; bottom: 2px; border-radius: 3px; }
+.qbar .qt i.pos { background: var(--up); border-radius: 0 4px 4px 0; }
+.qbar .qt i.neg { background: var(--down); border-radius: 4px 0 0 4px; }
+.qbar .num { text-align: right; }
+.sharebar { position: relative; height: 18px; display: flex; align-items: center; }
+.sharebar i { display: block; height: 8px; min-width: 2px; border-radius: 0 4px 4px 0; background: var(--accent); opacity: .85; }
+.sharebar span { margin-left: 8px; font-size: 12px; color: var(--text-2); white-space: nowrap; }
+.tk-tbl td { vertical-align: middle; }
+.fc-model { display: flex; gap: 22px; align-items: center; flex-wrap: wrap; padding: 14px 16px; margin-bottom: 18px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); }
+@media (max-width: 900px) { .qbar { grid-template-columns: 96px minmax(0, 1fr) 64px; } }
+.qbars.wide .qbar { grid-template-columns: 92px minmax(40px, 1fr) 78px 72px 80px; gap: 10px; }
+.qbar.qhead { font-size: 11px; color: var(--text-2); }
+.qbar.qhead span { text-align: right; white-space: nowrap; }
+.qbar.qhead span:first-child { text-align: left; }
+@media (max-width: 900px) { .qbars.wide .qbar { grid-template-columns: 78px minmax(20px, 1fr) 74px 66px 74px; gap: 6px; } }
+.tk-tbl th, .tk-tbl td { white-space: nowrap; }
+.tk-tbl td:first-child { white-space: normal; }
+.tk-tbl td .num { white-space: nowrap; }

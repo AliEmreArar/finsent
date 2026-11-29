@@ -9,6 +9,8 @@
     get_forecast: 'Model tahmini', get_social_sentiment: 'X duygusu', compare_stocks: 'Hisse karşılaştırma',
     screen_stocks: 'Hisse taraması', backtest_strategy: 'Strateji testi', market_overview: 'Piyasa özeti', chart_actions: 'Grafiğe çizim', get_user_drawings: 'Çizimlerin okunuyor', create_alert: 'Alarm kuruluyor', list_alerts: 'Alarmlar', delete_alert: 'Alarm siliniyor',
     open_strategy_lab: 'Strateji Laboratuvarı açılıyor', get_saved_strategies: 'Kayıtlı stratejiler', get_paper_portfolio: 'Sanal portföy',
+    get_takas: 'Takas', get_model_basket: 'Model sepeti', funds_overview: 'Fonların genel görünümü', search_funds: 'Fon taraması', get_fund: 'Fon portföyü',
+    get_fund_holders: 'Hisseyi tutan fonlar', get_fund_company: 'Portföy şirketi', analyze_fund_basket: 'Fon sepeti analizi',
   };
   const SUGGEST = {
     hisse: (s) => [`${s} için destek ve direnç seviyelerini bul, grafiğe çiz`, `${s}'da RSI ve MACD ne söylüyor? Trend güçlü mü?`,
@@ -16,6 +18,11 @@
       `${s}'ı 4 saatlik ve dolar bazında göster, ne görüyorsun?`],
     default: () => ['Bugün piyasada ne oldu? Öne çıkan hisseler hangileri?', 'RSI 35 altında ama 200 günlük ortalamanın üzerinde olan likit hisseleri bul',
       'Olumsuz KAP haberlerinden sonra hisseler ortalama ne kadar düşüyor?', 'PGSUS ile THYAO ne kadar birlikte hareket ediyor?'],
+    fon: (f) => [`${f} fonunun risk analizini yap: yoğunlaşma, likidite, takastaki payları`, `${f} fonu benzer fonlara göre nasıl gitmiş?`,
+      `${f} fonunun en büyük hisselerinde son KAP haberleri neler?`, `${f} ile benzer hisseleri tutan başka fonlar var mı?`],
+    fonlar: (basket) => [...(basket.length ? [`Fon sepetimin (${basket.join(', ')}) risk analizini yap: yoğunlaşma, örtüşme, likidite`] : []),
+      'Fonların en çok tuttuğu hisseler hangileri, hangilerinde yoğunlaşma riski var?', 'Son bir yılda en iyi giden hisse senedi fonları hangileri, ellerinde ne var?',
+      'Tek bir fonun takasta en büyük paya sahip olduğu hisseler hangileri?', 'Son raporda en çok para çıkan fonlar hangileri?'],
   };
   let history = [];
   let busy = false;
@@ -33,12 +40,20 @@
       if (dr.length) ctx.drawings = dr;
     }
     if (page === 'cift') ctx.pair = [a, b];
+    if (page === 'fonlar') {                       // the fund, the management company or the fund basket on screen
+      if (a === 'sirket' && b) ctx.fund_company = decodeURIComponent(b);
+      else if (a) ctx.fund = decodeURIComponent(a).toUpperCase();
+      const basket = (window.__fundBasket || []).slice(0, 12);
+      if (basket.length) ctx.fund_basket = basket;
+    }
     return ctx;
   }
   function renderCtx() {
     const c = context();
     const parts = [c.drawings?.length ? `${c.drawings.length} çizim` : null, c.symbol, c.interval && { '15m': '15dk', '1h': '1S', '4h': '4S', '1d': 'Günlük', '1w': 'Haftalık', '1mo': 'Aylık' }[c.interval],
-      c.currency === 'USD' ? 'USD' : c.symbol ? 'TL' : null, c.pair && c.pair.join(' / ')].filter(Boolean);
+      c.currency === 'USD' ? 'USD' : c.symbol ? 'TL' : null, c.pair && c.pair.join(' / '),
+      c.fund && `${c.fund} fonu`, c.fund_company && 'portföy şirketi', c.page === 'fonlar' && !c.fund && !c.fund_company ? 'fonlar' : null,
+      c.fund_basket && `sepet: ${c.fund_basket.map((x) => x.code).join(', ')}`].filter(Boolean);
     $a('#agent-ctx').textContent = parts.length ? `Bağlam: ${parts.join(' · ')}` : 'Bağlam: piyasa geneli';
   }
 
@@ -79,8 +94,9 @@
     body().innerHTML = '';
     if (!history.length) {
       const c = context();
-      const list = c.page === 'hisse' && c.symbol ? SUGGEST.hisse(c.symbol) : SUGGEST.default();
-      body().innerHTML = `<div class="msg bot"><p>Merhaba! Grafik, indikatörler, KAP haberleri, model tahmini ve geçmiş verilerle strateji testleri hakkında soru sorabilirsin.
+      const list = c.page === 'hisse' && c.symbol ? SUGGEST.hisse(c.symbol) : c.page === 'fonlar' && c.fund ? SUGGEST.fon(c.fund)
+        : c.page === 'fonlar' ? SUGGEST.fonlar((c.fund_basket || []).map((x) => x.code)) : SUGGEST.default();
+      body().innerHTML = `<div class="msg bot"><p>Merhaba! Grafik, indikatörler, KAP haberleri, model tahmini, takas, fonların portföyleri ve geçmiş verilerle strateji testleri hakkında soru sorabilirsin.
         Gerekirse grafiğe seviye çizerim, web ve X'te güncel haber ararım.</p></div>
         <div class="suggest">${list.map((q) => `<button type="button">${q}</button>`).join('')}</div>`;
       body().querySelectorAll('.suggest button').forEach((btn) => btn.onclick = () => send(btn.textContent));
@@ -194,6 +210,8 @@
     try { localStorage.setItem('finsent.agent.open', document.body.classList.contains('agent-open') ? '1' : '0'); } catch { /* ignore */ }
     window.dispatchEvent(new Event('resize'));
   }
+  // Pages hand a ready question to the panel ("Grok'a sor" buttons): open it, then ask.
+  window.askAgent = (text) => { toggle(true); send(text); };
   $a('#agent-toggle').onclick = () => toggle();
   $a('#agent-close').onclick = () => toggle(false);
   $a('#agent-new').onclick = () => { history = []; save(); renderHistory(); };

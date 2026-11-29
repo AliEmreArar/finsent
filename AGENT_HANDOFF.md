@@ -1,7 +1,7 @@
 # FinSent: agent devir dosyası (handoff)
 
 > Bu dosya, projeyi devralacak bir yapay zekâ ajanı ya da geliştirici için yazıldı. Projede ne var, neler yapıldı, neler denendi ve tutmadı, açık işler neler ve nelere dokunulmamalı, hepsi burada.
-> Son güncelleme: 2026-11-26 (hisse fiyat aralıkları §14, gümüş §15, olumsuz KAP rozeti §16, KAP konu çalışması §17, bedelsiz A/B §18).
+> Son güncelleme: 2026-11-29 (fonlar §25: Ağustos–Eylül raporları ve Ekim'de her fon türü, altı düzen ve OCR, fiyatla tarihleme, bedelsiz düzeltmesi, muafiyet durumu). Önceki: 2026-11-28 (model sepeti §20, takas ve takas sinyalleri §21, eksik gün tamamlama ve gün içi KAP akışı §22, Kronos §23, tek parametreli kural sepeti §24, fonlar §25), 2026-11-26 (§14–§18).
 > Kavramların açıklamalı eğitim versiyonu [docs/EGITIM.md](docs/EGITIM.md) dosyasındadır.
 
 ---
@@ -31,6 +31,11 @@ Proje başlangıçta bir CV proje tanımından yola çıktı. Kullanıcı Türk�
 | Grok harcaması kullanıcı tarafından onaylandı ("para sorun değil"), ama israf edilmez. | Toplu işlerde hızlı model kullanılır |
 | Yön tahminleri dürüst raporlanır. AUC ≈ 0.5 ise "yazı-tura" denir. | Kullanıcı "53% yazı tura, güvenemem" dedi; şeffaflık istiyor |
 | UI: siyah/koyu, **mavi ve mor yok**, rengârenk değil, ham JSON gösterilmez. | Kullanıcı tasarım isteği |
+| Takas kaynağına (myfinans WebSocket'i) **dürüst User-Agent** ve seyrek istekle gidilir (varsayılan 0,5 sn aralık, en çok 2 bağlantı). Her yanıt `data/market/takas.db`'ye yazılır; aynı şey iki kez istenmez. Takas verisi herkese açık veri sürümüne (GitHub Release) **konmaz**. | Başkasının ücretsiz servisi; veri lisanslı (bkz. §21) |
+| Veri boşlukları **toplu** doldurulur: tek pencere, yalnızca KAP listesi, toplu Grok skoru. Gün gün, metin indirerek oynatılmaz. | Kullanıcı 2026-11-28'de yavaş yolu reddetti (§22) |
+| TEFAS'ın **`/api/` yolu kullanılmaz** (`robots.txt` ile otomatik erişime kapalı). Fon getirileri yalnızca herkese açık `/tr/fon-getirileri` sayfasından, fon portföyleri KAP'taki portföy dağılım raporlarından okunur (KAP hızında: 3 sn aralık). | Kaynağın kendi kuralı; kullanıcı "istediğin kaynaktan çek" dedi, bu en düzgün yol (§25) |
+| Kişi ve kurumlar hakkındaki **suçlama içeren iddialar** (dolandırıcılık, manipülasyon) belgelere ya da arayüze ad vererek yazılmaz; asistan da yalnızca bulduğu haberi kaynağıyla ve "iddia" diyerek aktarır. | Doğrulanamayan bilgi; itibar ve hukuk riski |
+| Model sepeti ve benzeri sonuçlar **sınırlarıyla birlikte** gösterilir; "al/sat tavsiyesi" diye sunulmaz. Gerçek emir gönderen kod yazılmaz. | Dürüstlük kuralının devamı; kullanıcının aracı kurumunun (Midas) API'si de yok |
 
 ---
 
@@ -63,9 +68,9 @@ docker compose exec airflow finsent seed   # veri: GitHub Release data-* (~730 M
 **Bellek:** Docker Desktop (WSL2) ~8 GB. `mem_limit` değerleri: airflow 5g, mysql 1536m. Hisse tahmin modelinin yeniden eğitimi ~3 GB kullanır. Eskiden VM'i kilitliyordu, çözümü slim float32 frame ve joblib kaydıydı. VM kilitlenirse: `wsl --shutdown` ve Docker Desktop'ı yeniden başlatın.
 
 **Testler:**
-- Python: `pipeline/.venv` içinde `python -m pytest pipeline/tests -q` (33 + 6 test).
+- Python: depo kökündeki `.venv` içinde `python -m pytest pipeline/tests -q` (119 test; 60'ı model sepeti, takas, sepet takibi ve fonlar, fonlar tek başına 36). `test_paper_follow::test_run_job_round_trip_and_timeout` zamanlamaya duyarlı: makine yük altındayken (GPU işi sürerken) bir kez kaldı, tek başına ve yeniden koşunca geçti.
 - Strateji motoru (JS): `node --test 'backend/tests/js/*.test.js'` (Node 18+, bağımlılık yok).
-- Strateji backend (PHP): `php backend/tests/php/run.php` (`backend/vendor` gerekir: `cd backend && composer install`).
+- Strateji backend (PHP): `php backend/tests/php/run.php` (14 test; `backend/vendor` gerekir: `cd backend && composer install`). Ana makinede PHP yoksa: `web` konteynerine yalnızca `public`, `src`, `vendor`, `sql` bağlı olduğu için `tests/` klasörü `docker cp` ile konteynere kopyalanıp orada koşulur.
 
 **Konteynere hızlı kod aktarımı:** airflow imajı `finsent` paketini site-packages'a kurar. İmajı yeniden derlemeden denemek için:
 
@@ -187,6 +192,8 @@ flowchart LR
 
 Diğer tablolar: `companies`, `event_returns`, `patterns`, `llm_insights`, `pipeline_runs`, `dq_reports`, `model_evaluations`, `social_sentiment`, `market_briefs`, `forecasts`, `research_results`, `alerts`, `drawings`. Şema: `backend/sql/schema.sql`.
 
+**2026-11-28 güncellemesi (yerel makine):** `market_daily` hisse satırları ve `disclosures` 2026-11-27'ye kadar tam (10–27 Kasım boşluğu dolduruldu, §22); tüm yeni bildirimler Grok skorlu. Yeni tablolar: `model_scores` (2017'den beri günlük model sırası, ~496 bin satır), `brokers`, `takas_daily`, `takas_holdings`; `paper_accounts.model_basket` sütunu. `research_results` içinde yeni anahtarlar: `model_basket`, `takas_study`, `takas_overlay`. Takas deposu (`data/market/takas.db`, 212 MB): 71 ay sonu (2021-01-29 … 2026-11-27), 591 hisse, 21.119 görüntü, 1,44 mn satır; indirme 3 saat 8 dakikada hatasız bitti, kilit dosyası kaldırıldı, MySQL'e yüklendi (`takas_daily` 21.119, `takas_holdings` 39.010 satır).
+
 ---
 
 ## 7. Hisse yön tahmini (forecast v2)
@@ -273,6 +280,9 @@ Açık kalanlar:
   - `#/cift`: çift analizi;
   - `#/bildirimler`: haber akışı ve etki;
   - `#/sinyaller`;
+  - `#/model`: model sepeti, kanıtı ve sınırları (§20; `assets/model.js`);
+  - `#/takas`, `#/takas/kurum/{kod}`: takas görünümü, 12 sinyalin sınaması, "Fon payı ne söylüyor?" bölümü ve tek kurumun pozisyonları (§21);
+  - `#/fonlar`, `#/fonlar/{KOD}`, `#/fonlar/sirket/{anahtar}`: fonların portföyleri, getirileri, risk ölçüleri ve fon sepeti analizi (§25; `assets/funds.js`);
   - `#/strateji`, `#/strateji/{id}`, `#/strateji/t-{şablon}`: Strateji Laboratuvarı (§13);
   - `#/stratejiler`: kayıtlı stratejiler;
   - `#/analiz`: serbest metin analizi;
@@ -303,6 +313,8 @@ Açık kalanlar:
 - **Breadth hesabı:** cumartesi EURTRY satırları yüzünden boş dönüyordu. `MAX(trade_date)` artık enstrümanları hariç tutuyor.
 - **PHP ve MySQL:** tek tırnaklı PHP içinde MySQL `"instrument"` literal'i çift tırnakla yazılır.
 - **Hızlı sayfa geçişi:** null element hataları veriyordu. Çözüm: `$()` bulamazsa ayrık bir div döndürür.
+- **Açılış yarışı (2026-11-28):** `app.js` içindeki `boot()` `/health` yanıtını bekleyip `route()` çağırıyordu; sonraki betikler (`lab.js`, `paper.js`, `model.js`) o anda yüklenmemişse `#/takas`, `#/model`, `#/strateji`, `#/portfoy` sayfalarına doğrudan girişte "window.pageTakas is not a function" hatası çıkıyordu (betik değişip önbellekten gelmediğinde görüldü). Çözüm: `boot()` artık `DOMContentLoaded`'ı da bekliyor (`scriptsReady`).
+- **Tahmin görevi 5 GB sınırında öldürülüyordu (2026-11-28):** `forecast.build_features` tüm geçmişi (2,3 mn satır × ~110 sütun, float64) tek parça hesaplıyordu; airflow konteyneri `OOMKilled` (çıkış kodu 137) oluyordu ve hisse tahminleri 6 Kasım'da kalmıştı. Çözüm: `build_features(raw, chunk_symbols=80, dtype="float32")`. Kesitsel yüzdelikler dışındaki her şey hisse bazında olduğu için hisseler 80'lik gruplar hâlinde işlenir ve her parça float32 saklanır; sonuç tek parça hesapla aynıdır (`test_features_in_pieces_equal_features_at_once`). Ayrıca fiyat aralıkları dört sütunluk bir kopyadan, özellik tablosu küçültüldükten sonra hesaplanır ve büyük silmelerden sonra `malloc_trim` çağrılır (`forecast._release_memory`). Yine de aynı anda başka ağır bir iş (yerelde model sepeti, Spark) koşturmayın. Not: geçmişin bağlama noktası üzerinden SQLite'tan okunması Windows'ta ~7 dakika sürüyor.
 
 ---
 
@@ -478,3 +490,185 @@ Bağımsız inceleme (`/code-review`) bulguları ve yapılanlar:
 - **Kural tabanlı çevirici:** "endekste düşüşte gümüşe geç" gümüşü riskli bacak yapıyordu. Güvenli limanlar (ALTIN, XAUUSD, GUMUS, XAGUSD, USDTRY) artık hiçbir zaman riskli bacak olmuyor; kullanıcının söylediği liman güvenli bacak oluyor.
 - **Gümüş kartı:** altına göre tanımlı "destek / baskı" etiketleri gümüşte gizlendi.
 - Testler: `test_paper_follow.py` (tatil, HTML hata sayfası), JS çevirici testi.
+
+---
+
+## 20. Model sepeti (2026-11-28, `alpha.py`, payload `basket-v1`)
+
+Kullanıcının isteği: "BIST'in bir açığını yakala, otonom strateji". Ayrıntılı araştırma notu: [docs/model_sepeti.md](docs/model_sepeti.md).
+
+**Soru:** v2 tahminlerinin sıralama gücü biliniyordu (IC ≈ 0,10); bununla gerçek emirlerle para kazanılabilir mi?
+
+**Test kuralları (`alpha.py` başlığında da yazılı, değiştirmeyin):**
+- Sinyal t kapanışından sonra bilinir; pozisyon **t+1 kapanışında** açılır.
+- Evren: her gün, 60 günlük medyan işlem hacmine göre en büyük 200 hisse (o günün bilgisiyle).
+- |günlük hareket| > %25 sermaye işlemidir, getirisi sıfırlanır. Tavanda kilitli hisse alınmaz, tabanda kilitli satılmaz.
+- İleri yürüyen eğitim: test yılının modeli, hedefi yıl başlamadan önce tamamen bilinen satırlarla eğitilir. Hedef: sonraki 20 işlem günü getirisinin evrendeki sırası. Model: `HistGradientBoostingRegressor`, 33 özellik + kesitsel yüzdelikleri, hiperparametre ayarı **yapılmadı**.
+- Sepet: en yüksek puanlı 20 hisse, eşit ağırlık, 20 işlem gününde bir; el değiştirme maliyeti düşülür; 20 başlangıç gününün ortalaması.
+
+**Sonuç (2017–2026, işlem başına %0,15):** sepet yılda %53,3, evren %36,2, BIST 100 %30,8. Evren üstü **+%12,6** (t 3,8; 10/10 yıl); %0,30 maliyetle +%9,9 (t 3,0). En büyük düşüş −%51 (evren de −%51). Dolar bazında +%17,0 / +%3,9 / −%0,3.
+
+**Sağlamlık (`scripts/edge_robust.py`, `edge_profile.py`):**
+- Rastgele sepetler −%4,8 (simülatör şişirmiyor). Yahoo düzeltilmiş fiyatlarla sonuç aynı. Sepet boyutu 10–50 ve yenileme 10–40 gün aralığında +%9 … +%14.
+- Basit kurallar açıklamıyor: "sakin hisse" −%1,1, "zirveye yakın" +%7,6 (t 1,7); modelin farkının %23'ü.
+- **Zayıf yerler:** en likit 100 hissede +%3,5 (t 1,0); 2017–2019'da +%5,2 (t 1,0); veride borsadan çıkan hisse yok (586'da 2).
+- Beceri alt uçta: en düşük puanlı beşte bir −%1,5 / 20 gün, en yüksek +%1,0. Düşük puanlılar oynak, yeni tavan yapmış, zirvesinden uzak.
+- 5 günlük model: maliyetsiz +%12,1, %0,15 ile +%3,5 (t 0,7). **Kullanılmıyor.**
+- 1 gün gecikme, 5 günlük IC'yi 0,110'dan 0,092'ye indiriyor; tek başına kısa vadeli dönüş etkeni gecikmeyle sıfırlanıyor.
+
+**Üretim:**
+- `alpha.run()` (DAG görevi `model_basket`, `kap_topics`'ten sonra; CLI `finsent model-basket [--refit] [--full-history] [--no-follow]`). İlk çalıştırma ~4 dk (10 yıllık model + 496 bin skor satırı), sonrakiler ~1 dk. ~2 GB bellek.
+- Yıllık modeller `data/models/alpha_basket_v1.joblib`. Geçmiş yılın modeli değişmez; yeni yıl gelince yeni model eğitilir.
+- Çıktı: `research_results['model_basket']` (kanıt, eğriler, yürürlükteki sepet, giren/çıkan, en düşük 20, tavan/taban kilitleri) ve `model_scores`.
+- Sinyal günleri: 2017-01-02'den itibaren her 20. işlem günü (`alpha.signal_days`). Sepet sinyal günü akşamı seçilir, bir sonraki işlem gününün kapanışında geçerli olur.
+- `basket_follow.py`: `paper_accounts.model_basket = 1` olan sanal portföyleri PHP API üzerinden eşit ağırlığa getirir. Sinyal gününde emir vermez; aynı sinyali iki kez uygulamaz (not etiketi `[sinyal YYYY-AA-GG]`); hedefin %10 yakınındaki pozisyona dokunmaz; %0,5 nakit bırakır.
+- API: `GET /api/model-basket`, `GET /api/model-score/{symbol}`, `POST /api/paper/{id}/link {model_basket: true}`.
+- UI: `#/model`; hisse sayfasında tahmin kartının üstünde model sırası; portföy sayfasında "Model sepeti (otomatik)" seçeneği.
+- Ajan: `get_model_basket` (kanıt ve sınırlarla; "tavsiye değil" talimatıyla).
+- Testler: `pipeline/tests/test_alpha.py` (gecikme, sermaye işlemi, kilit, ileriyi görmeme, eğitim kesimi, simülatör), `test_basket_follow.py`.
+
+**Model ayarına duyarlılık (`scripts/edge_sensitivity.py`, dokuz ayar, hepsi raporlandı):** başka tohumlar +%11,6 … +%12,8; daha küçük model +%12,6; çok daha büyük model **+%7,1 (t 1,8)**; yalnızca yüzdelikler +%9,1; oynaklık özellikleri olmadan +%11,7; doğrusal model **+%4,1 (t 1,1)**. Yani sepetin evren üstü farkı modele göre **+%4 ile +%13** arasında. Her ayarda değişmeyen: en düşük puanlı beşte bir %1,2–%1,7 geride. Rakamlar `alpha.SENSITIVITY` sabitinde tutulur ve Model sayfasında tablo olarak gösterilir; model değişince betik yeniden çalıştırılıp sabit güncellenmeli.
+
+**Sanal izleme başladı (2026-11-28):** "Model sepeti" adlı sanal portföy (id 2, 100.000 ₺, binde 1,5 komisyon, `model_basket = 1`) oluşturuldu ve 26 Kasım sinyali 27 Kasım kapanışıyla uygulandı (20 emir). Bundan sonra günlük DAG kendiliğinden yeniler.
+
+**Açık sorular:** canlı (sanal) izleme sonuçları birikince sınamayla karşılaştırılmalı. Evren 100 hisseye daraltılırsa kullanılacak ayrı bir model denenmedi. Kısa satış (VİOP) tarafı denenmedi.
+
+## 21. Takas verisi (2026-11-28, `takas.py`)
+
+**Kaynak:** myfinans.net'in girişsiz WebSocket'i `wss://myapi.agency:443`. Bağlantı başına tek metin komutu, tek JSON yanıt; sunucu yanıttan sonra bağlantıyı kapatır.
+
+| Komut | Yanıt |
+|---|---|
+| `takasanaliz,ASELS,20261127` | `p` fiyat, `t` saklamadaki toplam lot, `i[]`: `rc` kurum kodu (`CIY.B`), `a` lot, `dd`/`wd`/`md`/`qd` 1 gün / 1 hafta / 1 ay / 3 ay değişim. İşlem günü değilse ya da sembol yoksa `{}`. Geçmiş en az 2015'e iniyor. |
+| `akdh,ASELS,20261127/to/20261127` | Aracı kurum dağılımı (gün içi alış/satış lotu, net, ortalama maliyet). Tarih aralığı verilebilir. **Kullanılmıyor.** |
+| `akdk,YKR,…/to/…` | Bir kurumun tüm hisselerdeki AKD'si. Kullanılmıyor. |
+| `paragiris` | Tüm hisselerin son gün AKD'si tek yanıtta (4,5 MB). Bazı hisselerde `needLicence` dönüyor (THYAO, AKBNK dahil): **güvenilir değil.** |
+| `piyasa` | Endeks ve döviz özeti. |
+
+Kurum adları `pipeline/finsent/resources/brokers_tr.json` içinde (113 kod; sitenin kendi etiketleri). `kind`: `foreign` yalnızca kaynağın "Yabancı" diye etiketlediği saklama hesapları (CIY, DBY); `fund` XEM / XYA / XYO.
+
+**Kurallar:** dürüst UA, 0,5 sn aralık, en çok 2 eşzamanlı bağlantı, her yanıt ham + ayrıştırılmış olarak `data/market/takas.db`'ye (SQLite: `snapshot`, `holding`, `empty`, `raw`), art arda 15 hata olursa durur. Uzun geçmiş çekimi `takas.backfill.lock` dosyası bırakır; günlük görev bu varken çalışmaz (tek SQLite yazarı, kaynağa tek istek akışı).
+
+**Geçmiş:** `finsent takas-backfill --start 2021-01-01 --end 2026-11-27 --freq M --top 300` (her ay sonu, o tarihte en likit 300 hisse; ~21 bin istek, ~3 saat). Yeniden çalıştırılabilir: eksikleri tamamlar. Haftalık / günlük için `--freq W|D`.
+
+**Günlük:** DAG görevi `takas` (`takas.run`): son 5 işlem gününden eksik olanları tüm işlem gören hisseler için çeker (~630 istek/gün), sonra MySQL'i yeniler. Günün dosyası akşam geç yayımlanır; deneme sembolleri (THYAO, GARAN, ASELS) boş dönerse gün "henüz yayımlanmadı" sayılır ve bir sonraki çalışmaya bırakılır (boş olarak kaydedilmez).
+
+**Türetilen değerler (`takas.features`):** yabancı saklama payı, fon payı, ilk 1 / 5 kurum payı, HHI, artıran / azaltan kurum sayısı, bir ay önceki ilk 5 kurumun pay değişimi. Saklamadaki toplam lot %3'ten fazla değiştiyse (bedelsiz, bedelli, yeni pay) değişim değerleri boş bırakılır: herkesin lotu birlikte arttığı için "kim aldı" sorusunu yanıtlamaz.
+
+**Sunum:** `takas_daily` (hisse × gün), `takas_holdings` (her hissenin en güncel dökümü; her yüklemede yenilenir), `brokers`. API: `GET /api/takas`, `/api/takas/{symbol}` (`fund_lines`: hissenin fon payı bantları), `/api/takas/broker/{code}`, `/api/takas-study` (`overlay`: fon payı sağlaması). UI: `#/takas`, hisse sayfasında "Takas: hisse kimde duruyor?" kartı, model sepeti tablosunda "Fon payı" sütunu. Ajan: `get_takas`.
+
+**Sinyal çalışması (71 ay sonu, 2021-01 … 2026-11; ayrıntı [docs/takas_sinyalleri.md](docs/takas_sinyalleri.md)):**
+- `scripts/takas_study.py --end 2026-11-27 --save`: baştan belirlenmiş 12 sinyal, sonraki 20 işlem günü. **Değişim sinyalleri işe yaramıyor** (yabancı payı 1 aylık değişim: ilişki 0,001, t 0,1). **Düzeyler bilgi taşıyor:** fon payı ilişki 0,101 (t 7,2; 6/6 yıl), yabancı payı 0,090 (t 5,3). Fiyat modeliyle birlikte anlamlı kalan tek sinyal fon payı düzeyi (t 3,0).
+- `scripts/takas_overlay_lab.py --end 2026-11-27 --save` (sonuç `research_results['takas_overlay']`): fon payı likidite / oynaklık / momentum kontrolüyle de kalıyor (+%2,2 / 20 gün, t 3,0). Bilgi alt uçta: fonların tutmadığı ya da %1'den az tuttuğu hisseler (hisse-ayların %35'i) ayda %1,1–1,8 geride.
+- **Sepete eklenmedi:** fon payı en düşük beşte biri çıkarmak model sepetine yılda +%1,3 (t 1,0); ortalama almak ya da üst yarıyla sınırlamak kötüleştiriyor. Yalnızca fon payına göre sepet evrenin −%5,7 gerisinde, düşüş −%82.
+- **İki risk göstergesi (uygulamada bilgi olarak):** yatırım fonu (XYA) payı %30'u aşan hisseler ortalamada en iyi grup ama en kırılganı (aylık %30+ kayıp sıklığı 2026 Ağustos'undan önce %4,5, ötekilerde %1,2; Eylül–Ekim 2026 düşüşünde ortalamanın 26 puan gerisinde). Emeklilik fonu (XEM) payı %5'i aşanlarda aynı sıklık %0,3; düşüşte 11 puan önde.
+- **Sınır:** fon payı sonuçlar görüldükten sonra öne çıkarıldı; bağımsız dönemde doğrulanmadı. Kaynak 2015'e iniyor: 2015–2020'yi indirip (`takas-backfill --start 2015-01-01 --end 2020-12-31`, ~3 saat) aynı betikleri koşmak asıl sağlama olur. Kullanıcıya önerildi.
+- Bantların sınırları betikte; PHP `TakasController::fundBand` kayıtlı sonuçtaki `upper` değerlerini kullanır (birim testi `backend/tests/php/run.php`). Betik yeniden koşulmadıkça arayüzdeki rakamlar değişmez.
+
+**Dikkat:**
+- Takas T+2 yansır ve virmanları içerir; pay değişimi alım-satımla aynı şey değildir.
+- "Yabancı" saklama hesapları yurt dışından işlem yapan yerlileri ("bıyıklı yabancı") de içerir.
+- **Lisans:** bu veriler lisanslı piyasa verisidir, site yeniden yayımlıyor. Kişisel araştırma için bu istek hızında kullanılıyor; ürün olarak satılacaksa kendi veri lisansı gerekir. Kullanıcıya söylendi.
+- Windows'ta `data/` bağlama noktası üzerinden aynı SQLite dosyasına hem ana makineden hem konteynerden aynı anda yazmayın.
+
+## 22. Eksik günlerin tamamlanması (2026-11-28)
+
+**Sorun:** stack kapalıyken kaçan günler hiç yüklenmiyordu. DAG yalnızca kendi gününü işler, `catchup=False`. Yahoo çubukları `bist_updates.db`'ye geliyordu ama MySQL'e yalnızca o günün penceresi yüklendiği için hisse fiyatları ve KAP 9 Kasım'da kalmıştı (14 işlem günü eksik).
+
+**Çözüm:** `jobs.catch_up` (DAG görevi `catch_up`, `refresh_market`'tan sonra, `ingest_market` / `ingest_kap`'tan önce; CLI `finsent catch-up`).
+- `jobs.missing_days`: son 45 günde, MySQL'de hisse çubuğu olmayan işlem günleri.
+- Boşluk **tek pencere** olarak yüklenir (uzun boşlukta en çok 14 günlük parçalar): fiyat, KAP **yalnızca liste verisi** (günde bir istek, bildirim metni yok), toplu Grok skoru, örüntüler, MySQL. Kaynağında çubuğu olmayan gün (takvimde olmayan tatil) atlanır, pencere o günde bölünür.
+- Hata fırlatmaz; KAP hız sınırına takılırsa durur, kalan günler sonraki çalışmaya kalır. Açık pencere verilen (parametreli) çalıştırmalarda atlanır.
+- 10 işlem günü ~9 dakikada yüklendi (KAP listesi 30 sn, 1.370 bildirimin Grok skoru ~7 dk).
+
+**Ders:** ilk sürüm her günü ayrı ayrı, günde 150 bildirim metni indirerek oynatıyordu (KAP metinleri zaten hız sınırına takıldı). 20 dakikada 4 gün yüklenince kullanıcı itiraz etti; tarihçenin nasıl kurulduğuna (`cli.backfill_kap` + `rescore.py`) bakılıp aynı yol kullanıldı.
+
+**Yan düzeltmeler:**
+- `market_refresh.updates_last_date`: Yahoo'nun yalnızca birkaç sembol döndürdüğü yarım gün (26 Kasım'da 3 sembol) artık "son gün" sayılmıyor; sonraki yenileme o günü yeniden çekiyor.
+- SeaweedFS `mem_limit` 512m → 768m: yük altında volume sunucusu kalp atışını kaçırıp "no writable volumes" veriyordu.
+- Yarım kalmış bir DAG çalışması stack yeniden açılınca devam eder. DAG tanımı o sırada değiştiyse aynı görev iki kez başlayabiliyor; elle `finsent catch-up` çalıştırmadan önce `airflow dags pause finsent_ingest` yapın.
+
+**Gün içi KAP akışı (`airflow/dags/finsent_live.py`, `jobs.live_kap`):** hafta içi 09:00–18:45 arası 15 dakikada bir bugünün KAP listesi çekilir (tek istek), yeni olanlar puanlanır ve MySQL'e yüklenir. Akşam DAG'ı (19:30) günün tam çalışması olmaya devam eder; ikisi aynı anda KAP'a gitmesin ve dedup indeksine yazmasın diye canlı DAG 18:45'te biter. Yükleme `jobs._load_disclosures` ile akşamki yüklemeyle ortaktır; `pipeline_runs`'a satır yazmaz (Sistem sayfası dolmasın). DAG **duraklatılmış** olarak oluşturulur (`is_paused_upon_creation=True`): gün içinde Grok çağırdığı için açmak kullanıcının kararıdır (Airflow arayüzü ya da `airflow dags unpause finsent_live`). 2026-11-28 itibarıyla bu makinede kapalı; kullanıcıya soruldu. `jobs.live_kap` konteynerde bir kez elle çalıştırıldı (27 Kasım: 138 bildirim listelendi, hepsi zaten kayıtlı, 4,7 sn) ve birim testi var (`test_live_kap_loads_only_when_something_is_new`); DAG'ın kendisi zamanlanmış olarak henüz koşmadı.
+
+## 23. Kronos (finansa özel temel model): sınandı, sıralama gücü yok
+
+- 2026 literatürü: zaman serisi temel modelleri getiri tahmininde basit kıyasları nadiren geçiyor, ağaç modelleri hâlâ önde (kaynaklar `docs/model_sepeti.md`'de).
+- Yine de sınamak için hazırlandı: resmî depo `data/research/kronos_src` (shiyu-coder/Kronos, MIT; `model/kronos.py` ve `module.py` gözden geçirildi: yalnızca numpy / torch / einops), ağırlıklar `data/research/kronos_weights/{Kronos-small, Kronos-Tokenizer-base}` (yalnızca safetensors + config), `.venv`'de PyTorch 2.14.1+cu130 (RTX 4060 Ti görülüyor).
+- `scripts/kronos_lab.py`: §20 kurallarıyla (likit 200 hisse, 1 gün gecikme, 5 günlük ufuk) Kronos'un sıralama IC'sini ölçer; aynı günlerde `scores.parquet`'teki gradient boosting skoruyla ve basit etkenlerle karşılaştırır. Eylül 2025 sonrası (ağırlıklar yayımlandıktan sonra) ayrı raporlanır.
+- **Çalıştırıldı (2026-11-28, kullanıcı onayıyla):** önce kod okundu (yalnızca numpy / pandas / torch / einops / huggingface_hub; ağ, kabuk, dosya ya da `exec` çağrısı yok), ağırlıklar safetensors, koşu `HF_HUB_OFFLINE=1` ile çevrimdışı. Kronos-small, 2023-01 … 2026-11, 194 sinyal günü, 35.775 tahmin, 63 dk, GPU tepe 1,7 GiB.
+- **Sonuç:** sıralama ilişkisi Eylül 2025 sonrası (temiz dönem, 61 gün) −0,031 (t −1,6), öncesi −0,029 (t −2,7); aynı hisse-günlerde ağaç modeli +0,097 (t 8,5). Tahmin son 20 günün getirisiyle −0,35 ilişkili (toparlanma bekliyor). En beğendiği 20 hisse sepeti evrenin yılda 34 puan gerisinde (t −3,9). Ağaç modelinin yanında ek katkı yok. Üretim modeli değiştirilmedi; ayrıntı `docs/model_sepeti.md`.
+- **Tuzaklar:** `--batch 100` (× 5 örnek) 8 GB'lık kartı doldurdu ve Windows hata vermek yerine sistem belleğine taşıp çok yavaşladı; varsayılan artık 25. Yerel klasör yolu ters eğik çizgiyle verilince çıktı dosya adı bozuluyordu (düzeltildi). Tahminler `data/research/edge/kronos_kronos-small.parquet` içinde; `--reuse` yalnızca karşılaştırmayı yeniden üretir.
+- **Sınanmayan:** Kronos-base / large, BIST verisiyle ince ayar, başka ufuklar.
+
+## 24. Tek parametreli kural sepeti (2026-11-28, kullanıcı isteği)
+
+Kullanıcı: "algotraderlar 4–5 tek parametreli stratejiyi aynı anda kullanıp parayı aralarında bölüyor, bunu test et". Ayrıntı: [docs/kural_sepeti.md](docs/kural_sepeti.md). Betik: `scripts/trend_ensemble_lab.py` (`--cost 0.003 --tag cost30` ile maliyet tekrarı). Kurallar `alpha.TREND_RULES` içinde (EMA, SMA, ROC, Donchian, RSI > 50; hepsi alımda / nakitte).
+
+**Ölçüt:** al-tut değil, kuralın *kendi ortalama yatırım oranını her zaman tutmak* (sabit karışım). Zamanın yarısında nakitte duran her kural düşüşü azaltır; beceri sayılan, sabit karışımı geçen kısımdır ("zamanlama katkısı"). Sinyal t, işlem t+1 kapanışı, işlem başına %0,15. Nakit hem getirisiz hem yaklaşık politika faiziyle (betikteki `CASH_RATE`: elle girilmiş yaklaşık yıllık oranlar, kesin değil).
+
+**Sonuç (2011–2026):**
+- **BIST 100:** 24 kural/parametrenin 11'i pozitif, ortanca −%0,5, hiçbiri anlamlı değil. 4 farklı kural: +%0,7 (t 0,3). Kuralların düşüşü (−%24) sabit karışımınkinden (−%20) kötü.
+- **En likit 100 hisse, hisse başına kural:** 24/24 pozitif, ortanca +%3,9, 9'u t > 2. 4 farklı kural: +%4,6 (t 2,2), düşüş −%19 (al-tut −%59, sabit karışım −%36). Maliyet %0,30 olunca +%1,8 (t 0,9). Nakit getirisiz bakılınca kurallar al-tut'un gerisinde: getirinin önemli kısmı nakit faizinden.
+- **Birleştirmenin etkisi:** getiri eklemiyor; tek kurallar +%1,3 … +%7,4 arasında dağılırken sepet hep +%4,3 … +%4,6. Parametre şansını ortadan kaldırıyor.
+- **Model sepetine piyasa filtresi (2017–):** düşüş −%51 → −%24; nakit faiziyle yıllık +%51,4 (filtresiz +%53,4), nakit getirisiz +%40,0; zamanlama katkısı +%5,9 (t 1,2), anlamlı değil. Risk azaltıcı, getiri artırıcı değil.
+
+**Uygulamada:** `alpha.MARKET_FILTER` (EMA 20, ROC 60, Donchian 50, RSI 14; BIST 100 üzerinde) ve `payload['market_filter']`: kuralların bugünkü durumu, bugünkü yatırım oranı, filtreli / filtresiz düşüş ve nakit getirisiz yıllık getiri. Model sayfasında "Piyasa filtresi" kartı olarak **yalnızca bilgi**; sanal portföy takibi filtreyi uygulamaz (sanal portföyde nakit faiz kazanmadığı için uygulanırsa çalışmadaki sonuçla karşılaştırılamaz). Testler: `test_alpha.py` (kurallar 0/1, ileriyi görmez, Donchian durumunu korur).
+
+## 25. Fonlar (2026-11-28 / 29, kullanıcı isteği; `funds.py`, `fund_reports.py`, `fund_ocr.py`)
+
+Kullanıcı: "fonların ellerinde neler tuttuklarını, getirilerini, grafiklerini görebileceğimiz bilgilendirici bir sayfa olsun; yan tarafta Grok'a onlar hakkında soru sorup fon sepeti, risk analizi yapabilelim" ve "istediğin kaynaktan çekebilirsin, güncel olsun". 2026-11-29: "Tamam indir onları da, eksik olan her şeyi tamamla" (Ağustos ve Eylül raporları, okunamayan dosyalar). Ayrıntı ve sayılar: [docs/fonlar.md](docs/fonlar.md).
+
+**Kaynak seçimi (denenip elenenler dahil):**
+- myfinans'ın fon sayfaları kendi Firestore'undan besleniyor ve girişsiz değer göstermiyor: kullanılmadı.
+- TEFAS'ın eski `api/DB/...` uçları 404 veriyor, yeni sitenin `/api/` yolu `robots.txt` ile kapalı (yapay zekâ tarayıcıları adıyla sayılmış): kullanılmadı. Herkese açık `/tr/fon-getirileri` sayfası tabloyu HTML'in içinde (Next.js RSC yükü) taşıyor: tek istekle 2.135 fonun getirileri, türü, risk değeri. Fon başına `/tr/fon-detayli-analiz/KOD` sayfası da açık (fiyat, yatırımcı sayısı, varlık dağılımı), şimdilik kullanılmıyor.
+- **KAP:** `POST /tr/api/disclosure/funds/byCriteria {"fromDate","toDate","fundTypeList":["YF"]}` fon bildirimlerini listeler. **Gün gün sorulur** (`list_days`; her gün bir kez, `listed_day` tablosu). Önce yalnızca bildirim pencerelerinin günleri listeleniyordu; şimdi 29 Ağustos – 27 Kasım 2026 arasındaki 91 günün hepsi kayıtlı: 7.536 bildirim (2.309 aylık, 5.227 haftalık; çoğu haftalık bildirimlerin ara haftaları, bunların dosyaları indirilmez). Satırda `fundCode`, `year`, `period`, `ruleType` (**"10. Ay" / "43. Hafta": aylık mı haftalık mı buradan okunur**, sayıdan tahmin edilmez), `attachmentCount`. Ek: `GET /tr/api/notification/attachment-detail/{index}` → ekler (`objId`) ve `disclosureBody` (bildirimi yapanın açıklaması, HTML içinde `text-block-value`); dosya: `GET /tr/api/file/download/{objId}`. **Dosya Java'nın serileştirilmiş bayt dizisi olarak gelir; PDF `%PDF` işaretinden başlar** (`funds.unwrap_pdf`). KAP'ın `robots.txt`'i hata sayfası döndürüyor (okunamıyor); mevcut 3 sn aralıklı istemci kullanılıyor.
+- KAP hakkında bu turda öğrenilenler: (1) bir bildirimde **iki PDF** olabilir (rapor + dönem içi alım-satım listeleri "…A.pdf"); ilk sayfası fonu tanıtan blokla açılan dosya rapordur (`report_file`, `looks_like_report`). (2) **Dosyasız bildirimler rapor değil, muafiyet notudur**: "paylarını sadece nitelikli yatırımcılara satan fonlar portföy dağılım raporu hazırlama yükümlülüğünden muaftır" (II-14.2 Tebliğ m.19/2). Not `failed.reason` içine `note:` ile yazılır, durum `exempt` olur. (3) **KAP haftaları yılın ilk pazartesisinden sayar** (2026'nın 43. haftası 30 Ekim cuması biter); `listed_week_end` bunu yayım tarihiyle sınar. (4) 429 gelirse istemci bekler; toplu indirmede aralık 3,5 sn tutuldu.
+
+**Rapor düzenleri (`fund_reports.parse_report(text, code, period, week_end, tickers, isins, published)`):** her şirket kendi yazılımının düzeninde basıyor. Düzen **başlıktan değil, ilk bloktaki ("FONU TANITICI BİLGİLER") etiketlerin yazılışından** tanınır. Altı düzen:
+1. **Saklama kuruluşunun şablonu** (çoğunluk; `A-)` etiketleri; birkaç şirkette sayfalar resim, o zaman `_custodian_picture`): başlık `KOD-AD`, ikinci satır `Ekim-2026` ya da tarih aralığı. Hisse satırları `Hisse Türk` / `Hisse Yabancı` ile `GRUP TOPLAMI` arasında; satır sonu günlük birim değer, toplam değer, üç yüzde. Aynı hissenin birden çok satırı (ayrı lotlar, takası bekleyen satışlar eksi işaretli) toplanır; ihraççı adı ve ISIN alt satırlara taşar; kod bazen satırın üstünde ya da altında tek başına basılır. Bazı şirketlerde aynı şablon İngilizce sayı biçimiyle basılıyor ve ay adı bozuluyor (`E-2026`). "AÇIĞA SATIŞ" ve "ÖDÜNÇ" bölümleri pozisyon sayılmaz.
+2. **İkinci muhasebe sistemi** (`1-` altında `A.` etiketleri): Türkçe ya da İngilizce sayı biçimi (toplam değer satırından anlaşılır), yüzdeler `-8.61%`, `-%10.02`, `%1.31`. Satır: `TRY <ad> [0] <KOD> ... nominal fiyat tarih ... değer g% p% t`; kısa tablo çeşidi de var (`_compact_row`).
+3. **Üçüncü düzen** (`YATIRIM FONLARI PORTFÖY DAĞILIM RAPORU` + `Rapor Dönemi`): her alım lotu ayrı satır; **fon kodu dosyada yok**, KAP listesinden gelir.
+4. **Dördüncü düzen** (romen `I-` etiketleri, `… PORTFÖY DAĞILIM RAPORUDUR.` ya da `AĞUSTOS 2026 AYLIK RAPORUDUR.` başlığı): etiketler değerin altına taşıyor; fon kodu listeden.
+5. **Beşinci düzen** (`A - FONUN ADI`): aylık baskı çizgili tablo (hücreler çizgilerden okunur, "ince okuma" gerekir), haftalık baskı numaralı satırlar.
+6. **Resim düzeni** (`A-FONUN ADI`, iki nokta yok): sayfalar resim; OCR ile okunur.
+
+**Bir dosyanın üç okunuşu** (`read_stored` sırayla dener): düz metin (pdfplumber) → **ince metin** (`pdf_text(fine=True)`: satır aralığı sayfanın yazı boyutundan; 2–5 puntoluk baskılarda komşu satırlar karışıyordu; çizgili tablolar hücre hücre `¦ a | b ¦` satırları olarak) → **OCR metni** (`fund_ocr.py`, RapidOCR/onnxruntime, isteğe bağlı `finsent[ocr]`; yalnızca toplu adım `ocr_scans` üretir, `extracted_fine` tablosunda durur). OCR ayarları deneyerek bulundu: `max_side_len=4000` (kütüphanenin 2000 sınırında kod sütunu kayboluyordu), sayfa kendi çözünürlüğünün 1,5 katında okunur (yoksa dar sütunlarda rakam bölünüyor ya da çiftleniyor), tablo satırları çizgilerden ayrılır (`bands`: gölgeli toplam satırları ayrı).
+
+**Okuma kendi kendini doğrular; tutmayan rapor okunmamış sayılır** (`_checked`, `_add_up`, `_lots_agree`, `_value_agrees`): hisse satırlarının toplamı raporun bastığı grup toplamını tutmalı; her satırda lot × birim değer = tutar; numaralı satırlar ardışık olmalı; resimden okunan raporlarda ayrıca **fon toplam değeri = pay sayısı × birim fiyat**, toplamlar (tutar ve lot) kuruşu kuruşuna, her kod bilinen bir BIST kodu (takas deposundaki kodlar), kodu çıkmayan satır başka raporların ISIN→kod eşlemesinden. Saklama şablonu resimden okunurken (`_custodian_picture`) OCR'ın düşürdüğü iki noktalar ve karıştırdığı harfler şablonun kendi yazımına geri çevrilir, sayıların ayraçları düzeltilir (`_picture_number`: bu düzende tutar iki, fiyat altı ondalıklı); şirket adı, ihraççı adı ve ISIN resimden alınmaz. Metin dosyalarında fon değeri = pay × fiyat şartı aranmaz: pay sayısı ve fiyatı basan raporların %95'inde binde bir, %97'sinde yüzde bir içinde tutuyor; kalanı baskı farkı görünüyor (bir şirketin 50 raporunda %1–5 sapma var, nedeni belli değil; bir döviz serbest fonunda birim fiyat dolar cinsinden). Bu denetimler eklenince daha önce "okundu" sayılan raporlarda sessiz hatalar çıktı: yabancı hisselerin hepsi "EQUITY" adlı tek satırda toplanmış 5 fon, satır kaybetmiş ~40 Ekim raporu, ilk hanesi yan hücreye taşmış sekiz haneli lotlar (10 kat küçük okunuyordu).
+
+**Rapor tarihi:** aylık rapor ay sonu. Serbest fonlar haftalık bildirir; ayın kapanışı **ayın son cumasıyla biten hafta**dır (`closing_friday`), hangi hafta numarasının ona denk geldiği KAP listesinden okunur (o cumadan sonraki 8 günde en çok bildirilen hafta). Dosya iki tarih basıyorsa o esas. **Tarih basmayan haftalık dosyalarda** (yalnızca ay adı, bozuk ay adı, hafta numarası) fiyatlar haftanın cumasına ya da bir ay sonuna ait olabilir ve bunu ne başlık ne liste söyler; **karar raporun kendi fiyatlarından çıkar** (`funds.settle_day`, `Closes`): hisse satırlarının birim değeri aday günlerin piyasa kapanışlarıyla karşılaştırılır. Önce "bildirimde geçmiş olan iki günden sonraki" diye bir yayım tarihi kuralı denendi, piyasa fiyatlarıyla sınanınca tutmadı (34. haftanın dosyalarından 39'unu yanlış güne koyuyordu). Şimdiki kural: adaylar haftanın cuması, başlıktaki ayın sonu ve bildirimden önceki son ay sonu; fiyatlı satırların en az %60'ı bir adayın kapanışını tutuyor ve öteki adaylardan en az 20 puan öndeyse o gün alınır; hiçbir aday tutmazsa bildirim penceresindeki öteki işlem günlerine bakılır (en az %80 ve başka gün yaklaşmıyorsa); bir-iki fiyatlı satırı olan raporda yalnızca oybirliği sayılır; karar çıkmazsa ayrıştırıcının tahmini kalır. Sonuç: hisse fiyatı okunabilen 1.415 raporun hepsi kendi gününün kapanışlarını taşıyor (34. hafta: 99'u 31 Ağustos, 36'sı 28 Ağustos, biri "Eylül-2026" başlığıyla 2 Eylül çarşamba). Denetim: `python scripts/fund_date_check.py` (her raporun birim fiyatlarını kendi gününün ve çevresindeki günlerin kapanışlarıyla karşılaştırır; beklenen: başka güne uyan rapor 0). `look_through` içindeki `misdated` uyarısı bunun günlük akıştaki karşılığıdır.
+
+**Bedelsiz / bölünme** (`restated`, `fund_holdings.adj`): rapor kendi gününün fiyatını basar, piyasa verisindeki kapanışlar sonraki sermaye artırımlarına göre düzeltilmiştir. Oran %10'dan fazla ayrışıyorsa `adj` = rapor fiyatı ÷ düzeltilmiş kapanış (yoksa 1; kapanış yoksa NULL). Lot karşılaştırmaları (genel görünümdeki artıran/azaltan, fon sayfasındaki "Değişim", hisse kartı) PHP'de `FundController::restate` ile yapılır. Fonların kendi lotları da doğruluyor (KORDS'u iki ayda da tutan 13 fonun lot oranı ortancası 18,999).
+
+**Kapsam:** KAP'ta raporu listelenen fon: Ağustos 1.239, Eylül 1.076, Ekim 1.144. Ağustos ve Eylül hisse tutabilecek türler için (ad süzgeci `NOT_EQUITY`), Ekim her tür için indirildi: 609, 547 ve 1.112 dosya. **Okunan rapor 587, 541 ve 1.102; toplam 2.230** (1.151 fon; düz metin 2.095, ince okuma 48, OCR 87; düzenlere göre saklama şablonu 1.544, ikinci 234, dördüncü 151, üçüncü 136, beşinci 88, resim 77). Okunan fonların büyüklüğü 1.120,1 / 671,6 / 5.434,8 mr ₺ (Ekim para piyasası ve döviz serbest fonlarını da içerir), BIST hisseleri 590,8 / 428,9 / 152,8 mr ₺. Okunamayan dosya 44 (23'ü resim; 6'sı portföy raporu olmayan dosya); dosyasız bildirim 141, bunların 123'ü muafiyet notu. Ekim'de fon durumları: `read` 1.102, `not_filed` 993, `exempt` 20, `unread` 12, `no_file` 12. Ağustos ve Eylül'ün hisse tutmayan türleri indirilmedi (581 + 502 rapor).
+
+**Kurallar (hepsi gerçek veride bulunan hatalardan):**
+- **Yeniden okuma tek adımda yazar** (`reparse`): önce bütün metinler okunur, sonra depo tek işlemde yeniden yazılır.
+- **MySQL fon tabloları birebir kopya:** `load_serving_db` beş tabloyu silip tek işlemde yeniden kurar; eksik sütunlar `ALTER TABLE` ile eklenir; metin sütunları genişliğine kırpılır (`TEXT_WIDTHS`).
+- **Şirket adı** (`clean_company`, `company_columns`): şirketi fonun adı belirler, raporların kurucu satırı tam unvanı verir, en çok geçen yazım bütün fonlara uygulanır.
+- **Para girişi/çıkışı** (`_unreported_flows`): bir şirketin o dönemdeki hiçbir fonunda akış yoksa akışlar NULL olur; arayüz "–", ajan "bildirilmemiş" der.
+- **Takas tamamlama** (`fill_custody`, `finsent funds-custody`): tutulan hisselerin rapor tarihindeki eksik takas görüntüsü çekilir; depoda yakın görüntü yoksa dönem sonunun kendisi istenir.
+- **Rapor durumu** (`report_status`): `read`, `unread` (dosya geldi, okunamadı), `exempt` (muafiyet notu), `no_file` (dosyasız, notsuz), `pending`, `skipped`, `not_filed`. "En yeni ay" KAP'ta listesi alınmış son aydır (`newest_month`): tek bir serbest fonun ertesi ayın ilk günlerinin fiyatını taşıyan raporu ayı kaydırmasın.
+- **Güncellik** (`FundController::freshFrom` / `currentFrom` / `held()`): bir ayın bildirim süresi (izleyen ayın 16. günü) dolunca piyasa geneli toplamlara yalnızca o ayın raporu olan fonlar girer. Daha eski son raporu olan fon kendi sayfasında "Eski rapor" notuyla, şirket sayfasında "güncel değil" etiketiyle, hisse sayfasında ayrı bölümde görünür.
+- `plan()` `period_disclosures()` üstünden çalışır; aylık ve haftalık raporlar ayın bildirim penceresinden alınır (`listing_window`: ayın son cumasının ertesi gününden izleyen ayın 14'üne).
+
+**Rapor vermeyi bırakan fonlar (veri):** son raporu Ekim'den eski 49 fon var (12 şirket). En büyük grup tek bir şirket: 12 fonundan 10'unun raporu var, Ekim'de hiçbiri bildirim yapmamış. Hisse ağırlıklı üç serbest fonunun son raporu 9 Eylül'de bildirilen 35. hafta dosyaları ve **4 Eylül** kapanışlarını taşıyor (başlıkta "Ağustos-2026"; önceki turda 31 Ağustos sanılmıştı); hisse fonu ile iki para piyasası fonunun son raporu 31 Ağustos; dört küçük fonu 30 Eylül'ü de bildirmiş. Son raporlarda 603,8 mr ₺ büyüklük, 340,0 mr ₺ BIST hissesi; en büyük beş hissede takasın %38–63'ü bu fonlarda, pozisyonlar 27–117 günlük hacim kadar. Belgelerde ve arayüz metinlerinde ad verilmez, hüküm yazılmaz (§2); veri sayfalarında şirket ve fon adları KAP'ta yazdığı gibi görünür.
+
+**Hisse olmayan kalemler** (`funds.only_shares`): bazı raporlar borsa yatırım fonu paylarını ve altın sertifikasını hisse grubunda verir. ISIN'i `TRY…` (fon payı) ya da `TRX…` (sertifika) ile başlayan kalem hisse pozisyonu sayılmaz; bir kodu herhangi bir rapor böyle gösteriyorsa o kod ISIN basmayan düzenlerde de çıkarılır (Ekim: 3,6 mr ₺). Depoda satırlar durur, yalnızca sunuma girmez.
+
+**Türetilenler (`look_through`, `fund_stats`):** pozisyon ÷ hissenin 60 günlük ortanca işlem hacmi (`days_adv`), pozisyon lotu ÷ takastaki toplam lot (`custody_pct`), hissede yatırım fonları satırının payı (`funds_line_pct`; %30 üzeri "fon yoğun", §21'deki bant), `adj`. Fon düzeyinde: hisse payı, ilk 1 / 5, HHI, ağırlıklı hacim karşılığı, bir günlük hacmi aşan pozisyonların payı, fon yoğun hisselerdeki pay, takastaki en büyük pay.
+
+**Sunum:** MySQL `funds`, `fund_monthly`, `fund_holdings` (+`adj`), `fund_assets`, `fund_peers` (`funds.SERVING_DDL` ve `backend/sql/schema.sql`). API: `/api/funds`, `/api/funds/list`, `/api/funds/{code}`, `/api/funds/stock/{symbol}`, `/api/funds/founder/{key}`, `POST /api/funds/basket`. UI: `assets/funds.js` (`#/fonlar`, `#/fonlar/KOD`, `#/fonlar/sirket/anahtar`, hisse sayfasında `#fh-card`); fon sayfasında fiyat seyri ve **rapor geçmişi** tablosu, genel görünümde fonların artırdığı / azalttığı hisseler. Ajan: `Services/FundTools.php` (6 araç), bağlam `AgentController::fundContext`.
+
+**Günlük:** DAG görevi `funds` (`takas`'tan sonra; KAP'a aynı anda tek görev gitsin diye): getiri tablosu, önceki ayın o güne kadarki raporları (her fon türü), resim dosyalarının OCR'ı (tek işlemle), eksik takas görüntüleri, MySQL. `docker-compose.yml` içinde `FINSENT_FUNDS_DB`; imajda `pdfplumber` ve OCR katmanı (`numpy<2`, `opencv-python-headless<4.12`, `onnxruntime`, `rapidocr-onnxruntime` bağımlılıksız kurulur: yoksa OpenCV numpy 2'yi PySpark ve MLflow'un altına çekiyordu). Airflow imajı 2026-11-29 16:49'da bu kodla yeniden kuruldu; konteynerde `fund_ocr.available()` True (numpy 1.26.4, onnxruntime 1.32.0), depo, piyasa kapanışları ve takas kodları oradan da okunuyor.
+
+**Bu turda yaşananlar (tekrarlanmasın):**
+- **Makine boştayken uyuyor**: 28 Kasım 21:52'den ertesi gün 11:50'ye kadar uyudu, bütün işler 14 saat durdu. Uzun işten önce uyanık tutma istenir.
+- **Öldürülen bir SQLite yazıcısı sıcak günlük (journal) bırakır**; salt-okunur açılışlar "attempt to write a readonly database" ile düşer. `connect(readonly=True)` artık tek bir yazılabilir açılışla kendisi toparlar.
+- İndirici on raporda bir commit ediyordu ve yanındaki metin çıkarma işini dakikada 4 dosyaya düşürdü; artık her rapordan sonra commit eder. Büyük birikimde dosyalar önce yalnızca saklanır (`fetch_reports(read=False)`), sonra `funds-extract` (birkaç işlem) ve `funds-reparse`.
+- `funds.db` konteynerle bind-mount üstünden paylaşılır: WAL kullanılmaz.
+- Fon testleri piyasa veritabanına dokunmaz (`no_market` fikstürü); dokunduklarında 32 test 3 dakika sürüyordu, şimdi 2 saniye.
+
+**Betikler:** `scripts/fund_backfill.py` (toplu indirme: gün gün liste, bir şirketin bütün bildirimleri, bir ayın raporları; dosyaları yalnızca saklar), `scripts/fund_coverage.py` (belgedeki kapsam, düzen ve okunamayan sayıları), `scripts/fund_date_check.py`. Toplu indirmeden sonraki sıra: `funds-recheck` → `funds-extract` → `funds-ocr` → `funds-reparse` → `funds-custody` → `funds-load`.
+
+**Yapılmayanlar:** emeklilik fonları (`fundTypeList: ["EYF"]`), Ağustos ve Eylül'ün hisse tutmayan fon türleri (581 + 502 rapor, yaklaşık 2 saat 15 dakika), serbest fonların ara haftaları, okunamayan 44 dosya (liste `docs/fonlar.md` içinde: 23'ü OCR'ı kendi içinde tutmayan resim), fon portföylerinden sinyal sınaması (rapor geçmişi birikince, §21 kurallarıyla).

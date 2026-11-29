@@ -54,6 +54,24 @@ _SQLITE_COLUMN_MAP = {
 }
 
 
+READ_CHUNK = 250_000
+
+
+def _read_sql(sql: str, conn: sqlite3.Connection, params: list, chunk: int | None = None) -> pd.DataFrame:
+    """``pd.read_sql_query`` in pieces. Read in one go, the two million rows of the history first
+    exist as Python tuples (about 3 GB that the process never hands back); in pieces the peak is a
+    fraction of that. Number columns are coerced afterwards, so a piece in which a column happens
+    to be all NULL cannot turn the whole column into objects."""
+    parts = [p for p in pd.read_sql_query(sql, conn, params=params, chunksize=chunk or READ_CHUNK)]
+    if not parts:
+        return pd.read_sql_query(sql, conn, params=params)
+    df = parts[0] if len(parts) == 1 else pd.concat(parts, ignore_index=True)
+    for c in df.columns:
+        if c not in ("symbol", "date"):
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+    return df
+
+
 def _add_estimated_open(df: pd.DataFrame) -> pd.DataFrame:
     """The source history has no opening price; use the previous close.
 
@@ -79,7 +97,7 @@ def load_from_sqlite(settings: Settings, start: date, end: date,
 
     uri = f"file:{settings.market_sqlite_path}?mode=ro"
     with sqlite3.connect(uri, uri=True) as conn:
-        df = pd.read_sql_query(sql, conn, params=params)
+        df = _read_sql(sql, conn, params)
     df = df.rename(columns=_SQLITE_COLUMN_MAP)
     df["trade_date"] = pd.to_datetime(df["trade_date"]).dt.date
     df = _add_estimated_open(df)
@@ -102,7 +120,7 @@ def load_from_updates(settings: Settings, start: date, end: date,
         sql += f" AND symbol IN ({','.join('?' * len(symbols))})"
         params.extend(symbols)
     with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as conn:
-        df = pd.read_sql_query(sql, conn, params=params)
+        df = _read_sql(sql, conn, params)
     df = df.rename(columns=_SQLITE_COLUMN_MAP)
     df["trade_date"] = pd.to_datetime(df["trade_date"]).dt.date
     df["open_is_estimated"] = False

@@ -69,7 +69,9 @@ def finsent_ingest():
         start, end = _window(context)
         if not expected_trading_days(start, end):
             raise AirflowSkipException(f"no BIST trading day in {start}..{end}")
-        return {"start": start.isoformat(), "end": end.isoformat(), "run_id": _run_id(context)}
+        params = context["params"]
+        return {"start": start.isoformat(), "end": end.isoformat(), "run_id": _run_id(context),
+                "scheduled": not (params.get("start") and params.get("end"))}
 
     @task
     def refresh_market(win: dict) -> dict:
@@ -78,6 +80,42 @@ def finsent_ingest():
 
         return jobs.refresh_market(get_settings(), date.fromisoformat(win["start"]),
                                    date.fromisoformat(win["end"]), win["run_id"])
+
+    @task(retries=0, execution_timeout=timedelta(hours=5))
+    def catch_up(win: dict, _refresh: dict) -> dict:
+        # Days the schedule missed (the stack was switched off, a run failed) are loaded before
+        # today's run, the whole gap as one window, so the serving DB has no holes (jobs.catch_up).
+        # Explicit backfill windows skip it.
+        from finsent import jobs
+        from finsent.config import get_settings
+
+        if not win.get("scheduled", True):
+            return {"skipped": "explicit window"}
+        return jobs.catch_up(get_settings(), date.fromisoformat(win["end"]), win["run_id"])
+
+    @task(retries=1, execution_timeout=timedelta(hours=1), trigger_rule="all_done")
+    def takas(win: dict) -> dict:
+        # Custody holdings per broker. A session's file is published late in the evening, so a run
+        # usually fills the previous session and leaves today's for tomorrow.
+        from finsent import takas as tk
+        from finsent.config import get_settings
+
+        if date.fromisoformat(win["end"]) < date.today() - timedelta(days=7):
+            return {"skipped": "backfill window"}
+        return tk.run(get_settings(), date.fromisoformat(win["end"]))
+
+    @task(retries=1, execution_timeout=timedelta(hours=2), trigger_rule="all_done")
+    def funds(win: dict) -> dict:
+        # Investment funds: the public returns table (one request) and the portfolio reports filed on
+        # KAP since the last run (the first days of a month are busy, the rest of it is one listing
+        # request). Runs after the custody task: KAP is asked by one task at a time, and the
+        # look-through uses the month-end custody snapshot.
+        from finsent import funds as fd
+        from finsent.config import get_settings
+
+        if date.fromisoformat(win["end"]) < date.today() - timedelta(days=7):
+            return {"skipped": "backfill window"}
+        return fd.run(get_settings(), date.fromisoformat(win["end"]))
 
     @task
     def ingest_market(win: dict, _refresh: dict) -> dict:
@@ -214,16 +252,32 @@ def finsent_ingest():
             return {"skipped": "fresh", "updated_at": str(row[0])}
         return kt.run(settings)
 
+    @task(retries=1, execution_timeout=timedelta(minutes=45), trigger_rule="all_done")
+    def model_basket(win: dict) -> dict:
+        # Walk-forward ranking model: today's scores, the basket in force and its evidence; then
+        # the paper portfolios that follow the basket (orders only on a session after the signal day).
+        from finsent import alpha, basket_follow
+        from finsent.config import get_settings
+
+        if date.fromisoformat(win["end"]) < date.today() - timedelta(days=7):
+            return {"skipped": "backfill window"}
+        out = alpha.run(get_settings(), as_of=date.fromisoformat(win["end"]))
+        out["follow"] = basket_follow.run()
+        return out
+
     @task.short_circuit
     def lakehouse_enabled(**context) -> bool:
         return bool(context["params"].get("trigger_lakehouse", True))
 
     win = plan_window()
-    m = ingest_market(win, refresh_market(win))
+    caught_up = catch_up(win, refresh_market(win))
+    m = ingest_market(win, caught_up)
     k = ingest_kap(win)
+    caught_up >> k          # KAP is asked by one task at a time
     s = score_sentiment(win, k)
     p = detect_patterns(win, m)
     loaded = load_serving_db(win, m, k, s, p)
+    loaded >> takas(win) >> funds(win)
 
     trigger = TriggerDagRunOperator(
         task_id="trigger_lakehouse",
@@ -235,7 +289,8 @@ def finsent_ingest():
     fc = direction_forecast(win)
     loaded >> fc
     loaded >> paper_follow()
-    fc >> kap_topics()   # after the forecast: both load the full price history (memory)
+    # one after the other: each of these loads the full price history (memory)
+    fc >> kap_topics() >> model_basket(win)
     win >> collect_intraday()
     gfc = gold_forecast(win)
     win >> refresh_instruments() >> gfc

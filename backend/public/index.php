@@ -8,14 +8,17 @@ use FinSent\Controllers\AlertController;
 use FinSent\Controllers\AnalysisController;
 use FinSent\Controllers\DisclosureController;
 use FinSent\Controllers\DrawingController;
+use FinSent\Controllers\FundController;
 use FinSent\Controllers\InstrumentController;
 use FinSent\Controllers\MarketController;
+use FinSent\Controllers\ModelController;
 use FinSent\Controllers\OverviewController;
 use FinSent\Controllers\PairController;
 use FinSent\Controllers\PaperController;
 use FinSent\Controllers\PatternController;
 use FinSent\Controllers\SocialController;
 use FinSent\Controllers\StrategyController;
+use FinSent\Controllers\TakasController;
 use FinSent\Http;
 use FinSent\HttpError;
 use FinSent\Router;
@@ -103,6 +106,21 @@ $router->post('/api/paper/{id}/order', [PaperController::class, 'order']);
 $router->post('/api/paper/{id}/reset', [PaperController::class, 'reset']);
 $router->post('/api/paper/{id}/link', [PaperController::class, 'link']);
 $router->post('/api/paper/{id}/delete', [PaperController::class, 'delete']);
+// walk-forward ranking model: evidence, the basket in force, each stock's rank
+$router->get('/api/model-basket', [ModelController::class, 'basket']);
+$router->get('/api/model-score/{symbol}', [ModelController::class, 'score']);
+// custody (takas): who holds each stock
+$router->get('/api/takas', [TakasController::class, 'overview']);
+$router->get('/api/takas-study', [TakasController::class, 'study']);
+$router->get('/api/takas/broker/{code}', [TakasController::class, 'broker']);
+$router->get('/api/takas/{symbol}', [TakasController::class, 'show']);
+// investment funds: holdings from KAP's monthly portfolio reports, returns from the public TEFAS table
+$router->get('/api/funds', [FundController::class, 'overview']);
+$router->get('/api/funds/list', [FundController::class, 'list']);
+$router->post('/api/funds/basket', [FundController::class, 'basket']);
+$router->get('/api/funds/stock/{symbol}', [FundController::class, 'stock']);
+$router->get('/api/funds/founder/{key}', [FundController::class, 'founder']);
+$router->get('/api/funds/{code}', [FundController::class, 'show']);
 
 try {
     $router->dispatch($method, rtrim($path, '/') ?: '/');

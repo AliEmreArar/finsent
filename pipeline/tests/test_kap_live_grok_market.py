@@ -4,6 +4,7 @@ import sqlite3
 from dataclasses import replace
 from datetime import date
 from types import SimpleNamespace
+from unittest import mock
 
 import pandas as pd
 import pytest
@@ -166,3 +167,18 @@ def test_auto_source_stitches_history_and_updates(two_dbs):
     assert [str(d) for d in df["trade_date"]] == ["2025-11-20", "2025-11-21", "2025-11-24", "2025-11-25"]
     assert df["source"].tolist() == ["sqlite", "sqlite", "yahoo", "yahoo"]
     assert df["open_is_estimated"].tolist() == [True, True, False, False]
+
+
+def test_reading_in_pieces_gives_the_same_frame(two_dbs):
+    """market._read_sql exists to save memory; a piece with an all-NULL column must not change types."""
+    with sqlite3.connect(two_dbs.market_sqlite_path) as c:
+        for i in range(40):
+            c.execute('INSERT INTO model_data (symbol, date, close, high, low, volume_try, "BIST", usd_kur_price) VALUES (?,?,?,?,?,?,?,?)',
+                      (f"S{i % 4}", f"2025-10-{1 + i // 4:02d}", 5.0 + i, 5.5 + i, 4.5 + i, 1e6, 9000.0, 30.0))   # market cap etc. NULL
+    whole = market.load_from_sqlite(two_dbs, date(2025, 10, 1), date(2025, 11, 25))
+    with mock.patch.object(market, "READ_CHUNK", 7):
+        pieces = market.load_from_sqlite(two_dbs, date(2025, 10, 1), date(2025, 11, 25))
+    pd.testing.assert_frame_equal(whole, pieces)
+    assert len(whole) == 42 and whole["market_cap_try"].dtype == "float64" and whole["market_cap_try"].isna().sum() == 40
+    empty = market.load_from_sqlite(two_dbs, date(2031, 1, 1), date(2031, 1, 5))
+    assert empty.empty and list(empty.columns) == market.MARKET_COLUMNS

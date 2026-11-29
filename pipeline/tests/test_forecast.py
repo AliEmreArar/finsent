@@ -59,3 +59,15 @@ def test_train_calibrate_and_forecast(monkeypatch):
     assert {"p_up", "p_beat", "rank_pct", "model_auc"} <= set(h)
     assert out["explanation"] and out["version"] == "v2"
     assert isinstance(pd.Timestamp(out["as_of"]), pd.Timestamp)
+
+
+def test_features_in_pieces_equal_features_at_once():
+    """build_features(chunk_symbols=...) exists only to save memory: the numbers must not change."""
+    m = make_market(symbols=tuple(f"S{i:02d}" for i in range(7)), days=330, seed=4)
+    whole = forecast.build_features(m.copy())
+    pieces = forecast.build_features(m.copy(), chunk_symbols=3)
+    pd.testing.assert_frame_equal(whole, pieces)
+    small = forecast.build_features(m.copy(), chunk_symbols=2, dtype="float32")
+    assert list(small.columns) == list(whole.columns) and small["ret_20"].dtype == "float32"
+    num = whole.select_dtypes("float64").columns
+    assert np.allclose(whole[num].to_numpy(), small[num].to_numpy(dtype="float64"), rtol=2e-4, atol=2e-5, equal_nan=True)

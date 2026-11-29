@@ -53,6 +53,26 @@ class Settings:
         default_factory=lambda: float(_env("FINSENT_KAP_INTERVAL_S", "3.0"))
     )
 
+    # --- takas (custody holdings per broker; public myfinans feed, see takas.py) -----------
+    takas_ws_url: str = field(default_factory=lambda: _env("FINSENT_TAKAS_WS", "wss://myapi.agency:443"))
+    takas_user_agent: str = field(
+        default_factory=lambda: _env("FINSENT_TAKAS_USER_AGENT", "finsent/1.0 (personal research project)")
+    )
+    takas_db_path: str = field(
+        default_factory=lambda: _env("FINSENT_TAKAS_DB", str(_repo_root() / "data" / "market" / "takas.db"))
+    )
+    # seconds between request starts (shared by all workers) and number of parallel connections
+    takas_interval_s: float = field(default_factory=lambda: float(_env("FINSENT_TAKAS_INTERVAL_S", "0.5")))
+    takas_workers: int = field(default_factory=lambda: int(_env("FINSENT_TAKAS_WORKERS", "2")))
+
+    # --- funds (KAP monthly portfolio reports + the public TEFAS returns page, see funds.py) ---
+    funds_db_path: str = field(
+        default_factory=lambda: _env("FINSENT_FUNDS_DB", str(_repo_root() / "data" / "market" / "funds.db"))
+    )
+    tefas_returns_url: str = field(
+        default_factory=lambda: _env("FINSENT_TEFAS_RETURNS_URL", "https://www.tefas.gov.tr/tr/fon-getirileri")
+    )
+
     # --- LLM -----------------------------------------------------------------
     llm_provider: str = field(default_factory=lambda: _env("FINSENT_LLM_PROVIDER", "auto"))
     llm_model: str = field(default_factory=lambda: _env("FINSENT_LLM_MODEL", "claude-opus-5"))

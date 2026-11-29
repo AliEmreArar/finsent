@@ -106,3 +106,24 @@ def test_rebuild_lake_from_serving_db(settings):
     assert len(jobs._read_raw_disclosures(lake, date(2025, 1, 6), date(2025, 1, 8))) == 3
     assert lake.get_json("state/kap_dedup_index.json")["hashes"]["h2"] == "d2"
     assert len(lake.list_keys("curated/sentiment/")) == 3
+
+
+@mock_aws
+def test_live_kap_loads_only_when_something_is_new(settings):
+    """The intraday feed: the first run of a day scores and loads the new disclosures, a repeat does nothing."""
+    from contextlib import contextmanager
+
+    day = date(2025, 2, 3)
+    loads = []
+
+    @contextmanager
+    def fake_db(_settings):
+        yield object()
+
+    with mock.patch("finsent.mysql_sink.connect", fake_db), \
+         mock.patch("finsent.jobs._load_disclosures", side_effect=lambda conn, lake, s, a, b: loads.append((a, b)) or {"disclosures": 7}):
+        first = jobs.live_kap(settings, day, "live1")
+        again = jobs.live_kap(settings, day, "live2")
+    assert first["new"] > 0 and first["scored"] == first["new"] and first["loaded"] == 7
+    assert again == {"new": 0, "fetched": first["fetched"]}
+    assert loads == [(day, day)]            # the serving DB is only touched when there is something to load

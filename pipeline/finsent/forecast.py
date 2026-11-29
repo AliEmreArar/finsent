@@ -68,22 +68,8 @@ def _roll(g, col: str, w: int, fn: str, mp: int | None = None):
     return g[col].transform(lambda s: getattr(s.rolling(w, min_periods=mp or max(2, w // 2)), fn)())
 
 
-def build_features(df: pd.DataFrame) -> pd.DataFrame:
-    """Features, forward returns and excess returns per (symbol, day)."""
-    df = df.sort_values(["symbol", "trade_date"]).reset_index(drop=True)
-    for c in df.columns:
-        if c not in ("symbol", "trade_date", "source", "open_is_estimated"):
-            df[c] = pd.to_numeric(df[c], errors="coerce").astype("float64")
-    df["trade_date"] = pd.to_datetime(df["trade_date"])
-    g = df.groupby("symbol", sort=False)
-    c = df["close"]
-    df["ret_1"] = c / g["close"].shift(1) - 1
-    for k in (3, 5, 20, 60, 120, 250):
-        df[f"ret_{k}"] = c / g["close"].shift(k) - 1
-    df["mom_12_1"] = g["close"].shift(20) / g["close"].shift(250) - 1
-    for h in HORIZONS:
-        df[f"fwd_{h}"] = g["close"].shift(-h) / c - 1
-
+def _market_days(df: pd.DataFrame) -> pd.DataFrame:
+    """Market-wide features per day (index and USD/TRY), the same for every stock."""
     idx = df.groupby("trade_date")["bist100"].median().sort_index()
     usd = df.groupby("trade_date")["usd_try"].median().sort_index().ffill()
     idx_r = idx.pct_change()
@@ -94,7 +80,56 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
     })
     for h in HORIZONS:
         day[f"idx_fwd_{h}"] = idx.shift(-h) / idx - 1
+    return day
+
+
+def build_features(df: pd.DataFrame, chunk_symbols: int | None = None, dtype: str = "float64") -> pd.DataFrame:
+    """Features, forward returns and excess returns per (symbol, day).
+
+    Everything except the cross-sectional percentiles is computed per stock, so with
+    ``chunk_symbols`` the stocks are processed that many at a time and each piece is stored as
+    ``dtype`` before the next one starts. The full history at float64 width does not fit next to
+    itself in the pipeline container (5 GB); in pieces of 80 stocks as float32 it needs about half."""
+    df = df.sort_values(["symbol", "trade_date"]).reset_index(drop=True)
+    for c in df.columns:
+        if c not in ("symbol", "trade_date", "source", "open_is_estimated"):
+            df[c] = pd.to_numeric(df[c], errors="coerce").astype("float64")
+    df["trade_date"] = pd.to_datetime(df["trade_date"])
+    day = _market_days(df)
+    if not chunk_symbols:
+        out = _symbol_features(df, day)
+    else:
+        symbols = df["symbol"].drop_duplicates().to_list()
+        bounds = df.groupby("symbol", sort=False).size().cumsum().to_numpy()
+        parts, lo = [], 0
+        for k in range(chunk_symbols, len(symbols) + chunk_symbols, chunk_symbols):
+            hi = int(bounds[min(k, len(symbols)) - 1])
+            part = _symbol_features(df.iloc[lo:hi].copy(), day)
+            num = part.select_dtypes("float64").columns
+            parts.append(part.astype({c: dtype for c in num}))
+            lo = hi
+        del df
+        out = pd.concat(parts, ignore_index=True)
+        del parts
+    for f in CS:
+        out[f"cs_{f}"] = out.groupby("trade_date")[f].rank(pct=True).astype(dtype)
+    for h in HORIZONS:
+        out[f"xs_{h}"] = out[f"fwd_{h}"] - out[f"idx_fwd_{h}"]
+    return out
+
+
+def _symbol_features(df: pd.DataFrame, day: pd.DataFrame) -> pd.DataFrame:
+    """The per-stock part of ``build_features`` for rows sorted by (symbol, day)."""
+    g = df.groupby("symbol", sort=False)
+    c = df["close"]
+    df["ret_1"] = c / g["close"].shift(1) - 1
+    for k in (3, 5, 20, 60, 120, 250):
+        df[f"ret_{k}"] = c / g["close"].shift(k) - 1
+    df["mom_12_1"] = g["close"].shift(20) / g["close"].shift(250) - 1
+    for h in HORIZONS:
+        df[f"fwd_{h}"] = g["close"].shift(-h) / c - 1
     df = df.join(day, on="trade_date")
+    c = df["close"]
     df["rel_20"] = df["ret_20"] - df["idx_ret_20"]
     g = df.groupby("symbol", sort=False)
 
@@ -132,10 +167,6 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
     ahead = jump.groupby(df["symbol"]).transform(lambda s: s[::-1].rolling(PATH_DAYS + 1, min_periods=1).max()[::-1])
     df["clean"] = (back == 0) & (ahead == 0)
     df[EXT] = df[EXT].replace([np.inf, -np.inf], np.nan)
-    for f in CS:
-        df[f"cs_{f}"] = df.groupby("trade_date")[f].rank(pct=True)
-    for h in HORIZONS:
-        df[f"xs_{h}"] = df[f"fwd_{h}"] - df[f"idx_fwd_{h}"]
     return df
 
 
@@ -346,6 +377,20 @@ def stock_ranges(raw: pd.DataFrame, settings: Settings, refresh_study: bool = Tr
         return {}
 
 
+def _release_memory() -> None:
+    """Free what was just dropped and hand it back to the OS (glibc keeps freed arenas otherwise, so
+    the next large allocation is added on top of memory the process no longer uses)."""
+    import gc
+
+    gc.collect()
+    try:
+        import ctypes
+
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):      # not glibc (Windows, macOS, musl): nothing to do
+        pass
+
+
 def model_path(settings: Settings):
     from pathlib import Path
 
@@ -368,10 +413,15 @@ def run(settings: Settings, as_of: date | None = None, symbols: list[str] | None
         import time
         age_days = (time.time() - path.stat().st_mtime) / 86400
         predict_only = age_days < retrain_after_days
-    ranges = stock_ranges(raw, settings, refresh_study=not (predict_only and path.exists()))
+    refresh_study = not (predict_only and path.exists())
+    # The price ranges need four columns. They are computed further down, once the wide feature
+    # frame has been slimmed: doing both at full width pushed the job past the container's 5 GB.
+    slim = raw[["symbol", "trade_date", "close", "bist100", "source"]].copy()
     raw = raw.drop(columns=[c for c in ("bb_mid", "macd", "macd_signal", "pct_change", "source") if c in raw])
-    feat = build_features(raw)
+    _release_memory()
+    feat = build_features(raw, chunk_symbols=80, dtype="float32")
     del raw
+    _release_memory()
     if predict_only and path.exists():
         trained = joblib.load(path)
         log.info("loaded models from %s (trained %s)", path, trained.get("as_of"))
@@ -386,6 +436,10 @@ def run(settings: Settings, as_of: date | None = None, symbols: list[str] | None
     gc.collect()
     num_cols = [c for c in need if c not in ("symbol", "trade_date", "clean")]
     feat[num_cols] = feat[num_cols].astype("float32")
+    _release_memory()
+    ranges = stock_ranges(slim, settings, refresh_study=refresh_study)
+    del slim
+    _release_memory()
     last_day = feat["trade_date"].max()
     latest = feat[feat["trade_date"] == feat.groupby("symbol")["trade_date"].transform("max")]
     latest = latest[latest["trade_date"] >= last_day - pd.Timedelta(days=7)]
