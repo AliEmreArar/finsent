@@ -1,0 +1,165 @@
+"""Broker distribution: reading the source's replies, taking a session whole, what the pages get.
+
+The feed below answers like the source does; the members and figures are made up.
+"""
+import json
+from dataclasses import replace
+from datetime import date, datetime
+
+import pytest
+
+from finsent import akd, takas
+from finsent.config import get_settings
+
+DAY = date(2026, 11, 27)                                    # a Friday
+
+
+def member_reply(deals: dict[str, tuple]) -> str:
+    """deals: instrument code -> (lots bought, lots sold, average price)"""
+    items = [{"code": code, "tba": b, "tsa": s, "tbv": b * p, "tsv": s * p, "ta": b + s, "na": b - s, "tv": (b + s) * p, "nv": (b - s) * p,
+              "bp": p, "sp": p, "c": p, "tsuv": 0, "tbuv": 0} for code, (b, s, p) in deals.items()]
+    return json.dumps({"gba": sum(v[0] for v in deals.values()), "gsa": sum(v[1] for v in deals.values()), "i": items})
+
+
+def stock_reply(members: list[str]) -> str:
+    return json.dumps({"i": [{"code": f"{m}.B", "tba": 1, "tsa": 1} for m in members]})
+
+
+class Feed:
+    """``book[day][member] = {instrument: (bought, sold, price)}``; a stock's reply lists the members that dealt in it."""
+
+    def __init__(self, book, licence=()):
+        self.book, self.licence, self.calls = book, set(licence), []
+
+    def ask(self, command, timeout=30.0, tries=3):
+        self.calls.append(command)
+        kind, who, span = command.split(",")
+        day = span.split("/")[0]
+        if day in self.licence:
+            return json.dumps({"needLicence": True})
+        members = self.book.get(day, {})
+        if kind == "akdk":
+            return member_reply(members[who]) if who in members else "{}"
+        dealt = [m for m, deals in members.items() if f"{who}.E.BIST" in deals]
+        return stock_reply(dealt) if dealt else "{}"
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """No test may reach the source: the real feed cannot even be built here."""
+    def refuse(*args, **kwargs):
+        raise AssertionError("a test tried to open the real feed")
+    monkeypatch.setattr(takas, "TakasFeed", refuse)
+
+
+@pytest.fixture
+def settings(tmp_path):
+    return replace(get_settings(), akd_db_path=str(tmp_path / "akd.db"), takas_db_path=str(tmp_path / "takas.db"))
+
+
+def book_for(day: date, extra=None) -> dict:
+    """Three known members trade two shares; whatever one buys another sells."""
+    members = {
+        "YKR": {"THYAO.E.BIST": (700, 100, 300.0), "ASELS.E.BIST": (0, 400, 320.0), "THYAO.V.BIST": (50, 0, 1.0)},     # a warrant: not a share
+        "ZRY": {"THYAO.E.BIST": (100, 500, 300.0), "ASELS.E.BIST": (400, 0, 320.0)},
+        "GRM": {"THYAO.E.BIST": (0, 200, 300.0)},
+    }
+    members.update(extra or {})
+    return {f"{day:%Y%m%d}": members}
+
+
+def test_replies_are_read_and_a_licence_request_is_an_error():
+    rows = akd.parse_member(member_reply({"THYAO.E.BIST": (700, 100, 300.0), "XYZ.V.BIST": (5, 5, 1.0), "IDLE.E.BIST": (0, 0, 9.0)}))
+    assert rows == [("THYAO", 700.0, 100.0, 210_000.0, 30_000.0)]                # shares only, and only where something traded
+    assert akd.parse_member("{}") == [] and akd.parse_stock("{}") == set()
+    assert akd.parse_stock(stock_reply(["YKR", "ZRY"])) == {"YKR", "ZRY"}
+    for parse in (akd.parse_member, akd.parse_stock):
+        with pytest.raises(akd.LicenceNeeded):
+            parse('{"needLicence": true}')
+
+
+def test_a_session_is_taken_member_by_member_and_every_stock_must_balance(settings):
+    feed = Feed(book_for(DAY))
+    out = akd.fetch_day(settings, DAY, feed)
+    assert (out["published"], out["symbols"], out["brokers"], out["unbalanced"]) == (True, 2, 3, 0)
+    with akd.connect(settings, readonly=True) as conn:
+        assert conn.execute("SELECT buy_lots, sell_lots, buy_value FROM trade WHERE symbol = 'THYAO' AND broker = 'YKR'").fetchone() == (700.0, 100.0, 210_000.0)
+        assert conn.execute("SELECT COUNT(*) FROM trade WHERE symbol LIKE '%.V%'").fetchone()[0] == 0
+        assert conn.execute("SELECT brokers, symbols, lots, unbalanced FROM day").fetchone() == (3, 2, 1200.0, 0)
+        asked = dict(conn.execute("SELECT broker, rows FROM asked"))
+    assert asked["YKR"] == 2 and asked["GRM"] == 1 and sum(1 for n in asked.values() if n == 0) > 50        # the quiet members answered too
+    assert feed.calls[0].startswith("akdh,") and all(c.endswith(",20261127/to/20261127") for c in feed.calls)  # one probe, then a day at a time
+    # nothing is asked twice
+    before = len(feed.calls)
+    assert akd.fetch_day(settings, DAY, feed)["asked"] == 0 and len(feed.calls) == before
+
+
+def test_a_member_the_list_does_not_know_is_found_through_the_stock_that_does_not_balance(settings):
+    # "NEW" is in no broker list and trades a small stock only: the liquid probes do not show it
+    extra = {"NEW": {"KUCUK.E.BIST": (0, 90, 5.0)}, "YKR": {"THYAO.E.BIST": (700, 100, 300.0), "ASELS.E.BIST": (0, 400, 320.0), "KUCUK.E.BIST": (90, 0, 5.0)}}
+    feed = Feed(book_for(DAY, extra))
+    assert "NEW" not in takas.load_brokers()
+    out = akd.fetch_day(settings, DAY, feed)
+    assert out["unbalanced"] == 0 and "akdh,KUCUK,20261127/to/20261127" in feed.calls and "akdk,NEW,20261127/to/20261127" in feed.calls
+    with akd.connect(settings, readonly=True) as conn:
+        assert conn.execute("SELECT sell_lots FROM trade WHERE broker = 'NEW'").fetchone() == (90.0,)
+    # a gap nobody explains stays on record instead of being hidden
+    odd = book_for(date(2026, 11, 26), {"GRM": {"THYAO.E.BIST": (0, 150, 300.0)}})          # 50 lots short on the sell side
+    out = akd.fetch_day(settings, date(2026, 11, 26), Feed(odd))
+    assert out["unbalanced"] == 1
+    assert akd.status(settings)["sessions_not_balanced"] == 1
+
+
+def test_only_finished_sessions_are_asked_and_a_licence_answer_stops_the_run(settings):
+    noon, evening = datetime(2026, 11, 27, 12, 0, tzinfo=akd.ISTANBUL), datetime(2026, 11, 27, 19, 0, tzinfo=akd.ISTANBUL)
+    assert not akd.ready(DAY, noon) and akd.ready(DAY, evening) and akd.ready(date(2026, 11, 26), noon)
+    book = {**book_for(DAY), **book_for(date(2026, 11, 26)), **book_for(date(2026, 11, 25))}
+    feed = Feed(book)
+    # with the session still open only the earlier days are taken; in the evening the day itself, and nothing a second time
+    out = akd.update(settings, now=noon, lookback_sessions=2, feed=feed)
+    assert sorted(out["sessions"]) == ["2026-11-25", "2026-11-26"] and not out["aborted"]
+    out = akd.update(settings, now=evening, lookback_sessions=3, feed=feed)
+    assert out["sessions"] == ["2026-11-27"]
+    asked = len(feed.calls)
+    assert akd.update(settings, now=evening, lookback_sessions=3, feed=feed)["sessions"] == [] and len(feed.calls) == asked
+    assert akd.update(settings, now=evening, lookback_sessions=3)["asked"] == 0             # nothing to ask: the feed is not even opened
+    # live data: the source says so, and the run stops there without another request for that day
+    live = Feed(book_for(date(2026, 11, 30)), licence={"20261130"})
+    out = akd.fetch_day(settings, date(2026, 11, 30), live)
+    assert out["aborted"] and out["licence"] and len(live.calls) == 1
+    with akd.connect(settings, readonly=True) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM day WHERE date = '2026-11-30'").fetchone()[0] == 0
+
+
+def test_a_weekday_without_trading_is_remembered_once_it_is_old_enough(settings):
+    feed = Feed({})
+    out = akd.fetch_day(settings, date(2026, 10, 29), feed)                       # a public holiday
+    assert out["published"] is False and len(feed.calls) == len(takas.PROBE_SYMBOLS)
+    assert akd._pending(settings, [date(2026, 10, 29), date(2026, 10, 30)]) == [date(2026, 10, 30)]
+
+
+def test_windows_and_daily_figures(settings):
+    days = [date(2026, 11, 25), date(2026, 11, 26), DAY]
+    book = {}
+    for i, d in enumerate(days):
+        book.update(book_for(d, {"GRM": {"THYAO.E.BIST": (0, 200 + 100 * i, 300.0)}, "YKR": {"THYAO.E.BIST": (700 + 100 * i, 100, 300.0), "ASELS.E.BIST": (0, 400, 320.0)}}))
+    feed = Feed(book)
+    for d in days:
+        assert akd.fetch_day(settings, d, feed)["unbalanced"] == 0
+    flow, meta = akd.flows(settings, windows=(1, 2, 21))
+    assert meta.to_dict("records") == [
+        {"window_days": 1, "sessions": 1, "first_date": "2026-11-27", "last_date": "2026-11-27"},
+        {"window_days": 2, "sessions": 2, "first_date": "2026-11-26", "last_date": "2026-11-27"},
+        {"window_days": 21, "sessions": 3, "first_date": "2026-11-25", "last_date": "2026-11-27"}]       # a short history: what there is
+    pick = lambda w, b: flow[(flow["symbol"] == "THYAO") & (flow["window_days"] == w) & (flow["broker"] == b)].iloc[0]  # noqa: E731
+    assert (pick(1, "YKR")["net_lots"], pick(2, "YKR")["net_lots"], pick(21, "YKR")["net_lots"]) == (800.0, 1500.0, 2100.0)
+    assert pick(21, "GRM")["net_value"] == -(200 + 300 + 400) * 300.0
+    assert flow.groupby(["symbol", "window_days"])["net_lots"].sum().abs().max() == 0          # every window balances as its days do
+    d = akd.daily(settings)
+    last = d[(d["symbol"] == "THYAO") & (d["trade_date"] == DAY)].iloc[0]
+    assert (last["lots"], last["members"], last["net_lots"]) == (1000.0, 3, 800.0)            # 900 + 100 bought; 800 changed hands between members
+    assert (last["top_buyer"], last["top_buyer_value"], last["top_seller"]) == ("YKR", 800 * 300.0, "ZRY")
+    assert last["top5_buy_value"] == 800 * 300.0 and last["top5_sell_value"] == -800 * 300.0
+    st = akd.status(settings)
+    assert (st["sessions"], st["from"], st["to"], st["sessions_not_balanced"]) == (3, "2026-11-25", "2026-11-27", 0)
+    assert akd.SERVING_DDL[0] == takas.SERVING_DDL[0] and set(akd.FLOW_COLS) <= set(flow.columns)

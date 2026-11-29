@@ -64,6 +64,10 @@ class Settings:
     # seconds between request starts (shared by all workers) and number of parallel connections
     takas_interval_s: float = field(default_factory=lambda: float(_env("FINSENT_TAKAS_INTERVAL_S", "0.5")))
     takas_workers: int = field(default_factory=lambda: int(_env("FINSENT_TAKAS_WORKERS", "2")))
+    # --- broker distribution (who bought and sold; the same feed and the same spacing, see akd.py) ---
+    akd_db_path: str = field(
+        default_factory=lambda: _env("FINSENT_AKD_DB", str(_repo_root() / "data" / "market" / "akd.db"))
+    )
 
     # --- funds (KAP monthly portfolio reports + the public TEFAS returns page, see funds.py) ---
     funds_db_path: str = field(
