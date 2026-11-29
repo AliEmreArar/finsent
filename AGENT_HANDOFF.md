@@ -1,7 +1,7 @@
 # FinSent: agent devir dosyası (handoff)
 
 > Bu dosya, projeyi devralacak bir yapay zekâ ajanı ya da geliştirici için yazıldı. Projede ne var, neler yapıldı, neler denendi ve tutmadı, açık işler neler ve nelere dokunulmamalı, hepsi burada.
-> Son güncelleme: 2026-11-29 (fonlar §25: Ağustos–Eylül raporları ve Ekim'de her fon türü, altı düzen ve OCR, fiyatla tarihleme, bedelsiz düzeltmesi, muafiyet durumu). Önceki: 2026-11-28 (model sepeti §20, takas ve takas sinyalleri §21, eksik gün tamamlama ve gün içi KAP akışı §22, Kronos §23, tek parametreli kural sepeti §24, fonlar §25), 2026-11-26 (§14–§18).
+> Son güncelleme: 2026-11-29 (aracı kurum dağılımı §26; fonlar §25: Ağustos–Eylül raporları ve Ekim'de her fon türü, altı düzen ve OCR, fiyatla tarihleme, bedelsiz düzeltmesi, muafiyet durumu). Önceki: 2026-11-28 (model sepeti §20, takas ve takas sinyalleri §21, eksik gün tamamlama ve gün içi KAP akışı §22, Kronos §23, tek parametreli kural sepeti §24, fonlar §25), 2026-11-26 (§14–§18).
 > Kavramların açıklamalı eğitim versiyonu [docs/EGITIM.md](docs/EGITIM.md) dosyasındadır.
 
 ---
@@ -31,7 +31,7 @@ Proje başlangıçta bir CV proje tanımından yola çıktı. Kullanıcı Türk�
 | Grok harcaması kullanıcı tarafından onaylandı ("para sorun değil"), ama israf edilmez. | Toplu işlerde hızlı model kullanılır |
 | Yön tahminleri dürüst raporlanır. AUC ≈ 0.5 ise "yazı-tura" denir. | Kullanıcı "53% yazı tura, güvenemem" dedi; şeffaflık istiyor |
 | UI: siyah/koyu, **mavi ve mor yok**, rengârenk değil, ham JSON gösterilmez. | Kullanıcı tasarım isteği |
-| Takas kaynağına (myfinans WebSocket'i) **dürüst User-Agent** ve seyrek istekle gidilir (varsayılan 0,5 sn aralık, en çok 2 bağlantı). Her yanıt `data/market/takas.db`'ye yazılır; aynı şey iki kez istenmez. Takas verisi herkese açık veri sürümüne (GitHub Release) **konmaz**. | Başkasının ücretsiz servisi; veri lisanslı (bkz. §21) |
+| Takas ve aracı kurum dağılımı kaynağına (myfinans WebSocket'i) **dürüst User-Agent** ve seyrek istekle gidilir (varsayılan 0,5 sn aralık, en çok 2 bağlantı). Her yanıt yerel depoya (`data/market/takas.db`, `akd.db`) yazılır; aynı şey iki kez istenmez. **Gün içi canlı veri istenmez:** kaynak `needLicence` derse iş durur, başka yoldan denenmez. Bu veriler herkese açık veri sürümüne (GitHub Release) **konmaz**. | Başkasının ücretsiz servisi; veri lisanslı (bkz. §21, §26) |
 | Veri boşlukları **toplu** doldurulur: tek pencere, yalnızca KAP listesi, toplu Grok skoru. Gün gün, metin indirerek oynatılmaz. | Kullanıcı 2026-11-28'de yavaş yolu reddetti (§22) |
 | TEFAS'ın **`/api/` yolu kullanılmaz** (`robots.txt` ile otomatik erişime kapalı). Fon getirileri yalnızca herkese açık `/tr/fon-getirileri` sayfasından, fon portföyleri KAP'taki portföy dağılım raporlarından okunur (KAP hızında: 3 sn aralık). | Kaynağın kendi kuralı; kullanıcı "istediğin kaynaktan çek" dedi, bu en düzgün yol (§25) |
 | Kişi ve kurumlar hakkındaki **suçlama içeren iddialar** (dolandırıcılık, manipülasyon) belgelere ya da arayüze ad vererek yazılmaz; asistan da yalnızca bulduğu haberi kaynağıyla ve "iddia" diyerek aktarır. | Doğrulanamayan bilgi; itibar ve hukuk riski |
@@ -68,9 +68,9 @@ docker compose exec airflow finsent seed   # veri: GitHub Release data-* (~730 M
 **Bellek:** Docker Desktop (WSL2) ~8 GB. `mem_limit` değerleri: airflow 5g, mysql 1536m. Hisse tahmin modelinin yeniden eğitimi ~3 GB kullanır. Eskiden VM'i kilitliyordu, çözümü slim float32 frame ve joblib kaydıydı. VM kilitlenirse: `wsl --shutdown` ve Docker Desktop'ı yeniden başlatın.
 
 **Testler:**
-- Python: depo kökündeki `.venv` içinde `python -m pytest pipeline/tests -q` (119 test; 60'ı model sepeti, takas, sepet takibi ve fonlar, fonlar tek başına 36). `test_paper_follow::test_run_job_round_trip_and_timeout` zamanlamaya duyarlı: makine yük altındayken (GPU işi sürerken) bir kez kaldı, tek başına ve yeniden koşunca geçti.
+- Python: depo kökündeki `.venv` içinde `python -m pytest pipeline/tests -q` (126 test; 67'si model sepeti, takas, sepet takibi, fonlar ve aracı kurum dağılımı, fonlar tek başına 36). `test_paper_follow::test_run_job_round_trip_and_timeout` zamanlamaya duyarlı: makine yük altındayken (GPU işi sürerken) bir kez kaldı, tek başına ve yeniden koşunca geçti.
 - Strateji motoru (JS): `node --test 'backend/tests/js/*.test.js'` (Node 18+, bağımlılık yok).
-- Strateji backend (PHP): `php backend/tests/php/run.php` (14 test; `backend/vendor` gerekir: `cd backend && composer install`). Ana makinede PHP yoksa: `web` konteynerine yalnızca `public`, `src`, `vendor`, `sql` bağlı olduğu için `tests/` klasörü `docker cp` ile konteynere kopyalanıp orada koşulur.
+- Strateji backend (PHP): `php backend/tests/php/run.php` (15 test; `backend/vendor` gerekir: `cd backend && composer install`). Ana makinede PHP yoksa: `web` konteynerine yalnızca `public`, `src`, `vendor`, `sql` bağlı olduğu için `tests/` klasörü `docker cp` ile konteynere kopyalanıp orada koşulur.
 
 **Konteynere hızlı kod aktarımı:** airflow imajı `finsent` paketini site-packages'a kurar. İmajı yeniden derlemeden denemek için:
 
@@ -672,3 +672,27 @@ Kullanıcı: "fonların ellerinde neler tuttuklarını, getirilerini, grafikleri
 **Betikler:** `scripts/fund_backfill.py` (toplu indirme: gün gün liste, bir şirketin bütün bildirimleri, bir ayın raporları; dosyaları yalnızca saklar), `scripts/fund_coverage.py` (belgedeki kapsam, düzen ve okunamayan sayıları), `scripts/fund_date_check.py`. Toplu indirmeden sonraki sıra: `funds-recheck` → `funds-extract` → `funds-ocr` → `funds-reparse` → `funds-custody` → `funds-load`.
 
 **Yapılmayanlar:** emeklilik fonları (`fundTypeList: ["EYF"]`), Ağustos ve Eylül'ün hisse tutmayan fon türleri (581 + 502 rapor, yaklaşık 2 saat 15 dakika), serbest fonların ara haftaları, okunamayan 44 dosya (liste `docs/fonlar.md` içinde: 23'ü OCR'ı kendi içinde tutmayan resim), fon portföylerinden sinyal sınaması (rapor geçmişi birikince, §21 kurallarıyla).
+
+## 26. Aracı kurum dağılımı (2026-11-29, kullanıcı isteği; `akd.py`)
+
+Kullanıcı: "aracı kurum dağılımı da getirebilir miyiz, ona da bak, onu da çekelim". Ayrıntı: [docs/araci_kurum_dagilimi.md](docs/araci_kurum_dagilimi.md).
+
+**Ne:** her hisse ve işlem günü için borsa üyesi her kurumun aldığı ve sattığı lot ile tutarı. Takas (§21) payların iki gün sonra nerede durduğunu, bu veri o günkü alım-satımı gösterir.
+
+**Kaynak:** §21'deki WebSocket (aynı kurallar, aynı `TakasFeed`, aynı aralık ayarı `FINSENT_TAKAS_INTERVAL_S`). Kullanılan komutlar `akdk,KURUM,GÜN/to/GÜN` (bir kurumun o günkü bütün işlemleri) ve `akdh,HİSSE,GÜN/to/GÜN` (bir hissenin dağılımı).
+- **Tarih aralığı toplamı verir**, gün gün satır vermez: günler tek tek istenir, dönemler yerelde toplanır. (Aynı özellik ileride işe yarar: bir kurumun bir aylık toplamı tek istekle alınabilir; aylık bir sinyal çalışması için gün gün indirmek gerekmez.)
+- **Gün, kurum kurum alınır:** kurum listesindeki 91 aracı kurum sorulur (ilk günlerde ~91 istek); beş gün üst üste pay işlemi çıkmayan kurum sonraki günlerde ilk turda sorulmaz (~56 istek/gün). Hisse hisse almak 630 istek olurdu.
+- **Yalnızca bitmiş seans:** kaynak gün içi canlı veri için `{"needLicence": true}` döndürüyor. `akd.ready()` günü ancak İstanbul saatiyle 18:45'ten sonra "bitti" sayar; bu yanıt gelirse `LicenceNeeded` işi durdurur, yeniden denenmez. **Bu sınırı aşmaya çalışmayın.**
+- `paragiris` komutu kullanılmaz (§21 tablosu: başkalarının isteğiyle değişen bir önbellek).
+
+**Kendini doğrulama (`fetch_day`):** alınan her lotu biri satmıştır; bir hissede kurumların alış lotu toplamı satış lotu toplamına eşit olmalı (`unbalanced`). Dengesiz hisse için `akdh` sorulur: (1) orada henüz sorulmamış bir kurum varsa o da sorulur (kurum listesinde olmayan beş üye kodu böyle bulundu: `ALM`, `ANC`, `BLS`, `TVM`, `XRM`; adları bilinmiyor, kodlarıyla gösteriliyor; dördünün işlem payı toplam %1,4, `XRM` birkaç lotluk satış); (2) hissenin kendi tablosu dengeliyse o hissenin satırlarının yerini alır (9 Kasım 2026'da bir kurumun yanıtı JANTS'ı iki kat saymıştı; 18 Eylül'de KPEKS'te de aynı türden bir fark vardı). Dengelenmeyen kalırsa `day.unbalanced` > 0 olur ve gün sonraki çalışmada yeniden ele alınır. **Durum (2026-11-29):** 65 işlem günü (28 Ağustos – 27 Kasım 2026; 29 Ekim tatil), 628 hisse, 61 kurum, 1.536.163 satır, 4.012 istek (ilk beş gün 91–92, sonra günde ortanca 60; 65 gün ~40 dakika), depo 203 MB, **bütün günler dengeli**. İşlem payı: Yapı Kredi %16,7, Bank of America %14,9, Ak %8,2, İş %8,2. Çapraz denetim: `akdk,YKR,20261001/to/20261031` (tek istek, ayın toplamı) saklanan 22 günün toplamıyla 628 hissenin 628'inde aynı.
+
+**Depo:** `data/market/akd.db` (SQLite; `FINSENT_AKD_DB`): `trade` (gün × hisse × kurum: alış/satış lotu ve tutarı), `asked` (yanıtlanan her gün × kurum; iki kez sorulmaz), `day` (tam alınan günler), `closed` (işlem olmayan hafta içi günler). Yalnızca paylar (`.E.BIST`) saklanır; ham yanıt saklanmaz. Herkese açık veri sürümüne girmez (`snapshot.TABLES` açık listedir, `akd_*` orada yok). Ana makinede bir çekim yazarken konteynerden okumak "attempt to write a readonly database" hatası verir (görüldü: bağlama noktası üzerinden dosya kilitleri görünmüyor); çekimin bitmesi beklenir, okuyan taraf günlüğü geri sarmaya zorlanmaz.
+
+**Sunum:** MySQL `akd_flows` (hisse × dönem × kurum; dönemler son 1 / 5 / 21 / 63 işlem günü), `akd_daily` (hisse × gün: hacim, kurumlar arasında el değiştiren lot, en çok alan ve satan), `akd_windows` (dönemlerin kapsadığı günler; geçmiş kısaysa `sessions` dönemden küçük olur ve arayüz bunu yazar). Her yüklemede yerel deponun kopyası olarak yeniden kurulur. API: `GET /api/akd?w=5`, `/api/akd/{symbol}?w=`, `/api/akd/broker/{code}?w=` (`AkdController`; saf hesap `summarise()` PHP testinde). UI: `assets/akd.js` (`#/akd`, `#/akd/kurum/KOD`, hisse sayfasında `#akd-card`), takas kurum sayfasından bağlantı. Ajan: `get_akd`, `get_broker_trades` (toplam 32 araç); `get_takas` artık "aracı kurum dağılımı" sorularını üstlenmiyor.
+
+**Günlük:** DAG görevi `akd` zincirin sonunda (`takas` → `funds` → `akd`). Uzun çekim (`akd-backfill`) hem kendi hem takasın kilit dosyasını tutar; günlük görevler o sürerken bekler.
+
+**Testler:** `pipeline/tests/test_akd.py` (sahte akış; `no_network` fikstürü gerçek `TakasFeed`'in kurulmasını engeller. İlk sürümde bir test `update()`'i sahte akış vermeden çağırdı ve gerçek kaynağa bir dakikada ~185 istek gitti: akış artık parametreyle verilir).
+
+**Yapılmayanlar:** getiri sınaması (bu veriyle hiçbir sinyal sınanmadı; arayüz ve ajan bunu söylüyor), 28 Ağustos 2026'dan eski günler, varantlar, adı bilinmeyen iki üye kodunun adları.

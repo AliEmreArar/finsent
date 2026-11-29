@@ -65,6 +65,16 @@ Alınan her lotu biri satmıştır: bir hissede kurumların alış lotlarının 
 
 Bu veriler, takas gibi, lisanslı piyasa verisidir; site yeniden yayımlıyor. Kişisel araştırma için bu istek hızında kullanılıyor. **Ürün olarak satılacak bir uygulamada kendi veri lisansı gerekir.** Veri herkese açık veri sürümüne konmaz; depoda yalnızca kod vardır.
 
+## Kapsam (2026-11-29)
+
+- **65 işlem günü:** 28 Ağustos – 27 Kasım 2026 (29 Ekim tatil). 628 hisse, 61 kurum, 1,54 milyon satır; yerel depo 203 MB (günde yaklaşık 3 MB büyür).
+- **4.012 istek** (ilk beş gün 91–92, sonrasında günde ortanca 60); 65 gün yaklaşık 40 dakikada, 0,5 saniye aralıkla alındı.
+- **Bütün günler dengeli:** her hissede alış lotu satış lotuna eşit. Denetim yolda kurum listesinde olmayan beş üye kodu buldu (`ALM`, `ANC`, `BLS`, `TVM`, `XRM`) ve iki hissede bir kurumun yanıtındaki yanlış sayımı hissenin kendi tablosuyla düzeltti (9 Kasım JANTS, 18 Eylül KPEKS).
+- **Çapraz denetim:** bir kurumun Ekim 2026 toplamı tek istekle alındı (aralık toplamı); saklanan 22 günün toplamı 628 hissenin 628'inde aynı çıktı.
+- **Günlük hacim:** ortanca 154,9 mr ₺ (en az 59,4, en çok 412,4).
+- **İşlem payı en yüksek kurumlar** (üç ayda, alış ve satışların toplamında): Yapı Kredi Yatırım %16,7, Bank of America %14,9, Ak Yatırım %8,2, İş Yatırım %8,2, Tacirler %4,9, Midas %4,0, QNB %3,6, Ziraat %3,1.
+- **Adı bilinmeyen kodlar:** yukarıdaki beş kodun adı kurum listesinde yok; arayüzde kodlarıyla görünürler. Dördünün işlem payı toplam %1,4 (`BLS` %0,75, `ANC` %0,26, `ALM` %0,24, `TVM` %0,14); `XRM` birkaç lotluk satışlardan ibaret.
+
 ## Komutlar
 
 ```
@@ -77,3 +87,11 @@ finsent akd-status
 Günlük akışta `akd` görevi zincirin sonundadır (`takas` → `funds` → `akd`): aynı kaynağı kullanan görevler sırayla çalışır. Uzun bir geçmiş çekimi sürerken günlük görevler bekler (`akd.backfill.lock`, `takas.backfill.lock`).
 
 Yerel depo `data/market/akd.db` (SQLite): `trade` (gün × hisse × kurum), `asked` (yanıtlanan her gün × kurum), `day` (tam alınan günler ve dengesiz hisse sayısı), `closed` (işlem olmayan hafta içi günler). MySQL'de `akd_flows` (hisse × dönem × kurum), `akd_daily` (hisse × gün özeti), `akd_windows` (dönemlerin kapsadığı günler); her yüklemede yerel deponun kopyası olarak yeniden kurulur.
+
+
+## Sıradaki işler
+
+- **Getiri sınaması.** Kaynak bir tarih aralığının toplamını tek yanıtta verdiği için, kurum başına ayda bir istekle 2021'den beri aylık net akışlar alınabilir (yaklaşık 60 kurum × 71 ay ≈ 4.300 istek, bir saat kadar; Ekim 2026 için denendi). Takas çalışmasındaki yöntemle sınanabilir: sinyaller baştan belirlenir, sonraki 20 işlem gününün getirisine bakılır, maliyet düşülür, yıl yıl ayrı raporlanır.
+- **28 Ağustos'tan eski günler** (`finsent akd-backfill`): yılda yaklaşık 15.000 istek ve 780 MB.
+- **Adı bilinmeyen dört üye kodunun adları.**
+- **Varantlar ve fon payları** alınmıyor; yanıtlarda var.

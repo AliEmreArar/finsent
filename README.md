@@ -239,6 +239,29 @@ takasanaliz,ASELS,20261127  ->  price, lots in custody and, per holder, lots and
 
 Two cautions. The data reflects trades two days later (T+2) and includes transfers between accounts, so a change is not the same as buying. And these are licensed market figures republished by a third-party site: fine for personal research at this request rate, **not** something a product may redistribute without its own data licence. The takas store is therefore not part of the public data snapshot.
 
+## Broker distribution: who bought and sold (`#/akd`, `finsent.akd`)
+
+Custody shows where the shares sit two days later. The broker distribution ("aracı kurum dağılımı", AKD) is the trading itself: for every stock and session, how many lots each exchange member bought and sold, and for how much. `pipeline/finsent/akd.py` takes it from the feed the custody data comes from:
+
+```
+akdk,YKR,20261127/to/20261127    ->  one member's dealings that day, an item per instrument (lots and value bought and sold)
+akdh,ASELS,20261127/to/20261127  ->  one stock's dealings that day, an item per member
+```
+
+- **A session is asked member by member**, about 90 spaced requests (55 to 60 once the members that never trade shares are known) instead of 630 per stock: the same table from a seventh of the connections. A range of days answers with its sum, so sessions are asked one at a time and the windows are added up locally.
+- **The table checks itself.** Every lot bought was sold by someone, so in each stock the members' buy lots must equal their sell lots. For a stock that does not balance the stock's own distribution is asked: it names a member the list did not know, and where a member's reply miscounts a stock the stock's own table, which balances, replaces those rows. In the 65 sessions stored, the check found five members the list did not have and two stock-days that a member's reply had miscounted; every session balances, and one member's month asked as a single range matched the stored days in all 628 stocks.
+- **Only finished sessions are asked.** For live data the source answers `needLicence`; that answer stops the run and nothing is asked another way. The other rules are the custody module's: honest User-Agent, spaced requests, two connections at most, nothing asked twice.
+- **What is shown:** for the last day, week, month and three months, per stock the largest net buyers and sellers (net lots and value, average buy or sell price, share of the lots that changed hands between members) and the leading buyer and seller of each session; market-wide the largest net buys and sells, the stocks whose buying or selling sat with one member, and each member's buys, sells and net; one page per member. Two assistant tools (`get_akd`, `get_broker_trades`).
+- **What it does not say.** A member's trades are the sum of all its clients: they do not show who the buyer is or why. No return study has been run on these figures, so none of this is a signal; the custody study found that *changes* in holdings did not predict returns.
+- **Coverage:** 65 sessions, 28 August to 27 November 2026: 628 stocks, 61 members and 1.54 million rows from 4,012 requests (about 40 minutes at the 0.5 s spacing). The daily DAG task `akd` (last in the chain, after `takas` and `funds`) adds each finished session.
+
+```bash
+finsent akd-update                                          # the recent finished sessions that are missing, then the serving tables
+finsent akd-backfill --start 2026-08-28 --end 2026-11-26   # a range of sessions; resumable
+```
+
+These are licensed market figures, as custody is: fine for personal research at this request rate, not something a product may redistribute without its own data licence, and not part of the public data snapshot. The full note is [docs/araci_kurum_dagilimi.md](docs/araci_kurum_dagilimi.md).
+
 ## Funds: what each fund holds (`#/fonlar`, `finsent.funds`)
 
 The custody file shows "investment funds" as one line per stock. The Funds pages open that line up: which fund holds what, how big the position is against the stock's trading and custody, what funds bought and sold between two reports, and how the fund has done.
