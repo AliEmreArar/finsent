@@ -125,7 +125,35 @@ final class AkdController
                FROM akd_daily d LEFT JOIN brokers bb ON bb.code = d.top_buyer LEFT JOIN brokers sb ON sb.code = d.top_seller
               WHERE d.symbol = ? ORDER BY d.trade_date DESC LIMIT 63', [$symbol]);
         return ['symbol' => $symbol, 'window' => $w, 'windows' => self::windows()] + self::summarise($rows)
-            + ['history' => array_reverse($history), 'note' => self::NOTE];
+            + ['history' => array_reverse($history), 'leaders' => self::leaders($symbol), 'note' => self::NOTE];
+    }
+
+    /**
+     * The members that bought most and sold most over the widest window, with their net lots day by
+     * day (what the card's chart adds up). Null when the table is not there yet.
+     * @return array{dates:list<string>,members:list<array<string,mixed>>}|null
+     */
+    private static function leaders(string $symbol): ?array
+    {
+        try {
+            $row = Db::one('SELECT payload FROM akd_leaders WHERE symbol = ?', [$symbol]);
+        } catch (\PDOException) {
+            return null;    // a store loaded before this table existed
+        }
+        $data = $row ? json_decode((string) $row['payload'], true) : null;
+        if (!is_array($data) || empty($data['dates']) || empty($data['members'])) {
+            return null;
+        }
+        $codes = array_column($data['members'], 'broker');
+        $names = [];
+        foreach (Db::all('SELECT code, name FROM brokers WHERE code IN (' . implode(',', array_fill(0, count($codes), '?')) . ')', $codes) as $b) {
+            $names[$b['code']] = $b['name'];
+        }
+        foreach ($data['members'] as &$m) {
+            $m['name'] = $names[$m['broker']] ?? $m['broker'];
+        }
+        unset($m);
+        return $data;
     }
 
     /** GET /api/akd?w=5: the market-wide view of a window. @return array<string,mixed> */

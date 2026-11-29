@@ -46,6 +46,26 @@
         <td class="num">${price(dir > 0 ? r.avg_buy : r.avg_sell)}</td><td class="num">${share(Number(r.net_share_pct), 0)}</td></tr>`).join('')}</table></div>`;
   };
 
+  // The members that bought most and sold most over the stored history, their net lots added up day by day:
+  // a line that climbs steadily is a member that kept buying, a step is one day's trade.
+  function drawLeaders(lead) {
+    const total = (m) => m.net.reduce((a, b) => a + b, 0);
+    const strength = ['ff', 'a8', '66'];                    // the largest of each side is drawn strongest
+    const pick = (dir, color) => lead.members.filter((m) => dir * total(m) > 0).slice(0, 3).map((m, i) => ({ m, color: color + strength[i] }));
+    const sets = [...pick(1, css('--up')), ...pick(-1, css('--down'))];
+    if (!sets.length) return;
+    const running = (xs) => { let t = 0; return xs.map((x) => (t += x)); };
+    document.getElementById('akd-legend').innerHTML = sets.map(({ m, color }) => `<span style="white-space:nowrap"><span class="line-key" style="background:${color}"></span>${esc(short(m.name, 24))} <span class="num ${total(m) > 0 ? 'up' : 'down'}">${total(m) > 0 ? '+' : '−'}${lots(Math.abs(total(m)))}</span></span>`).join('');
+    chart('akd-chart', {
+      type: 'line',
+      data: { labels: lead.dates.map((x) => fdate(x)), datasets: sets.map(({ m, color }) => ({ label: m.name, data: running(m.net), borderColor: color, backgroundColor: color, borderWidth: 2, pointRadius: 0, pointHoverRadius: 3, tension: 0.12 })) },
+      options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+        plugins: { legend: { display: false }, tooltip: { ...tooltip, displayColors: true, boxWidth: 8, boxHeight: 8, callbacks: { label: (c) => ` ${c.dataset.label}: ${lots(c.parsed.y)} lot` } } },
+        scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 7, maxRotation: 0 } },
+          y: { position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, ticks: { maxTicksLimit: 5, callback: (v) => lots(v) } } } },
+    });
+  }
+
   window.loadAkd = async function loadAkd(sym) {
     const card = document.getElementById('akd-card');
     if (!card) return;
@@ -54,6 +74,7 @@
     const here = decodeURIComponent(location.hash.split('/')[2] || '').toUpperCase();
     if (!card.isConnected || here !== sym) return;
     const t = d.totals, hist = d.history.slice(-8).reverse();
+    const lead = d.leaders && d.leaders.dates.length > 2 ? d.leaders : null;
     card.querySelector('.hint').textContent = span(d.window);
     document.getElementById('akd').innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px">
@@ -68,6 +89,8 @@
         <div><div class="note" style="margin-bottom:6px;color:var(--text)">Net alan kurumlar</div>${side(d.buyers, 1)}</div>
         <div><div class="note" style="margin-bottom:6px;color:var(--text)">Net satan kurumlar</div>${side(d.sellers, -1)}</div>
       </div>
+      ${lead ? `<div class="note" style="margin:18px 0 6px;color:var(--text)">Biriken net lot · son ${num(lead.dates.length, 0)} işlem gününde en çok alan ve en çok satan üçer kurum</div>
+        <div id="akd-legend" class="note" style="display:flex;flex-wrap:wrap;gap:6px 16px;margin-bottom:8px"></div><div style="height:230px"><canvas id="akd-chart"></canvas></div>` : ''}
       ${hist.length > 1 ? `<div class="note" style="margin:16px 0 6px;color:var(--text)">Gün gün: en çok alan ve en çok satan kurum</div>
         <div class="tbl-wrap"><table class="tbl"><tr><th>Gün</th><th>Hacim</th><th title="Kurumlar arasında el değiştiren lotların hacme oranı">El değiştiren</th><th>En çok alan</th><th>Net alımı</th><th>En çok satan</th><th>Net satışı</th></tr>
         ${hist.map((x) => `<tr><td>${fdate(x.trade_date)}</td><td class="num">${money(Number(x.value))}</td><td class="num">${share(Number(x.net_lots) / Number(x.lots) * 100, 0)}</td>
@@ -75,6 +98,7 @@
           <td>${x.top_seller ? brokerLink(x.top_seller, x.top_seller_name) : '–'}</td><td class="num down">${none(x.top_seller_value) ? '–' : money(Math.abs(Number(x.top_seller_value)))}</td></tr>`).join('')}</table></div>` : ''}
       <p class="note" style="margin:12px 0 0">${esc(d.note)} Takas kartı payların nerede durduğunu, bu kart o günlerde kimin alıp sattığını gösterir.</p>`;
     onSwitch('akd-win', () => window.loadAkd(sym));
+    if (lead) drawLeaders(lead);
   };
 
   // ------------------------------------------------------------------ page: market-wide and one member

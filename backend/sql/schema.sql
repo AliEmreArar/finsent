@@ -282,6 +282,13 @@ CREATE TABLE IF NOT EXISTS akd_daily (
     KEY idx_akd_date (trade_date)
 ) ENGINE=InnoDB;
 
+-- Per stock, the day-by-day net lots of the members that bought most and sold most over the
+-- widest window, as one JSON document: {"dates": [...], "members": [{"broker": "YKR", "net": [...]}, ...]}.
+CREATE TABLE IF NOT EXISTS akd_leaders (
+    symbol  VARCHAR(12) NOT NULL PRIMARY KEY,
+    payload MEDIUMTEXT  NOT NULL
+) ENGINE=InnoDB;
+
 -- Price / indicator alerts created from the UI or by the agent; checked while the app is open.
 CREATE TABLE IF NOT EXISTS alerts (
     id              BIGINT AUTO_INCREMENT PRIMARY KEY,

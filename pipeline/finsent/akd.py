@@ -58,6 +58,7 @@ log = logging.getLogger(__name__)
 
 SHARE = ".E.BIST"                # the instrument codes of shares; warrants (".V"), funds and rights are left out
 WINDOWS = (1, 5, 21, 63)         # sessions: a day, a week, a month, three months
+LEADERS = 5                      # the members charted day by day on a stock's card: its largest net buyers and sellers
 READY_AT = clock(18, 45)         # Istanbul: the closing session is over; before it the day's table is live data
 ISTANBUL = ZoneInfo("Europe/Istanbul")
 IDLE_AFTER = 5                   # a member without a single share trade in this many asked sessions is not asked first
@@ -414,6 +415,25 @@ def daily(settings: Settings, since: date | None = None) -> pd.DataFrame:
     return out[cols].sort_values(["symbol", "trade_date"]).reset_index(drop=True)
 
 
+def leaders(settings: Settings, top: int = LEADERS, sessions: int = WINDOWS[-1]) -> pd.DataFrame:
+    """Per stock, the day-by-day net lots of the members that bought most and sold most over the
+    widest window, as one JSON document a stock ("dates" and, per member, "net"): what the card's
+    chart adds up to show who has been buying, and since when."""
+    with connect(settings, readonly=True) as conn:
+        days = [d for (d,) in conn.execute("SELECT date FROM day ORDER BY date")][-sessions:]
+        if not days:
+            return pd.DataFrame(columns=["symbol", "payload"])
+        t = pd.read_sql_query("SELECT date, symbol, broker, buy_lots - sell_lots AS net FROM trade WHERE date >= ?", conn, params=[days[0]])
+    rows = []
+    for symbol, g in t.groupby("symbol"):
+        total = g.groupby("broker")["net"].sum().sort_values(ascending=False)
+        picked = [b for b in total.index[:top] if total[b] > 0] + [b for b in total.index[::-1][:top] if total[b] < 0]
+        wide = g[g["broker"].isin(picked)].pivot_table(index="date", columns="broker", values="net", aggfunc="sum").reindex(days).fillna(0.0)
+        rows.append({"symbol": symbol, "payload": json.dumps(
+            {"dates": days, "members": [{"broker": b, "net": [round(float(v)) for v in wide[b]]} for b in picked]}, separators=(",", ":"))})
+    return pd.DataFrame(rows, columns=["symbol", "payload"])
+
+
 # --------------------------------------------------------------------------- serving DB
 # Mirrors backend/sql/schema.sql (which only runs on a fresh database).
 SERVING_DDL = (
@@ -434,6 +454,9 @@ SERVING_DDL = (
         top_buyer VARCHAR(8) NULL, top_buyer_value DOUBLE NULL, top_seller VARCHAR(8) NULL, top_seller_value DOUBLE NULL,
         PRIMARY KEY (symbol, trade_date), KEY idx_akd_date (trade_date)
     ) ENGINE=InnoDB""",
+    """CREATE TABLE IF NOT EXISTS akd_leaders (
+        symbol VARCHAR(12) NOT NULL PRIMARY KEY, payload MEDIUMTEXT NOT NULL
+    ) ENGINE=InnoDB""",
 )
 FLOW_COLS = ["symbol", "window_days", "broker", "buy_lots", "sell_lots", "buy_value", "sell_value", "net_lots", "net_value"]
 DAILY_COLS = ["symbol", "trade_date", "lots", "value", "members", "net_lots", "top5_buy_value", "top5_sell_value",
@@ -453,6 +476,7 @@ def load_serving_db(settings: Settings) -> dict:
         return {"akd_flows": 0}
     last = date.fromisoformat(meta["last_date"].max())
     days = daily(settings, since=last - timedelta(days=DAILY_KEEP_DAYS))
+    lead = leaders(settings)
     brokers = pd.DataFrame([{"code": c, "name": v["name"], "kind": v.get("kind", "broker")} for c, v in takas.load_brokers().items()])
     unnamed = sorted(set(flow["broker"]) - set(brokers["code"]))        # a member the broker list does not know yet: shown by its code
     brokers = pd.concat([brokers, pd.DataFrame([{"code": c, "name": c, "kind": "broker"} for c in unnamed])], ignore_index=True)
@@ -460,12 +484,13 @@ def load_serving_db(settings: Settings) -> dict:
         with conn.cursor() as cur:
             for ddl in SERVING_DDL:
                 cur.execute(ddl)
-            for table in ("akd_flows", "akd_daily", "akd_windows"):
+            for table in ("akd_flows", "akd_daily", "akd_windows", "akd_leaders"):
                 cur.execute(f"DELETE FROM {table}")
         mysql_sink.upsert(conn, "brokers", brokers, ["code", "name", "kind"])
         return {"akd_windows": mysql_sink.upsert(conn, "akd_windows", meta, WINDOW_COLS),
                 "akd_flows": mysql_sink.upsert(conn, "akd_flows", flow, FLOW_COLS),
-                "akd_daily": mysql_sink.upsert(conn, "akd_daily", days, DAILY_COLS), "unnamed_members": unnamed}
+                "akd_daily": mysql_sink.upsert(conn, "akd_daily", days, DAILY_COLS),
+                "akd_leaders": mysql_sink.upsert(conn, "akd_leaders", lead, ["symbol", "payload"]), "unnamed_members": unnamed}
 
 
 def status(settings: Settings) -> dict:

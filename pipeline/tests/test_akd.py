@@ -172,6 +172,11 @@ def test_windows_and_daily_figures(settings):
     assert (last["lots"], last["members"], last["net_lots"]) == (1000.0, 3, 800.0)            # 900 + 100 bought; 800 changed hands between members
     assert (last["top_buyer"], last["top_buyer_value"], last["top_seller"]) == ("YKR", 800 * 300.0, "ZRY")
     assert last["top5_buy_value"] == 800 * 300.0 and last["top5_sell_value"] == -800 * 300.0
+    # the members charted on the card: the largest net buyers, then the largest net sellers, with their net lots day by day
+    lead = {r["symbol"]: json.loads(r["payload"]) for r in akd.leaders(settings).to_dict("records")}
+    assert lead["THYAO"]["dates"] == ["2026-11-25", "2026-11-26", "2026-11-27"]
+    assert [(m["broker"], m["net"]) for m in lead["THYAO"]["members"]] == [("YKR", [600, 700, 800]), ("ZRY", [-400, -400, -400]), ("GRM", [-200, -300, -400])]
+    assert [m["broker"] for m in akd.leaders(settings, top=1)["payload"].map(json.loads)[1]["members"]] == ["YKR", "ZRY"]
     st = akd.status(settings)
     assert (st["sessions"], st["from"], st["to"], st["sessions_not_balanced"]) == (3, "2026-11-25", "2026-11-27", 0)
     assert akd.SERVING_DDL[0] == takas.SERVING_DDL[0] and set(akd.FLOW_COLS) <= set(flow.columns)
