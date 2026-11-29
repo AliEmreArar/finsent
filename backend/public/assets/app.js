@@ -316,7 +316,9 @@ async function pageStock(v, sym) {
         <span>▲▼ KAP bildirimi (yeşil olumlu, kırmızı olumsuz)</span>
         <span style="margin-left:auto">Grafik: <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts</a></span></div>
     </div>
-    <div class="card reveal" id="fc-card" style="margin-top:16px;animation-delay:.08s"><div class="card-head"><h2>Sırada ne olabilir?</h2><span class="hint">Tüm BIST verisiyle eğitilmiş model · kalibre olasılıklar</span></div><div id="fc">${skel(150)}</div></div>
+    <div class="card reveal" id="fc-card" style="margin-top:16px;animation-delay:.08s"><div class="card-head"><h2>Sırada ne olabilir?</h2><span class="hint">Tüm BIST verisiyle eğitilmiş model · kalibre olasılıklar</span></div><div id="fc-model"></div><div id="fc">${skel(150)}</div></div>
+    <div class="card reveal" id="tk-card" style="margin-top:16px;animation-delay:.09s"><div class="card-head"><h2>Takas: hisse kimde duruyor?</h2><span class="hint"></span></div><div id="tk">${skel(220)}</div></div>
+    <div class="card reveal" id="fh-card" style="margin-top:16px;animation-delay:.1s"><div class="card-head"><h2>Bu hisseyi tutan fonlar</h2><span class="hint"></span></div><div id="fh">${skel(160)}</div></div>
     <div class="grid g-2" style="margin-top:16px">
       <div class="card reveal" style="animation-delay:.1s"><div class="card-head"><h2>Yapay zekâ yorumu</h2><button class="btn" id="ins-go">
         <svg viewBox="0 0 24 24"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/></svg>Yorum üret</button></div>
@@ -394,6 +396,8 @@ async function pageStock(v, sym) {
       <span class="hint">Gram altın, ons, döviz ve borsa</span></div><div id="gold">${skel(260)}</div></div>`;
     document.querySelectorAll('#soc-go, #ins-go').forEach((b) => b.closest('.grid')?.remove());
     document.getElementById('sig')?.closest('.grid')?.remove();
+    document.getElementById('tk-card')?.remove();
+    document.getElementById('fh-card')?.remove();
     if (GOLD_FC.has(sym)) {
       $('#gold-card').insertAdjacentHTML('beforebegin', `<div class="card reveal" id="gfc-card" style="margin-top:16px"><div class="card-head"><h2>Sırada ne olabilir?</h2>
         <span class="hint">Oynaklık modeli · 2012–2026 ileri yürüyen testte kalibre</span></div><div id="gfc">${skel(220)}</div></div>`);
@@ -403,6 +407,9 @@ async function pageStock(v, sym) {
     return;
   }
   loadForecast(sym);
+  window.loadModelRank?.(sym);
+  window.loadTakas?.(sym);
+  window.loadFundHolders?.(sym);
   loadNewsAlert(sym);
   loadSocial(sym);
   $('#soc-go').onclick = () => runSocial(sym);
@@ -1150,7 +1157,8 @@ async function initSearch() {
 // ------------------------------------------------------------------ router
 const ROUTES = { piyasa: pageMarket, hisse: pageStock, cift: (v, a) => pagePair(v, a, location.hash.split('/')[3]), bildirimler: (v, a) => pageNews(v, a), sinyaller: pageSignals, analiz: pageAnalyze, sistem: pageSystem,
   strateji: (v, a) => window.pageLab(v, a), stratejiler: (v) => window.pageStrategies(v),
-  portfoy: (v, a) => window.pagePaper(v, a) };
+  portfoy: (v, a) => window.pagePaper(v, a),
+  model: (v) => window.pageModel(v), takas: (v, a) => window.pageTakas(v, a), fonlar: (v, a) => window.pageFunds(v, a) };
 async function route() {
   const [, name = 'piyasa', arg] = location.hash.split('/');
   const page = ROUTES[name] || pageMarket;
@@ -1165,11 +1173,17 @@ async function route() {
 }
 window.addEventListener('hashchange', route);
 
+// The scripts after this one (lab.js, paper.js, model.js) define their own pages. If /health answered
+// before they had loaded, a direct visit to one of those pages failed with "is not a function".
+const scriptsReady = new Promise((done) => (document.readyState === 'loading'
+  ? document.addEventListener('DOMContentLoaded', done, { once: true }) : done()));
+
 (async function boot() {
   try {
     const h = await api('/health');
     $('#llm-status').innerHTML = `<span class="dot"></span>Sistem çalışıyor<br><b>${h.llm_provider === 'xai' ? 'Grok' : h.llm_provider === 'anthropic' ? 'Claude' : 'Sözlük'}</b> ${h.llm_provider !== 'lexicon' ? esc(h.llm) : ''}`;
   } catch { $('#llm-status').textContent = 'API erişilemiyor'; }
+  await scriptsReady;
   initSearch();
   route();
 })();

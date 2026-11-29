@@ -53,7 +53,7 @@ services:
   # (LocalStack community keeps S3 in memory and lost the lake on every restart).
   s3:
     image: chrislusf/seaweedfs:3.97
-    mem_limit: 512m
+    mem_limit: 768m        # at 512m the volume server lost its heartbeat under load ("no writable volumes")
     command: server -dir=/data -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json -volume.max=0
     ports: ["8333:8333"]
     volumes:
@@ -117,6 +117,10 @@ services:
       FINSENT_MARKET_SOURCE: ${FINSENT_MARKET_SOURCE:-auto}
       FINSENT_MARKET_SQLITE: /opt/finsent/data/market/bist_model_ready.db   # from `finsent seed` (opened read-only)
       FINSENT_MARKET_UPDATES: /opt/finsent/data/market/bist_updates.db
+      # custody (takas) holdings per broker: local store + polite request spacing (see pipeline/finsent/takas.py)
+      FINSENT_TAKAS_DB: /opt/finsent/data/market/takas.db
+      FINSENT_FUNDS_DB: /opt/finsent/data/market/funds.db
+      FINSENT_TAKAS_INTERVAL_S: ${FINSENT_TAKAS_INTERVAL_S:-0.5}
       FINSENT_KAP_MODE: ${FINSENT_KAP_MODE:-live}
       FINSENT_KAP_SAMPLE: /opt/finsent/data/samples/kap_disclosures_sample.jsonl
       FINSENT_KAP_MAX_BODIES: ${FINSENT_KAP_MAX_BODIES:-150}

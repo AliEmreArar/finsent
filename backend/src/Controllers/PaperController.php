@@ -45,6 +45,10 @@ final class PaperController
             KEY idx_paper_acc (account_id, traded_at),
             CONSTRAINT fk_paper_acc FOREIGN KEY (account_id) REFERENCES paper_accounts (id) ON DELETE CASCADE
         ) ENGINE=InnoDB");
+        // older databases: the account can follow the model basket (pipeline/finsent/basket_follow.py)
+        if (!Db::one("SHOW COLUMNS FROM paper_accounts LIKE 'model_basket'")) {
+            Db::exec('ALTER TABLE paper_accounts ADD COLUMN model_basket TINYINT(1) NOT NULL DEFAULT 0');
+        }
         self::$ensured = true;
     }
 
@@ -180,8 +184,9 @@ final class PaperController
         if ($fee < 0 || $fee > 200) {
             throw new HttpError(400, 'komisyon 0-200 binde arası');
         }
-        Db::exec('INSERT INTO paper_accounts (name, initial_cash, fee_bps, strategy_id) VALUES (?, ?, ?, ?)',
-            [mb_substr($name, 0, 120), $cash, $fee, isset($b['strategy_id']) ? (int) $b['strategy_id'] : null]);
+        $basket = !empty($b['model_basket']);
+        Db::exec('INSERT INTO paper_accounts (name, initial_cash, fee_bps, strategy_id, model_basket) VALUES (?, ?, ?, ?, ?)',
+            [mb_substr($name, 0, 120), $cash, $fee, !$basket && isset($b['strategy_id']) ? (int) $b['strategy_id'] : null, $basket ? 1 : 0]);
         return ['id' => (int) Db::pdo()->lastInsertId()];
     }
 
@@ -234,6 +239,7 @@ final class PaperController
                 'created_at' => $a['created_at'], 'cash' => $st['cash'], 'value' => $value, 'pnl' => $value - (float) $a['initial_cash'],
                 'return' => $value / (float) $a['initial_cash'] - 1, 'realised' => $st['realised'], 'fees' => $st['fees'],
                 'positions' => $positions, 'trade_count' => count($trades), 'strategy_id' => $a['strategy_id'] !== null ? (int) $a['strategy_id'] : null,
+                'model_basket' => !empty($a['model_basket']),
                 'last_trade_at' => $trades ? end($trades)['traded_at'] : null];
         if ($full) {
             $out['trades'] = array_reverse($trades);
@@ -339,20 +345,27 @@ final class PaperController
         }
     }
 
-    /** Follow a saved strategy (or stop following with strategy_id null). @return array<string,mixed> */
+    /**
+     * Follow a saved strategy, or the model basket ({model_basket: true}), or stop following
+     * (strategy_id null / model_basket false). An account follows one thing at a time.
+     * @return array<string,mixed>
+     */
     public static function link(string $id): array
     {
         $a = self::account($id);
         $b = Http::body();
         $sid = isset($b['strategy_id']) && $b['strategy_id'] !== null && $b['strategy_id'] !== '' ? (int) $b['strategy_id'] : null;
-        if ($sid !== null) {
+        $basket = !empty($b['model_basket']);
+        if ($basket) {
+            $sid = null;
+        } elseif ($sid !== null) {
             StrategyController::ensureTable();
             if (!Db::one('SELECT 1 FROM strategies WHERE id = ?', [$sid])) {
                 throw new HttpError(404, 'strateji bulunamadı');
             }
         }
-        Db::exec('UPDATE paper_accounts SET strategy_id = ? WHERE id = ?', [$sid, (int) $a['id']]);
-        return ['id' => (int) $a['id'], 'strategy_id' => $sid];
+        Db::exec('UPDATE paper_accounts SET strategy_id = ?, model_basket = ? WHERE id = ?', [$sid, $basket ? 1 : 0, (int) $a['id']]);
+        return ['id' => (int) $a['id'], 'strategy_id' => $sid, 'model_basket' => $basket];
     }
 
     /** @return array<string,mixed> */

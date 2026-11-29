@@ -42,10 +42,47 @@ Kurallar:
 - Kullanıcı kendi stratejisini kurmak, koda dökmek veya kapsamlı test etmek isterse (çok hisse, stop, aylık
   rotasyon, haber duygusu, optimizasyon) open_strategy_lab ile Strateji Laboratuvarı'nı aç; kuralları eksiksiz
   Türkçe yaz. Basit tek hisse SMA/RSI/kırılım soruları için backtest_strategy yeterli.
+- Fon soruları (bir fon, fon sepeti, portföy yönetim şirketi, "fonlar ne tutuyor", "X'i hangi fonlar tutuyor") için fon araçlarını kullan:
+  get_fund, search_funds, get_fund_holders, get_fund_company, analyze_fund_basket, funds_overview. Bağlamda fund, fund_company ya da
+  fund_basket varsa soru onlarla ilgilidir ("bu fon", "sepetim").
+- Fon portföyleri fonların KAP'a bildirdiği dönem sonu raporlarından gelir ve gecikmelidir: rapor dönemini söyle, bugünkü portföyün farklı
+  olabileceğini belirt. Portföy raporu okunamayan fonların (serbest fonların çoğu) yalnızca getirisi bilinir; içine bakılamadığını söyle.
+- Fon ya da fon sepeti risk analizinde şu sırayla yaz: (1) yoğunlaşma (en büyük hisse, ilk 5, hisse sayısı); (2) likidite (pozisyonun hissenin
+  tipik günlük işlem hacmine oranı, 1 günün üzeri ağırdır); (3) takastaki pay ve "fon yoğun" hisseler; (4) sepetse fonların örtüşmesi;
+  (5) para giriş-çıkışı. Rakamları araçtan al. Kişiye özel al / sat / tut önerisi verme; lisanslı yatırım danışmanı olmadığını söyle.
+- Kişi ya da kurumlar hakkında suçlama içeren iddiaları (dolandırıcılık, manipülasyon, soruşturma) kendi bilgin gibi yazma; yalnızca
+  web_search / x_search ile bulduğun haberi kaynağıyla, "iddia" ya da "soruşturma" diyerek aktar.
 - Kullanıcı "haber ver / uyar / alarm" derse create_alert ile alarm kur ve ne zaman tetikleneceğini söyle.
 - Mesajda grafik görüntüsü varsa onu dikkatle incele (trend, formasyon, hacim) ama sayısal iddiaları araç verisiyle doğrula.
 - Yanıt biçimi: kısa paragraflar ve gerektiğinde madde işaretleri; önemli sayıları **kalın** yaz.
 TXT;
+
+    /**
+     * What the Funds pages put in the context, checked before it reaches the prompt: the fund on screen,
+     * the management company on screen, and the basket the user built.
+     * @param array<string,mixed> $ctx @return array<string,mixed>
+     */
+    public static function fundContext(array $ctx): array
+    {
+        $out = [];
+        if (is_string($ctx['fund'] ?? null) && preg_match('/^[A-Za-z0-9]{3}$/', $ctx['fund'])) {
+            $out['fund'] = strtoupper($ctx['fund']);
+        }
+        if (is_string($ctx['fund_company'] ?? null) && preg_match('/^[a-z0-9-]{1,80}$/', $ctx['fund_company'])) {
+            $out['fund_company'] = $ctx['fund_company'];
+        }
+        $basket = [];
+        foreach (array_slice(is_array($ctx['fund_basket'] ?? null) ? $ctx['fund_basket'] : [], 0, 12) as $it) {
+            if (is_array($it) && is_string($it['code'] ?? null) && preg_match('/^[A-Za-z0-9]{3}$/', $it['code'])) {
+                $w = is_numeric($it['weight'] ?? null) ? (float) $it['weight'] : 1.0;
+                $basket[] = ['code' => strtoupper($it['code']), 'weight' => $w > 0 ? $w : 1.0];
+            }
+        }
+        if ($basket) {
+            $out['fund_basket'] = $basket;
+        }
+        return $out;
+    }
 
     private static function emit(array $event): void
     {
@@ -81,7 +118,7 @@ TXT;
 
         $ctx = is_array($body['context'] ?? null) ? $body['context'] : [];
         $drawings = is_array($ctx['drawings'] ?? null) ? array_slice($ctx['drawings'], 0, 15) : [];
-        $context = 'Bağlam: ' . json_encode(array_intersect_key($ctx, array_flip(['page', 'symbol', 'interval', 'range', 'currency', 'pair'])),
+        $context = 'Bağlam: ' . json_encode(array_intersect_key($ctx, array_flip(['page', 'symbol', 'interval', 'range', 'currency', 'pair'])) + self::fundContext($ctx),
                 JSON_UNESCAPED_UNICODE)
             . ($drawings ? "\nKullanıcının grafikte şu an görünen çizimleri (sayısal anlamıyla): " . json_encode($drawings, JSON_UNESCAPED_UNICODE) : '') . ' · Bugün: ' . date('Y-m-d') . ' · Son veri günü: '
             . (\FinSent\Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE source <> "instrument"')['d'] ?? '?');

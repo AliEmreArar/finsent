@@ -140,9 +140,99 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("kap-topics", help="KAP event-type study (reaction and 20-day drift by topic) -> research_results")
     sub.add_parser("paper-follow", help="apply today's signals of linked strategies to their paper portfolios (needs the strategy-runner service)")
 
+    mb = sub.add_parser("model-basket", help="score the liquid universe with the walk-forward model; refresh the basket, its evidence and model_scores")
+    mb.add_argument("--end", type=_d)
+    mb.add_argument("--refit", action="store_true", help="discard the cached yearly models")
+    mb.add_argument("--full-history", action="store_true", help="rewrite every score since the first test year")
+    mb.add_argument("--no-follow", action="store_true", help="do not place orders for paper portfolios that follow the basket")
+
+    cu = sub.add_parser("catch-up", help="replay the daily steps for trading days the serving DB missed (stack was off)")
+    cu.add_argument("--end", type=_d, help="last day to consider (default: today)")
+    cu.add_argument("--max-days", type=int, default=45)
+
+    tb = sub.add_parser("takas-backfill", help="historical custody (takas) holdings per broker; resumable, politely spaced")
+    tb.add_argument("--start", type=_d, required=True)
+    tb.add_argument("--end", type=_d, required=True)
+    tb.add_argument("--freq", default="M", choices=["M", "W", "D"], help="last session of each month / week, or every session")
+    tb.add_argument("--top", type=int, default=300, help="most traded stocks as of each day")
+    tu = sub.add_parser("takas-update", help="fetch the recent sessions that are missing and refresh the serving tables")
+    tu.add_argument("--end", type=_d)
+    tu.add_argument("--no-serving", action="store_true", help="only fetch into the local store")
+    sub.add_parser("takas-status", help="what the local custody store holds")
+    sub.add_parser("takas-load", help="(re)load the custody tables of the serving DB from the local store")
+
+    fr = sub.add_parser("funds-reports", help="fetch a month's fund portfolio reports from KAP (holdings per fund); resumable")
+    fr.add_argument("--period", required=True, help="report month, YYYY-MM")
+    fr.add_argument("--all", action="store_true", help="also money-market, FX, gold and foreign funds")
+    fr.add_argument("--limit", type=int, help="at most this many reports in this run")
+    sub.add_parser("funds-tefas", help="refresh the public TEFAS returns table (one request)")
+    fx = sub.add_parser("funds-extract", help="extract the text of stored report PDFs that have none yet (several processes)")
+    fx.add_argument("--batch", type=int, default=20, help="texts written per transaction (raise it while a download is running)")
+    rp = sub.add_parser("funds-reparse", help="run the report parser again over the stored reports")
+    rp.add_argument("--unread", action="store_true", help="only the reports that could not be read before")
+    sub.add_parser("funds-recheck", help="ask KAP once more about the disclosures that gave no report (another attachment, the filer's note)")
+    fo = sub.add_parser("funds-ocr", help="read the stored reports that are pictures of pages with OCR (needs rapidocr-onnxruntime); then run funds-reparse --unread")
+    fo.add_argument("--workers", type=int, default=3, help="processes side by side")
+    fo.add_argument("--limit", type=int, help="at most this many files in this run")
+    sub.add_parser("funds-custody", help="fetch the period-end custody snapshot of the held stocks that have none")
+    sub.add_parser("funds-load", help="(re)load the fund tables of the serving DB from the local store")
+    sub.add_parser("funds-status", help="what the local fund store holds")
+
     args = ap.parse_args(argv)
     settings = get_settings()
 
+    if args.cmd.startswith("funds-"):
+        from . import funds
+        if args.cmd == "funds-reports":
+            out = funds.update(settings, args.period, everything=args.all, limit=args.limit)
+        elif args.cmd == "funds-tefas":
+            out = funds.refresh_tefas(settings)
+        elif args.cmd == "funds-extract":
+            out = funds.extract_texts(settings, batch=args.batch)
+        elif args.cmd == "funds-reparse":
+            out = funds.reparse(settings, only_unread=args.unread)
+        elif args.cmd == "funds-recheck":
+            out = funds.recheck(settings)
+        elif args.cmd == "funds-ocr":
+            out = funds.ocr_scans(settings, workers=args.workers, limit=args.limit)
+        elif args.cmd == "funds-custody":
+            out = funds.fill_custody(settings)
+        elif args.cmd == "funds-load":
+            out = funds.load_serving_db(settings)
+        else:
+            out = funds.status(settings)
+        print(json.dumps(out, indent=2, default=str, ensure_ascii=False))
+        return
+
+    if args.cmd.startswith("takas-"):
+        from . import takas
+        if args.cmd == "takas-backfill":
+            out = takas.backfill(settings, args.start, args.end, args.freq, args.top)
+        elif args.cmd == "takas-update":
+            out = takas.update(settings, args.end) if args.no_serving else takas.run(settings, args.end)
+        elif args.cmd == "takas-load":
+            out = takas.load_serving_db(settings)
+        else:
+            out = takas.status(settings)
+        print(json.dumps(out, indent=2, default=str))
+        return
+
+    if args.cmd == "model-basket":
+        from . import alpha
+        out = alpha.run(settings, args.end, refit=args.refit, full_history=True if args.full_history else None)
+        if not args.no_follow:
+            from . import basket_follow
+            out["follow"] = basket_follow.run()
+        print(json.dumps(out, indent=2, default=str, ensure_ascii=False))
+        return
+    if args.cmd == "catch-up":
+        end = args.end or date.today()
+        run_id = f"cli__{datetime.now():%Y%m%dT%H%M%S}"
+        refreshed = jobs.refresh_market(settings, end, end, run_id)   # top up the Yahoo bars first
+        out = {"refresh": {k: v for k, v in refreshed.items() if k != "missing_symbols"},
+               **jobs.catch_up(settings, end, run_id, args.max_days, include_end=True)}
+        print(json.dumps(out, indent=2, default=str))
+        return
     if args.cmd == "kap-topics":
         from .kap_topics import run as kap_topics_run
         print(json.dumps(kap_topics_run(settings), indent=2, default=str))

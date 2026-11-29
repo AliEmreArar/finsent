@@ -155,6 +155,63 @@ def detect_patterns(settings: Settings, start: date, end: date, run_id: str) -> 
 
 
 # --------------------------------------------------------------------------- serving
+def _load_disclosures(conn, lake: Lake, settings: Settings, start: date, end: date) -> dict[str, int]:
+    """Disclosures of the window from the lake into the serving DB, with their sentiment and the
+    price reaction measured so far. Shared by the daily load and the intraday KAP feed."""
+    counts: dict[str, int] = {}
+    disc = _read_raw_disclosures(lake, start, end)
+    if disc.empty:
+        return counts
+    # a content hash already stored under another id would make the upsert rewrite that
+    # row's primary key (and break child rows): keep the stored one, skip the newcomer
+    with conn.cursor() as cur:
+        hashes = list(disc["content_hash"].unique())
+        taken = {}
+        for i in range(0, len(hashes), 1000):
+            chunk = hashes[i:i + 1000]
+            cur.execute("SELECT content_hash, disclosure_id FROM disclosures WHERE content_hash IN "
+                        f"({','.join(['%s'] * len(chunk))})", chunk)
+            taken.update(dict(cur.fetchall()))
+    clash = disc["content_hash"].map(taken).notna() & (disc["content_hash"].map(taken) != disc["disclosure_id"])
+    if clash.any():
+        log.warning("skipping %d disclosures whose content is already stored under another id", int(clash.sum()))
+        disc = disc[~clash]
+    companies = disc[["symbol", "company_title"]].drop_duplicates("symbol")
+    mysql_sink.upsert(conn, "companies", companies.rename(columns={"company_title": "title"}),
+                      ["symbol", "title"])
+    counts["disclosures"] = mysql_sink.upsert(conn, "disclosures", disc, mysql_sink.DISCLOSURE_COLS)
+
+    sent = pd.concat([lake.read_parquet_prefix(f"curated/sentiment/published_date={d}/")
+                      for d in _days(start, end)], ignore_index=True)
+    if not sent.empty:
+        sent = sent.drop_duplicates(["disclosure_id", "provider"], keep="last")
+        sent = sent[sent["disclosure_id"].isin(disc["disclosure_id"])]
+        counts["disclosure_sentiment"] = mysql_sink.upsert(
+            conn, "disclosure_sentiment", sent, mysql_sink.SENTIMENT_COLS)
+
+    # Event returns need prices after the event, so read a little past the window.
+    mk_ext = market.extract_market(settings, start - timedelta(days=15), end + timedelta(days=15))
+    ev = patterns.event_returns(disc, mk_ext)
+    for c in mysql_sink.EVENT_COLS:
+        if c not in ev.columns:
+            ev[c] = None
+    counts["event_returns"] = mysql_sink.upsert(conn, "event_returns", ev, mysql_sink.EVENT_COLS)
+    return counts
+
+
+def live_kap(settings: Settings, day: date, run_id: str) -> dict:
+    """Intraday KAP feed: fetch today's list (one request), keep what is new, score it and load it.
+    The evening run stays the complete daily load; this only makes news appear during the day."""
+    k = ingest_disclosures(settings, day, day, run_id)
+    if not k["new"]:
+        return {"new": 0, "fetched": k["fetched"]}
+    scored = score_sentiment(settings, day, day, run_id)
+    with mysql_sink.connect(settings) as conn:
+        counts = _load_disclosures(conn, Lake(settings), settings, day, day)
+    return {"new": k["new"], "fetched": k["fetched"], "bodies": k["bodies_downloaded"],
+            "scored": scored.get("scored", 0), "labels": scored.get("labels"), "loaded": counts.get("disclosures", 0)}
+
+
 def load_serving_db(settings: Settings, start: date, end: date, run_id: str,
                     stats: dict | None = None) -> dict:
     lake = Lake(settings)
@@ -164,42 +221,7 @@ def load_serving_db(settings: Settings, start: date, end: date, run_id: str,
                         for d in _days(start, end)], ignore_index=True)
         counts["market_daily"] = mysql_sink.upsert(conn, "market_daily", mk, mysql_sink.MARKET_COLS)
 
-        disc = _read_raw_disclosures(lake, start, end)
-        if not disc.empty:
-            # a content hash already stored under another id would make the upsert rewrite that
-            # row's primary key (and break child rows): keep the stored one, skip the newcomer
-            with conn.cursor() as cur:
-                hashes = list(disc["content_hash"].unique())
-                taken = {}
-                for i in range(0, len(hashes), 1000):
-                    chunk = hashes[i:i + 1000]
-                    cur.execute("SELECT content_hash, disclosure_id FROM disclosures WHERE content_hash IN "
-                                f"({','.join(['%s'] * len(chunk))})", chunk)
-                    taken.update(dict(cur.fetchall()))
-            clash = disc["content_hash"].map(taken).notna() & (disc["content_hash"].map(taken) != disc["disclosure_id"])
-            if clash.any():
-                log.warning("skipping %d disclosures whose content is already stored under another id", int(clash.sum()))
-                disc = disc[~clash]
-            companies = disc[["symbol", "company_title"]].drop_duplicates("symbol")
-            mysql_sink.upsert(conn, "companies", companies.rename(columns={"company_title": "title"}),
-                              ["symbol", "title"])
-            counts["disclosures"] = mysql_sink.upsert(conn, "disclosures", disc, mysql_sink.DISCLOSURE_COLS)
-
-            sent = pd.concat([lake.read_parquet_prefix(f"curated/sentiment/published_date={d}/")
-                              for d in _days(start, end)], ignore_index=True)
-            if not sent.empty:
-                sent = sent.drop_duplicates(["disclosure_id", "provider"], keep="last")
-                sent = sent[sent["disclosure_id"].isin(disc["disclosure_id"])]
-                counts["disclosure_sentiment"] = mysql_sink.upsert(
-                    conn, "disclosure_sentiment", sent, mysql_sink.SENTIMENT_COLS)
-
-            # Event returns need prices after the event, so read a little past the window.
-            mk_ext = market.extract_market(settings, start - timedelta(days=15), end + timedelta(days=15))
-            ev = patterns.event_returns(disc, mk_ext)
-            for c in mysql_sink.EVENT_COLS:
-                if c not in ev.columns:
-                    ev[c] = None
-            counts["event_returns"] = mysql_sink.upsert(conn, "event_returns", ev, mysql_sink.EVENT_COLS)
+        counts.update(_load_disclosures(conn, lake, settings, start, end))
 
         pats = pd.concat([lake.read_parquet(f"curated/patterns/trade_date={d}/patterns.parquet")
                           for d in _days(start, end)], ignore_index=True)
@@ -211,6 +233,92 @@ def load_serving_db(settings: Settings, start: date, end: date, run_id: str,
                 mysql_sink.record_dq(conn, run_id, rep)
         mysql_sink.record_run(conn, run_id, "load_serving_db", start, end, "success", counts)
     return counts
+
+
+# --------------------------------------------------------------------------- catch-up
+def missing_days(settings: Settings, end: date, max_days: int = 45) -> list[date]:
+    """Trading days in the last ``max_days`` (up to ``end``) for which the serving DB holds no
+    stock bars - the days the daily run did not happen (stack switched off, a failed run)."""
+    start = end - timedelta(days=max_days)
+    with mysql_sink.connect(settings) as conn, conn.cursor() as cur:
+        cur.execute("SELECT trade_date, COUNT(*) FROM market_daily WHERE trade_date BETWEEN %s AND %s "
+                    "AND source <> 'instrument' GROUP BY trade_date", (start, end))
+        have = dict(cur.fetchall())
+    return [d for d in quality.expected_trading_days(start, end)
+            if have.get(d, 0) < settings.dq_min_symbols_per_day]
+
+
+def catch_up_windows(days: list[date], no_data: set[date], max_len: int = 14) -> list[tuple[date, date]]:
+    """Group the missing trading days into windows of at most ``max_len`` calendar days. A window
+    never spans a trading day without source bars (the market check would reject it)."""
+    windows: list[tuple[date, date]] = []
+    start = prev = None
+    for d in sorted(days):
+        gap = any(x in no_data for x in quality.expected_trading_days(prev, d)) if prev else False
+        if start is None or gap or (d - start).days >= max_len:
+            if start is not None:
+                windows.append((start, prev))
+            start = d
+        prev = d
+    if start is not None:
+        windows.append((start, prev))
+    return windows
+
+
+def catch_up(settings: Settings, end: date, run_id: str, max_days: int = 45,
+             include_end: bool = False) -> dict:
+    """Load the trading days the serving DB missed, the way the history itself was built: the
+    whole gap as one window (two-week pieces for long gaps), KAP list data only - one request per
+    day, no notice texts - scored in bulk by the LLM. A three-week gap takes a few minutes.
+
+    Never raises: today's run must still happen. A day without bars at the source (a holiday
+    missing from the calendar, or Yahoo not there yet) is skipped and picked up by a later run."""
+    import time
+    from dataclasses import replace
+
+    from .kap_live import KapRateLimited
+
+    try:
+        days = [d for d in missing_days(settings, end, max_days) if include_end or d < end]
+    except Exception as e:  # noqa: BLE001 - e.g. the serving DB is not reachable yet
+        return {"error": str(e)[:200]}
+    if not days:
+        return {"missing": 0, "windows": [], "skipped_no_source_data": [], "failed": {}}
+    src = market.extract_market(settings, days[0], days[-1])
+    per_day = src.groupby("trade_date")["symbol"].nunique()
+    no_data = {d for d in days if per_day.get(d, 0) < settings.dq_min_symbols_per_day}
+    fast = replace(settings, kap_fetch_body="none")     # texts are fetched by the normal daily run only
+
+    def load(a: date, b: date, rid: str) -> dict:
+        stats = {"market": ingest_market(fast, a, b, rid), "kap": ingest_disclosures(fast, a, b, rid)}
+        scored = score_sentiment(fast, a, b, rid)
+        detect_patterns(fast, a, b, rid)
+        load_serving_db(fast, a, b, rid, stats)
+        return {"bars": stats["market"]["rows"], "new_disclosures": stats["kap"]["new"], "scored": scored.get("scored", 0)}
+
+    done, failed = [], {}
+    for a, b in catch_up_windows([d for d in days if d not in no_data], no_data):
+        rid, key = f"{run_id}__catchup_{a:%Y%m%d}_{b:%Y%m%d}", f"{a}..{b}"
+        try:
+            try:
+                out = load(a, b, rid)
+            except KapRateLimited:
+                raise
+            except Exception as e:  # noqa: BLE001 - e.g. the object store dropping a connection: once more
+                log.warning("catch-up %s: %s; retrying once", key, str(e)[:160])
+                time.sleep(20)
+                out = load(a, b, rid)
+            done.append({"window": key, **out})
+            log.info("catch-up %s: %s", key, out)
+        except KapRateLimited as e:
+            failed[key] = str(e)[:200]
+            log.warning("catch-up stopped at %s: KAP rate limit; the remaining days wait for the next run", key)
+            break
+        except Exception as e:  # noqa: BLE001 - keep going: one bad window must not block the others
+            failed[key] = str(e)[:200]
+            log.warning("catch-up %s failed: %s", key, str(e)[:200])
+    return {"missing": len(days), "windows": done, "skipped_no_source_data": sorted(str(d) for d in no_data),
+            "failed": failed}
 
 
 # --------------------------------------------------------------------------- market refresh

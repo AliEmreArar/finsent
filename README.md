@@ -166,6 +166,117 @@ Holdout on the last year (never trained on):
 
 **Reading the results:** ranking stocks against each other works consistently. Predicting the absolute direction of a single stock stays close to a coin flip, and the UI says so.
 
+## Model basket (`#/model`, `finsent.alpha`)
+
+The direction forecasts say which stocks rank well. `pipeline/finsent/alpha.py` asks whether that ranking could have been **traded**, and keeps the answer on screen with its evidence. Full write-up (in Turkish): [`docs/model_sepeti.md`](docs/model_sepeti.md).
+
+**Rules of the test**
+
+- A signal is known after the close of day t; the position is opened at the close of day **t+1**.
+- Universe: the 200 most traded stocks as of each day (60-session median traded value).
+- A one-day move beyond ±25 % is a corporate action (the history is unadjusted); its return is zeroed.
+- A stock locked at its upper limit is not bought at that close, one locked at its lower limit is not sold.
+- Walk-forward: each test year's model is fitted only on rows whose 20-session target was fully known before that year began. Then a long-only, equal-weight basket of the 20 best-scored stocks is rebuilt every 20 sessions with turnover costs, averaged over 20 start days.
+
+**Result, 2017–2026** (cost per side 0.15 %; benchmark = the same 200 stocks in equal weights)
+
+| | Basket | Universe | BIST 100 |
+|---|---|---|---|
+| Annual return (TRY) | 53.3 % | 36.2 % | 30.8 % |
+| Annual return (USD) | 17.0 % | 3.9 % | −0.3 % |
+| Worst drawdown | −51 % | −51 % | |
+
+Excess over the universe: **+12.6 % a year** (t = 3.8, ahead in 10 of 10 years); +9.9 % with costs doubled.
+
+**What tried to break it** (`scripts/edge_robust.py`): random baskets through the same simulator trail by 4.8 % a year (no upward bias); valuing the same trades with Yahoo's split- and dividend-adjusted prices changes nothing; basket sizes of 10–50 and rebalancing every 10–40 sessions all stay between +9 % and +14 %.
+
+**Where it is weak:** among the 100 most traded stocks the excess is +3.5 % (t = 1.0, not distinguishable from luck); 2017–2019 is weak (+5.2 %, t = 1.0); the price history contains almost no delisted stocks; it is a stock portfolio and falls with the market. Most of the model's skill is in the *bottom* of the ranking: the lowest-scored fifth trailed the universe by 1.5 % per 20 sessions. A 5-day version of the same model does not survive costs.
+
+**How much it depends on the model** (`scripts/edge_sensitivity.py`, nine variants written down before running): other seeds and a smaller model give +11.6 … +12.8 %; a much larger model +7.1 % (t = 1.8); percentiles only +9.1 %; a linear model +4.1 % (t = 1.1). So the size of the excess is somewhere between **+4 % and +13 %** depending on the model. What does not move is the bottom of the ranking: the lowest fifth trails by 1.2–1.7 % per 20 sessions in every variant, including the linear one.
+
+**In production:** `finsent model-basket` (DAG task `model_basket`) scores the universe every evening, stores the rank history (`model_scores`) and the evidence (`research_results['model_basket']`). A paper portfolio can follow the basket (`finsent.basket_follow`): orders are placed at the close of the session after the signal day, never on the signal day itself. No real orders are sent anywhere.
+
+**A finance foundation model on the same data** (`scripts/kronos_lab.py`): Kronos-small (24.7 M parameters, pre-trained on candlesticks, MIT) was run zero-shot under the same rules, 35,775 forecasts on 194 signal days from 2023. It cannot rank BIST stocks: the rank correlation with the next five sessions is −0.03 both after its weights were published (t −1.6, 61 days) and before (t −2.7), against +0.10 for the tree model on the same stock-days. Its forecasts lean against the last month's move (−0.35), and a basket of its 20 favourites lost 34 % a year to the same stocks held equally. The smallest model of the family, no fine-tuning; the production model was left as it is.
+
+### Several one-parameter rules at once (`scripts/trend_ensemble_lab.py`)
+
+The retail algo-trading recipe: a handful of one-parameter trend rules (price above EMA 20, n-day breakout, RSI above 50 …), each running an equal slice of the capital. Tested with the same timing and costs, and measured against *always holding the rule's own average exposure*, because a rule that sits in cash half of the time lowers the drawdown without any skill. Write-up (in Turkish): [`docs/kural_sepeti.md`](docs/kural_sepeti.md).
+
+| 2011–2026, 0.15 % per side | Timing excess per year | Worst drawdown |
+|---|---|---|
+| BIST 100, four different rules | +0.7 % (t = 0.3) | −24 % (buy-and-hold −34 %, constant mix −20 %) |
+| 100 most traded stocks, four different rules | +4.6 % (t = 2.2) | −19 % (buy-and-hold −59 %, constant mix −36 %) |
+| Model basket with the BIST 100 rules as a market filter (2017–) | +5.9 % (t = 1.2) | −24 % (basket −51 %) |
+
+- On the index there is no timing skill: 11 of 24 rule/parameter pairs beat their constant mix, median −0.5 %.
+- On single stocks all 24 pairs do (median +3.9 %), but the edge is cost-sensitive (+1.8 %, t = 0.9, at 0.30 % per side) and much of the return comes from interest on idle cash.
+- Combining rules adds no return; it removes the luck of picking a parameter.
+- As a market filter on the model basket the rules halve the drawdown. That is risk reduction, not proven timing; the model page shows the filter's state as information and nothing applies it automatically.
+
+## Custody data: who holds each stock (`#/takas`, `finsent.takas`)
+
+*Takas* is the daily file of which broker or custodian holds how many lots of each stock. `pipeline/finsent/takas.py` reads it from the public WebSocket behind myfinans.net (no login), one command per connection:
+
+```
+takasanaliz,ASELS,20261127  ->  price, lots in custody and, per holder, lots and their 1-day / 1-week / 1-month / 3-month change
+```
+
+- **Polite by construction:** honest User-Agent, requests spaced out (`FINSENT_TAKAS_INTERVAL_S`, two connections at most), every reply stored in `data/market/takas.db` so nothing is requested twice, and a run stops after repeated failures.
+- **History:** `finsent takas-backfill --start 2021-01-01 --end 2026-11-27 --freq M --top 300` fetches month-end snapshots of the 300 most traded stocks *as of each month* (newest first, resumable). The feed goes back to at least 2015.
+- **Daily:** DAG task `takas` (`finsent takas-update`) fills the recent sessions that are missing. A session's file appears late in the evening; a day whose probe symbols come back empty is left for the next run.
+- **Derived figures** (percent of the lots in custody): foreign-custody share, fund share, top-5 concentration, holders adding / cutting. When the lots in custody moved by more than 3 % (bonus or rights issue) the change-based figures are blanked, because everybody's lots rose at once.
+- **UI:** the Takas page (largest changes in foreign share and concentration, net change per broker, one broker's positions) and a card on every stock page.
+
+### Does custody data predict returns? (`scripts/takas_study.py`, `scripts/takas_overlay_lab.py`)
+
+71 month-ends (2021-01 … 2026-11), the 300 most traded stocks as of each month, the return of the following 20 sessions measured from the close after the file is published. Twelve signals were fixed in advance; the full note is [docs/takas_sinyalleri.md](docs/takas_sinyalleri.md).
+
+- **The signal everybody watches does nothing.** The monthly change in foreign-custody share has a rank correlation of 0.001 (t 0.1) with next month's return. No change-based signal reaches |t| 3.
+- **Levels carry information.** The share held by funds (pension + investment funds) lines up with the next month's return in all six years (0.10, t 7.2) and survives controls for liquidity, volatility and momentum (t 3.0). The information is at the bottom: stocks that funds do not hold, or hold under 1 % of, lagged by 1.1–1.8 % a month.
+- **It is not "buy what funds hold".** A basket of the 20 stocks with the highest fund share lost to the universe by 5.7 % a year and fell 82 %. Leaving the lowest fifth by fund share out of the model basket added 1.3 % a year (t 1.0): not significant, so the basket does not use it.
+- **Two risk markers came out of it,** shown as information on the stock card and in the basket table. Stocks with over 30 % of their custody in investment funds had the best average return and the worst tail: a month ending more than 30 % down was about four times as frequent before the autumn 2026 sell-off (4.5 % against 1.2 %), and in the sell-off they trailed the average by 26 points. Stocks with over 5 % held by pension funds show the opposite (0.3 %, and 11 points ahead in the sell-off).
+- **Limits:** fund share was singled out after seeing the twelve results on the same months and has not been confirmed on other data (the feed goes back to 2015; 2015–2020 would be the test). The sell-off is a single event.
+
+Two cautions. The data reflects trades two days later (T+2) and includes transfers between accounts, so a change is not the same as buying. And these are licensed market figures republished by a third-party site: fine for personal research at this request rate, **not** something a product may redistribute without its own data licence. The takas store is therefore not part of the public data snapshot.
+
+## Funds: what each fund holds (`#/fonlar`, `finsent.funds`)
+
+The custody file shows "investment funds" as one line per stock. The Funds pages open that line up: which fund holds what, how big the position is against the stock's trading and custody, what funds bought and sold between two reports, and how the fund has done.
+
+- **Holdings** come from the *Portföy Dağılım Raporu* every fund files on KAP in the first days of the month: a PDF whose layout depends on the company's accounting software. Six layouts are read (`pipeline/finsent/fund_reports.py`), told apart by the label style of the report's first block, not by its title. Each report gives the fund's net asset value, unit price, monthly / year-to-date / one-year change, cash in and out, and its share positions (BIST and foreign). The PDFs and their extracted text are kept in `data/market/funds.db`, so `finsent funds-reparse` re-reads them without downloading (it rewrites the store in one step: nothing an earlier parser took from a file the current one rejects is left behind).
+- **Three readings of a file**, tried in order: its plain text; a finer reading where lines printed in 2–5 pt type run into each other or the table is ruled (cells are then read from the rulings); and OCR for the files that are pictures of pages (`pipeline/finsent/fund_ocr.py`, RapidOCR, optional: `pip install finsent[ocr]`, batch step `finsent funds-ocr`).
+- **A report must agree with itself or it counts as unread.** The share lines must add up to the group total the report prints, every line's lots times its unit value must give its amount, and a report read from pictures must hold only known tickers and match its totals to the kuruş. These checks found silent errors in reports that had passed before (lost lines, a lot count ten times too small where a digit spilled into the next cell).
+- **Which day a report is of.** Monthly reports are of the month's last day. Hedge funds file weekly; the week ending on the month's last Friday closes the month. A weekly file that prints no dates (a month name only, or a week number) can carry the closes of the week's Friday, of the month's end, or now and then of another day, and neither the title nor KAP's listing says which: the report's own unit prices decide, compared with the market's closes (`funds.settle_day`).
+- **Bonus issues and splits.** A report prints the price of its day, the market data is adjusted for every capital action since. Where the two differ by a multiple, the lots of that report are restated before they are compared with a later one (`fund_holdings.adj`); otherwise every fund would seem to have bought the stock. Twelve stocks had one between the end of August and the end of November 2026 (KORDS 19 for 1, HRKET 14, MEGMT 9.6, AKFYE 6, ONRYT 4 …); the funds' own lots show the same multiples.
+- **Management companies** are one key per company for all 2,139 funds (62 companies; 2,135 of them are in the returns table): the fund's name decides the company, the founder line of the reports gives its legal name in one spelling.
+- **Returns** (1 month … 5 years), fund type and risk value come from the public TEFAS returns page, one request for all 2,135 funds. TEFAS closes its `/api/` to robots in `robots.txt`, so that path is not used and there is no daily price history: the price path is built from the reports.
+- **Look-through figures** per position: the position as a multiple of the stock's typical daily traded value, and as a share of the stock's lots in custody. Per fund: concentration, how much of it sits in positions above one day's trade, and how much in stocks whose custody is crowded with investment funds (the band the custody study flags).
+- **Pages:** the market-wide view (most-held stocks, what funds added and cut between their last two reports, the single positions largest against custody and against trading, money in and out, management companies), a searchable and sortable fund table, one page per fund (with its price path and report history) and per management company, a card on every stock page, and a **basket look-through**: pick funds, see the combined stock exposure, how much the funds overlap, liquidity and concentration.
+- **Assistant:** on these pages the Grok panel knows the fund, company or basket on screen and has six fund tools (`get_fund`, `search_funds`, `get_fund_holders`, `get_fund_company`, `analyze_fund_basket`, `funds_overview`).
+- **Coverage is partial and says so.** KAP lists the reports of 1,239 funds for August 2026, 1,076 for September and 1,144 for October. August and September were fetched for the fund types that can hold shares (609 and 547 files), October for every type (1,112 files, about 7 s each at KAP's pace); 587, 541 and 1,102 reports are read, 2,230 in all (2,095 from plain text, 48 from the finer reading, 87 by OCR). The October reports cover 5,434.8 bn TL of fund size, 152.8 bn TL of it in BIST shares held by 542 funds. 44 files stay unread, each with its reason in the store: pictures whose figures do not agree with each other, prints with a lost line, six files that are not portfolio reports. Every fund carries the reason when it has no portfolio (`funds.report_status`): the file could not be read, the fund filed a note instead of a report (funds sold only to qualified investors are exempt from publishing one, and say so in the disclosure), it filed without a file, or nothing was filed on KAP for the month (most hedge funds). They appear with returns only.
+- **A fund that stops reporting does not pass for current.** Once a month's filing window is over, only funds with that month's report count in the market-wide views. An older last report stays on the fund's own page, dated and marked, on its company's page when the company has nothing newer, and on the stock pages under "funds that stopped reporting". Forty-nine funds of twelve companies are loaded this way; the largest group last reported at the end of August and on 4 September 2026 (603.8 bn TL of fund size then, 340.0 bn TL of it in BIST shares).
+- **Money in and out is unknown, not zero, where a company never fills it in.** In October 2026, 17 of the 60 companies print 0,00 on both flow lines for every fund they run (443 of 1,102 reports, some of the largest equity funds among them); those are shown as "–".
+- **Custody at the report date.** The custody store keeps month ends for the 300 most traded stocks only; `finsent funds-custody` fetches the snapshot of every other stock the funds hold at the report's day, so a fund's share of a small stock's custody is not blank where it matters most.
+- **Daily:** DAG task `funds` (after `takas`) refreshes the returns table, fetches the reports filed since the last run (every fund type), reads the picture files, fetches the custody snapshots they need, and rebuilds the serving tables as an exact copy of the local store.
+
+```bash
+finsent funds-reports --period 2026-10 --all   # resumable, about 7 s a report at KAP's pace
+finsent funds-ocr && finsent funds-reparse --unread   # the files that are pictures of pages
+finsent funds-recheck                          # disclosures that gave no report: another attachment, the filer's note
+finsent funds-custody                          # custody of the held stocks at the report date
+finsent funds-tefas && finsent funds-load
+```
+
+The full note, including how the reading is checked, what each risk figure means and what is missing, is [docs/fonlar.md](docs/fonlar.md).
+
+## Catching up after downtime
+
+The schedule only runs while the stack is up. Days it missed used to stay missing. Now every scheduled run starts with `catch_up`: it compares the trading calendar with the stock bars in the serving DB and loads the whole gap as one window (two-week pieces for long gaps) the way the history itself was built: KAP list data only, one request per day, scored in bulk by the LLM. A three-week gap takes about ten minutes. By hand: `finsent catch-up [--end YYYY-MM-DD]`.
+
+### Live KAP feed
+
+`airflow/dags/finsent_live.py` runs every 15 minutes on weekdays from 09:00 to 18:45: one KAP list request for today, dedup, LLM sentiment for what is new, load into the serving DB (`jobs.live_kap`). News appears in the app during the session instead of after the close. The DAG is created **paused** because it calls the LLM during the day: switch it on in the Airflow UI (or `airflow dags unpause finsent_live`). Left off, nothing is lost: the evening DAG stays the complete daily run and picks up the same disclosures.
+
 ## Strategy lab (`#/strateji`)
 
 Describe a trading idea in plain Turkish ("RSI 30'un altına inince al, 70 üstünde sat, %8 zarar kes"). Grok turns it into JavaScript for FinSent's strategy API, the code appears in an editor you can change, and the strategy is backtested on the historical daily data with virtual money.
@@ -382,6 +493,19 @@ python -m venv .venv && .venv/Scripts/pip install -e "pipeline[test]"
 | `GET /api/strategy/universe?n=20&as_of=YYYY-MM-DD` | Most liquid stocks as of a date |
 | `POST /api/strategy/generate` / `fix` / `review` | Grok strategy coder, fixer and results review |
 | `GET/POST /api/strategies`, `GET /api/strategies/{id}`, `POST /api/strategies/{id}/delete` | Saved strategies |
+| `GET /api/model-basket` | Model basket: evidence, the basket in force, lowest-ranked stocks, paper portfolios following it |
+| `GET /api/model-score/{symbol}` | A stock's rank in the model universe today and over the last year |
+| `GET /api/takas` | Custody overview: largest changes in foreign share and concentration, net change per broker |
+| `GET /api/takas/{symbol}` | Holders of one stock with their changes, foreign-share history, and where its fund share sits in the study (`fund_lines`) |
+| `GET /api/takas/broker/{code}` | One broker's positions and what it added / cut over the month |
+| `GET /api/takas-study` | Do custody changes predict returns? (`scripts/takas_study.py --save`), with the fund-share follow-up under `overlay` (`scripts/takas_overlay_lab.py --save`) |
+| `GET /api/funds` | Funds overview: most-held stocks, largest positions against custody and trading, flows, changes, companies |
+| `GET /api/funds/list?q=&type=&held=1&sort=&dir=` | The fund table (search, filter, sort) |
+| `GET /api/funds/{code}` | One fund: returns against its type, holdings with changes, risk figures, asset mix |
+| `GET /api/funds/stock/{symbol}` | The funds that hold a stock |
+| `GET /api/funds/founder/{key}` | A management company's funds and what they hold together |
+| `POST /api/funds/basket` `{items: [{code, weight}]}` | Look through a basket of funds: exposure, overlap, concentration, liquidity |
+| `POST /api/paper/{id}/link` `{strategy_id}` or `{model_basket: true}` | What a paper portfolio follows |
 
 ## Layout
 

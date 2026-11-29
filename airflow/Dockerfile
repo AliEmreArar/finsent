@@ -23,6 +23,16 @@ RUN JARS=$(python -c "import pyspark,os;print(os.path.join(os.path.dirname(pyspa
  && curl -fsSLO https://repo1.maven.org/maven2/io/delta/delta-spark_2.12/3.2.1/delta-spark_2.12-3.2.1.jar \
  && curl -fsSLO https://repo1.maven.org/maven2/io/delta/delta-storage/3.2.1/delta-storage-3.2.1.jar
 
+# takas feed (WebSocket). Its own layer, after the large ones, so they stay cached.
+RUN pip install --no-cache-dir "websockets>=12"
+# fund portfolio reports are PDFs
+RUN pip install --no-cache-dir "pdfplumber>=0.11"
+# ... a few of them pictures of pages: read by OCR (finsent/fund_ocr.py). The headless OpenCV build needs no
+# display libraries; RapidOCR itself asks for the full one, so it goes in without its own dependency list.
+# numpy stays below 2: the newest OpenCV would pull numpy 2 in under PySpark, MLflow and scikit-learn.
+RUN pip install --no-cache-dir "numpy<2" "onnxruntime>=1.17" "opencv-python-headless>=4.9,<4.12" "pyclipper>=1.3" "shapely>=2.0" "pyyaml>=6" "six>=1.16" "tqdm>=4.66" \
+ && pip install --no-cache-dir --no-deps "rapidocr-onnxruntime>=1.4,<1.5"
+
 COPY --chown=airflow:root pipeline /opt/finsent/pipeline
 COPY --chown=airflow:root databricks /opt/finsent/databricks
 RUN pip install --no-cache-dir --no-deps /opt/finsent/pipeline /opt/finsent/databricks

@@ -58,15 +58,22 @@ def history_last_date(settings: Settings) -> date | None:
 
 
 def updates_last_date(settings: Settings) -> date | None:
+    """Last day with a full set of bars. A thin last day (Yahoo had only a handful of symbols when
+    the refresh ran) does not count, so the next refresh fetches it again instead of skipping it."""
     p = updates_path(settings)
     if not p.exists():
         return None
     with sqlite3.connect(p) as conn:
         try:
-            row = conn.execute("SELECT MAX(date) FROM model_data").fetchone()
+            rows = conn.execute("SELECT date, COUNT(*) FROM model_data GROUP BY date "
+                                "ORDER BY date DESC LIMIT 30").fetchall()
         except sqlite3.OperationalError:
             return None
-    return date.fromisoformat(row[0][:10]) if row and row[0] else None
+    if not rows:
+        return None
+    typical = sorted(n for _, n in rows)[len(rows) // 2]
+    full = [d for d, n in rows if n >= 0.5 * typical]
+    return date.fromisoformat((full[0] if full else rows[-1][0])[:10])
 
 
 def symbol_universe(settings: Settings, extra: set[str] | None = None) -> list[str]:
