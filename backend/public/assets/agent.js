@@ -9,7 +9,7 @@
     get_forecast: 'Model tahmini', get_social_sentiment: 'X duygusu', compare_stocks: 'Hisse karşılaştırma',
     screen_stocks: 'Hisse taraması', backtest_strategy: 'Strateji testi', market_overview: 'Piyasa özeti', chart_actions: 'Grafiğe çizim', get_user_drawings: 'Çizimlerin okunuyor', create_alert: 'Alarm kuruluyor', list_alerts: 'Alarmlar', delete_alert: 'Alarm siliniyor',
     open_strategy_lab: 'Strateji Laboratuvarı açılıyor', get_saved_strategies: 'Kayıtlı stratejiler', get_paper_portfolio: 'Sanal portföy',
-    get_takas: 'Takas', get_model_basket: 'Model sepeti', funds_overview: 'Fonların genel görünümü', search_funds: 'Fon taraması', get_fund: 'Fon portföyü',
+    get_takas: 'Takas', get_akd: 'Aracı kurum dağılımı', get_broker_trades: 'Kurumun işlemleri', get_model_basket: 'Model sepeti', funds_overview: 'Fonların genel görünümü', search_funds: 'Fon taraması', get_fund: 'Fon portföyü',
     get_fund_holders: 'Hisseyi tutan fonlar', get_fund_company: 'Portföy şirketi', analyze_fund_basket: 'Fon sepeti analizi',
   };
   const SUGGEST = {

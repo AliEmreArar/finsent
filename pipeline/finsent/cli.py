@@ -161,6 +161,15 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("takas-status", help="what the local custody store holds")
     sub.add_parser("takas-load", help="(re)load the custody tables of the serving DB from the local store")
 
+    ab = sub.add_parser("akd-backfill", help="broker distribution (who bought and sold) for every finished session of a range; resumable, politely spaced")
+    ab.add_argument("--start", type=_d, required=True)
+    ab.add_argument("--end", type=_d, required=True)
+    au = sub.add_parser("akd-update", help="fetch the recent finished sessions that are missing and refresh the serving tables")
+    au.add_argument("--end", type=_d)
+    au.add_argument("--no-serving", action="store_true", help="only fetch into the local store")
+    sub.add_parser("akd-status", help="what the local broker-distribution store holds")
+    sub.add_parser("akd-load", help="(re)load the broker-distribution tables of the serving DB from the local store")
+
     fr = sub.add_parser("funds-reports", help="fetch a month's fund portfolio reports from KAP (holdings per fund); resumable")
     fr.add_argument("--period", required=True, help="report month, YYYY-MM")
     fr.add_argument("--all", action="store_true", help="also money-market, FX, gold and foreign funds")
@@ -214,6 +223,19 @@ def main(argv: list[str] | None = None) -> None:
             out = takas.load_serving_db(settings)
         else:
             out = takas.status(settings)
+        print(json.dumps(out, indent=2, default=str))
+        return
+
+    if args.cmd.startswith("akd-"):
+        from . import akd
+        if args.cmd == "akd-backfill":
+            out = akd.backfill(settings, args.start, args.end)
+        elif args.cmd == "akd-update":
+            out = akd.update(settings, args.end) if args.no_serving else akd.run(settings, args.end)
+        elif args.cmd == "akd-load":
+            out = akd.load_serving_db(settings)
+        else:
+            out = akd.status(settings)
         print(json.dumps(out, indent=2, default=str))
         return
 

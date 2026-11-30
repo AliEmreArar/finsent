@@ -117,6 +117,19 @@ def finsent_ingest():
             return {"skipped": "backfill window"}
         return fd.run(get_settings(), date.fromisoformat(win["end"]))
 
+    @task(retries=1, execution_timeout=timedelta(hours=1), trigger_rule="all_done")
+    def akd(win: dict) -> dict:
+        # Broker distribution: who bought and sold each stock. The finished sessions that are not
+        # stored yet (about 60 spaced requests each), then the serving tables. Last in the chain:
+        # it uses the feed the custody task uses, one stream of requests at a time. The DAG runs
+        # after the close; a session that is still open is never asked.
+        from finsent import akd as ak
+        from finsent.config import get_settings
+
+        if date.fromisoformat(win["end"]) < date.today() - timedelta(days=7):
+            return {"skipped": "backfill window"}
+        return ak.run(get_settings(), date.fromisoformat(win["end"]))
+
     @task
     def ingest_market(win: dict, _refresh: dict) -> dict:
         from finsent import jobs
@@ -277,7 +290,7 @@ def finsent_ingest():
     s = score_sentiment(win, k)
     p = detect_patterns(win, m)
     loaded = load_serving_db(win, m, k, s, p)
-    loaded >> takas(win) >> funds(win)
+    loaded >> takas(win) >> funds(win) >> akd(win)
 
     trigger = TriggerDagRunOperator(
         task_id="trigger_lakehouse",

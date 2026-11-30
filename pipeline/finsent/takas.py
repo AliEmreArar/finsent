@@ -484,7 +484,8 @@ def run(settings: Settings | None = None, end: date | None = None) -> dict:
     """DAG entry point: fetch what is missing, then refresh the serving tables."""
     settings = settings or get_settings()
     if backfill_running(settings):
-        return {"skipped": "a takas backfill is running; the daily update waits for it"}
+        # the lock is also held by a broker-distribution backfill (finsent.akd): one stream of requests to the source
+        return {"skipped": "a backfill is using the source; the daily update waits for it"}
     stats = update(settings, end)
     try:
         stats["serving"] = load_serving_db(settings, since=(end or date.today()) - timedelta(days=120))

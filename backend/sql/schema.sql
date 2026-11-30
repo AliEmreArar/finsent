@@ -237,6 +237,58 @@ CREATE TABLE IF NOT EXISTS takas_holdings (
     KEY idx_takas_broker (broker)
 ) ENGINE=InnoDB;
 
+-- Broker distribution ("aracı kurum dağılımı"): who bought and sold (pipeline/finsent/akd.py).
+-- The three tables are rebuilt on every load as a copy of what the local store gives.
+-- Windows are the last 1, 5, 21 and 63 sessions; "sessions" is how many of them the store has.
+CREATE TABLE IF NOT EXISTS akd_windows (
+    window_days INT  NOT NULL PRIMARY KEY,
+    sessions    INT  NOT NULL,
+    first_date  DATE NOT NULL,
+    last_date   DATE NOT NULL
+) ENGINE=InnoDB;
+
+-- One row per stock, window and exchange member: lots and value bought and sold over the window.
+CREATE TABLE IF NOT EXISTS akd_flows (
+    symbol      VARCHAR(12) NOT NULL,
+    window_days INT         NOT NULL,
+    broker      VARCHAR(8)  NOT NULL,
+    buy_lots    DOUBLE NOT NULL,
+    sell_lots   DOUBLE NOT NULL,
+    buy_value   DOUBLE NOT NULL,
+    sell_value  DOUBLE NOT NULL,
+    net_lots    DOUBLE NOT NULL,
+    net_value   DOUBLE NOT NULL,
+    PRIMARY KEY (symbol, window_days, broker),
+    KEY idx_akd_broker (broker, window_days),
+    KEY idx_akd_net (window_days, net_value)
+) ENGINE=InnoDB;
+
+-- One row per stock and session: what traded, how much of it changed hands between members
+-- (net_lots: the sum of the net buyers' purchases) and who led each side.
+CREATE TABLE IF NOT EXISTS akd_daily (
+    symbol           VARCHAR(12) NOT NULL,
+    trade_date       DATE        NOT NULL,
+    lots             DOUBLE NOT NULL,
+    value            DOUBLE NOT NULL,
+    members          INT    NOT NULL,
+    net_lots         DOUBLE NOT NULL,
+    top5_buy_value   DOUBLE NOT NULL,
+    top5_sell_value  DOUBLE NOT NULL,
+    top_buyer        VARCHAR(8) NULL,
+    top_buyer_value  DOUBLE NULL,
+    top_seller       VARCHAR(8) NULL,
+    top_seller_value DOUBLE NULL,
+    PRIMARY KEY (symbol, trade_date),
+    KEY idx_akd_date (trade_date)
+) ENGINE=InnoDB;
+
+-- Per stock, the day-by-day net lots of the members that bought most and sold most over the
+-- widest window, as one JSON document: {"dates": [...], "members": [{"broker": "YKR", "net": [...]}, ...]}.
+CREATE TABLE IF NOT EXISTS akd_leaders (
+    symbol  VARCHAR(12) NOT NULL PRIMARY KEY,
+    payload MEDIUMTEXT  NOT NULL
+) ENGINE=InnoDB;
+
 -- Price / indicator alerts created from the UI or by the agent; checked while the app is open.
 CREATE TABLE IF NOT EXISTS alerts (
     id              BIGINT AUTO_INCREMENT PRIMARY KEY,
