@@ -60,7 +60,7 @@ final class OverviewController
     /** Market dashboard: BIST 100 series, breadth and movers on the latest trading day. */
     public static function market(): array
     {
-        $last = Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE source <> "instrument"')['d'];
+        $last = Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE source NOT IN ("instrument", "crypto", "us")')['d'];
         if ($last === null) {
             return ['as_of' => null];
         }
@@ -71,17 +71,17 @@ final class OverviewController
         $breadth = Db::one(
             "SELECT SUM(pct_change > 0) AS up, SUM(pct_change < 0) AS down, SUM(pct_change = 0) AS flat,
                     SUM(volume_try) AS volume
-               FROM market_daily WHERE trade_date = ? AND source <> 'instrument'", [$last]);
+               FROM market_daily WHERE trade_date = ? AND source NOT IN ('instrument', 'crypto', 'us')", [$last]);
         // movers among reasonably liquid names (>= 50M TL traded) so penny spikes do not dominate
         $movers = fn(string $dir) => Db::all(
             "SELECT m.symbol, c.title, m.close, m.pct_change, m.volume_try
                FROM market_daily m LEFT JOIN companies c USING (symbol)
-              WHERE m.trade_date = ? AND m.volume_try >= 50000000 AND m.pct_change IS NOT NULL AND m.source <> 'instrument'
+              WHERE m.trade_date = ? AND m.volume_try >= 50000000 AND m.pct_change IS NOT NULL AND m.source NOT IN ('instrument', 'crypto', 'us')
               ORDER BY m.pct_change $dir LIMIT 6", [$last]);
         $active = Db::all(
             "SELECT m.symbol, c.title, m.close, m.pct_change, m.volume_try
                FROM market_daily m LEFT JOIN companies c USING (symbol)
-              WHERE m.trade_date = ? AND m.source <> 'instrument' ORDER BY m.volume_try DESC LIMIT 6", [$last]);
+              WHERE m.trade_date = ? AND m.source NOT IN ('instrument', 'crypto', 'us') ORDER BY m.volume_try DESC LIMIT 6", [$last]);
         return ['as_of' => $last, 'index' => $index, 'breadth' => $breadth,
                 'gainers' => $movers('DESC'), 'losers' => $movers('ASC'), 'active' => $active];
     }

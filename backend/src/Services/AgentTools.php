@@ -624,7 +624,7 @@ final class AgentTools
 
     private static function screen(array $f): array
     {
-        $where = ["m.source <> 'instrument'", 'm.trade_date = (SELECT MAX(trade_date) FROM market_daily WHERE source <> "instrument")', 'm.volume_try >= ?'];
+        $where = ["m.source NOT IN ('instrument', 'crypto', 'us')", 'm.trade_date = (SELECT MAX(trade_date) FROM market_daily WHERE source NOT IN ("instrument", "crypto", "us"))', 'm.volume_try >= ?'];
         $p = [(float) ($f['min_volume_try'] ?? 2e7)];
         foreach (['rsi_below' => 'm.rsi_14 < ?', 'rsi_above' => 'm.rsi_14 > ?'] as $k => $sql) {
             if (isset($f[$k])) { $where[] = $sql; $p[] = (float) $f[$k]; }
@@ -647,7 +647,7 @@ final class AgentTools
                            FROM market_daily m $join
                            LEFT JOIN forecasts fc ON fc.symbol = m.symbol AND fc.as_of = m.trade_date
                           WHERE " . implode(' AND ', $where) . " ORDER BY $order LIMIT $limit", $p);
-        return ['as_of' => Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE source <> "instrument"')['d'], 'filters' => $f, 'count' => count($rows), 'stocks' => $rows];
+        return ['as_of' => Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE source NOT IN ("instrument", "crypto", "us")')['d'], 'filters' => $f, 'count' => count($rows), 'stocks' => $rows];
     }
 
     // ------------------------------------------------------------------ backtest
@@ -753,12 +753,12 @@ final class AgentTools
 
     private static function overview(): array
     {
-        $last = Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE source <> "instrument"')['d'];
+        $last = Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE source NOT IN ("instrument", "crypto", "us")')['d'];
         $idx = Db::all('SELECT trade_date, MAX(bist100) AS v FROM market_daily WHERE trade_date > DATE_SUB(?, INTERVAL 40 DAY)
                          AND bist100 IS NOT NULL GROUP BY trade_date ORDER BY trade_date DESC LIMIT 21', [$last]);
-        $b = Db::one("SELECT SUM(pct_change > 0) AS up, SUM(pct_change < 0) AS down FROM market_daily WHERE trade_date = ? AND source <> 'instrument'", [$last]);
+        $b = Db::one("SELECT SUM(pct_change > 0) AS up, SUM(pct_change < 0) AS down FROM market_daily WHERE trade_date = ? AND source NOT IN ('instrument', 'crypto', 'us')", [$last]);
         $mv = fn(string $dir) => Db::all("SELECT symbol, ROUND(pct_change*100, 2) AS change_pct FROM market_daily WHERE trade_date = ?
-                                          AND volume_try >= 5e7 AND source <> 'instrument' ORDER BY pct_change $dir LIMIT 5", [$last]);
+                                          AND volume_try >= 5e7 AND source NOT IN ('instrument', 'crypto', 'us') ORDER BY pct_change $dir LIMIT 5", [$last]);
         $brief = Db::one('SELECT as_of, mood, summary FROM market_briefs ORDER BY as_of DESC LIMIT 1');
         return ['as_of' => $last, 'bist100' => self::r((float) $idx[0]['v']),
                 'bist100_change_1d_pct' => count($idx) > 1 ? self::r(($idx[0]['v'] / $idx[1]['v'] - 1) * 100) : null,

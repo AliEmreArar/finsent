@@ -7,6 +7,7 @@ namespace FinSent\Controllers;
 use FinSent\Db;
 use FinSent\Http;
 use FinSent\HttpError;
+use FinSent\Markets;
 
 final class MarketController
 {
@@ -14,10 +15,14 @@ final class MarketController
     public static function symbols(): array
     {
         $q = Http::query('q');
+        $market = Markets::valid(Http::query('market'));
+        if ($market !== 'bist') {
+            return self::worldSymbols($market, $q);
+        }
         $params = [];
-        $where = '';
+        $where = "WHERE m.source NOT IN ('crypto', 'us')";
         if ($q !== null) {
-            $where = 'WHERE m.symbol LIKE ?';
+            $where .= ' AND m.symbol LIKE ?';
             $params[] = strtoupper($q) . '%';
         }
         return Db::all(
@@ -37,9 +42,32 @@ final class MarketController
         );
     }
 
+    /** The symbols of a crypto / US market on its newest day, most traded first. @return list<array<string,mixed>> */
+    private static function worldSymbols(string $market, ?string $q): array
+    {
+        $last = Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE source = ?', [$market])['d'] ?? null;
+        if ($last === null) {
+            return [];
+        }
+        $params = [$market, $last];
+        $like = '';
+        if ($q !== null) {
+            $like = ' AND m.symbol LIKE ?';
+            $params[] = strtoupper($q) . '%';
+        }
+        return Db::all(
+            "SELECT m.symbol, c.title, m.close, m.pct_change, m.trade_date, 0 AS disclosures, NULL AS avg_score
+               FROM market_daily m LEFT JOIN companies c ON c.symbol = m.symbol
+              WHERE m.source = ? AND m.trade_date >= DATE_SUB(?, INTERVAL 5 DAY)
+                AND m.trade_date = (SELECT MAX(x.trade_date) FROM market_daily x WHERE x.symbol = m.symbol)$like
+              ORDER BY m.volume_try DESC LIMIT 700",
+            $params
+        );
+    }
+
     /**
-     * Intraday quote from Yahoo Finance's chart API (free, ~15 min delayed for BIST).
-     * Cached for 60 s in a temp file.
+     * The price now. Borsa İstanbul and US stocks: Yahoo Finance's chart API (free; BIST about
+     * 15 minutes behind). Crypto: Binance's public ticker (live). Cached for 60 s in a temp file.
      * @return array<string,mixed>
      */
     public static function quote(string $symbol): array
@@ -48,6 +76,11 @@ final class MarketController
         $cache = sys_get_temp_dir() . "/finsent_quote_$symbol.json";
         if (is_file($cache) && time() - filemtime($cache) < 60) {
             return json_decode((string) file_get_contents($cache), true) + ['cached' => true];
+        }
+        if (Markets::of($symbol) === 'crypto') {
+            $out = self::cryptoQuote($symbol);
+            file_put_contents($cache, json_encode($out, JSON_UNESCAPED_UNICODE));
+            return $out + ['cached' => false];
         }
         $data = self::rowsFor($symbol, '5m', '1d', 60);
         $res = ['meta' => $data['meta'], 'timestamp' => array_column($data['rows'], 0),
@@ -73,7 +106,7 @@ final class MarketController
             'volume' => $m['regularMarketVolume'] ?? null,
             'market_time' => isset($m['regularMarketTime']) ? date('c', (int) $m['regularMarketTime']) : null,
             'name' => $m['longName'] ?? $m['shortName'] ?? null,
-            'source' => 'Yahoo Finance (gecikmeli)',
+            'source' => Markets::of($symbol) === 'us' ? 'Yahoo Finance' : 'Yahoo Finance (gecikmeli)',
             'intraday' => $points,
         ];
         file_put_contents($cache, json_encode($out, JSON_UNESCAPED_UNICODE));
@@ -91,10 +124,55 @@ final class MarketController
         return ['symbol' => $symbol, 'created_at' => $row['created_at']] + json_decode((string) $row['payload'], true);
     }
 
-    /** Non-equity instruments (gold, silver, FX, index): Yahoo tickers and derived gram prices. */
-    public const YAHOO = ['XAUUSD' => 'GC=F', 'XAGUSD' => 'SI=F', 'USDTRY' => 'USDTRY=X', 'EURTRY' => 'EURTRY=X', 'XU100' => 'XU100.IS'];
+    /** Binance's 24-hour ticker and the last day of 5-minute closes, in the shape of a Yahoo quote. @return array<string,mixed> */
+    private static function cryptoQuote(string $symbol): array
+    {
+        $t = self::binance('/api/v3/ticker/24hr', ['symbol' => $symbol], 30);
+        $points = [];
+        foreach (self::binance('/api/v3/klines', ['symbol' => $symbol, 'interval' => '5m', 'limit' => 288], 60) as $k) {
+            $points[] = ['t' => date('c', intdiv((int) $k[0], 1000)), 'p' => (float) $k[4]];
+        }
+        return [
+            'symbol' => $symbol,
+            'price' => (float) $t['lastPrice'],
+            'previous_close' => (float) $t['openPrice'],
+            'change_pct' => (float) $t['priceChangePercent'],
+            'day_high' => (float) $t['highPrice'],
+            'day_low' => (float) $t['lowPrice'],
+            'volume' => (float) $t['quoteVolume'],
+            'market_time' => date('c', intdiv((int) $t['closeTime'], 1000)),
+            'name' => Db::one('SELECT title FROM companies WHERE symbol = ?', [$symbol])['title'] ?? null,
+            'source' => 'Binance (canlı, son 24 saat)',
+            'intraday' => $points,
+        ];
+    }
+
+    /** A cached GET on Binance's public market-data API (no key). @return array<int|string,mixed> */
+    private static function binance(string $path, array $query, int $ttl): array
+    {
+        $cache = sys_get_temp_dir() . '/finsent_bn_' . md5($path . json_encode($query)) . '.json';
+        if (is_file($cache) && time() - filemtime($cache) < $ttl) {
+            return json_decode((string) file_get_contents($cache), true);
+        }
+        $client = new \GuzzleHttp\Client(['timeout' => 15, 'headers' => ['User-Agent' => 'finsent/1.0 (personal research project)']]);
+        try {
+            $resp = $client->get('https://api.binance.com' . $path, ['query' => $query]);
+        } catch (\GuzzleHttp\Exception\GuzzleException $e) {
+            throw new HttpError(502, 'Binance verisi alınamadı');
+        }
+        $data = json_decode((string) $resp->getBody(), true);
+        if (!is_array($data)) {
+            throw new HttpError(502, 'Binance yanıtı okunamadı');
+        }
+        file_put_contents($cache, json_encode($data));
+        return $data;
+    }
+
+    /** Non-equity instruments (gold, silver, FX, indices): Yahoo tickers and derived gram prices. */
+    public const YAHOO = ['XAUUSD' => 'GC=F', 'XAGUSD' => 'SI=F', 'USDTRY' => 'USDTRY=X', 'EURTRY' => 'EURTRY=X', 'XU100' => 'XU100.IS',
+                          'SPX' => '^GSPC'];
     public const DERIVED = ['ALTIN' => ['XAUUSD', 'USDTRY'], 'GUMUS' => ['XAGUSD', 'USDTRY']];
-    public const USD_QUOTED = ['XAUUSD', 'XAGUSD'];
+    public const USD_QUOTED = ['XAUUSD', 'XAGUSD', 'SPX'];
     private const OZ = 31.1034768;
 
     public static function isInstrument(string $symbol): bool
@@ -102,9 +180,18 @@ final class MarketController
         return isset(self::YAHOO[$symbol]) || isset(self::DERIVED[$symbol]);
     }
 
+    /** Priced in dollars: the dollar instruments, crypto pairs (USDT) and US stocks. */
+    public static function usdQuoted(string $symbol): bool
+    {
+        return in_array($symbol, self::USD_QUOTED, true) || Markets::isWorld($symbol);
+    }
+
     public static function yahooTicker(string $symbol): string
     {
-        return self::YAHOO[$symbol] ?? "$symbol.IS";
+        if (isset(self::YAHOO[$symbol])) {
+            return self::YAHOO[$symbol];
+        }
+        return Markets::of($symbol) === 'us' ? (Markets::US_YAHOO[$symbol] ?? $symbol) : "$symbol.IS";
     }
 
     /** Raw Yahoo chart rows [ts, o, h, l, c, v], cached. */
@@ -207,7 +294,7 @@ final class MarketController
                 $bars = self::aggregate($bars, $interval);
             }
         }
-        $usdQuoted = in_array($symbol, self::USD_QUOTED, true);
+        $usdQuoted = self::usdQuoted($symbol);
         if ($currency === 'USD' && !$usdQuoted) {
             $bars = self::toUsd($bars, $from, $to, $symbol);
         } elseif ($currency === 'TRY' && $usdQuoted) {
@@ -222,7 +309,7 @@ final class MarketController
         $symbol = Http::symbol($symbol);
         $range = Http::query('range', '6m');
         $interval = Http::query('interval', '1d');
-        $currency = strtoupper(Http::query('currency', in_array($symbol, self::USD_QUOTED, true) ? 'USD' : 'TRY'));
+        $currency = strtoupper(Http::query('currency', self::usdQuoted($symbol) ? 'USD' : 'TRY'));
         ['bars' => $bars, 'from' => $from, 'to' => $to] = self::loadBars(
             $symbol, $interval, $range, $currency, Http::dateQuery('from'), Http::dateQuery('to'));
         $events = Db::all(
@@ -236,7 +323,7 @@ final class MarketController
         $company = Db::one('SELECT title FROM companies WHERE symbol = ?', [$symbol]);
         return ['symbol' => $symbol, 'title' => $company['title'] ?? null, 'from' => $from, 'to' => $to,
                 'range' => $range, 'interval' => $interval, 'currency' => $currency,
-                'instrument' => self::isInstrument($symbol), 'usd_quoted' => in_array($symbol, self::USD_QUOTED, true),
+                'instrument' => self::isInstrument($symbol), 'usd_quoted' => self::usdQuoted($symbol), 'market' => Markets::of($symbol),
                 'bars' => $bars, 'events' => $events, 'stats' => self::stats($symbol, $to)];
     }
 
@@ -298,16 +385,25 @@ final class MarketController
     /** Hourly / 15-minute bars from Yahoo's chart API, 4h built from hourly. Cached 10 minutes. */
     private static function intradayBars(string $symbol, string $interval): array
     {
+        $tz = new \DateTimeZone('Europe/Istanbul');
+        if (Markets::of($symbol) === 'crypto') {       // Binance has every candle size itself: the last 1000 bars
+            $bars = [];
+            foreach (self::binance('/api/v3/klines', ['symbol' => $symbol, 'interval' => $interval, 'limit' => 1000], 300) as $k) {
+                $dt = (new \DateTimeImmutable('@' . intdiv((int) $k[0], 1000)))->setTimezone($tz);
+                $bars[] = ['trade_date' => $dt->format('Y-m-d H:i'), 'open' => (float) $k[1], 'high' => (float) $k[2], 'low' => (float) $k[3],
+                           'close' => (float) $k[4], 'volume_try' => (float) $k[7], 'usd_try' => null, 'open_is_estimated' => 0];
+            }
+            return $bars;
+        }
         [$yInt, $yRange] = $interval === '15m' ? ['15m', '60d'] : ['60m', '730d'];
         $raw = self::rowsFor($symbol, $yInt, $yRange)['rows'];
-        $tz = new \DateTimeZone('Europe/Istanbul');
         $bars = [];
         foreach ($raw as [$ts, $o, $h, $l, $c, $v]) {
             $dt = (new \DateTimeImmutable("@$ts"))->setTimezone($tz);
             // 4h: two sessions per day (morning / afternoon), labelled 10:00 and 14:00
             if ($interval === '4h') {
                 // BIST stocks: morning / afternoon session; round-the-clock instruments: 4-hour blocks
-                $key = self::isInstrument($symbol) && $symbol !== 'XU100'
+                $key = (self::isInstrument($symbol) && $symbol !== 'XU100') || Markets::of($symbol) === 'us'
                     ? $dt->format('Y-m-d ') . sprintf('%02d:00', intdiv((int) $dt->format('H'), 4) * 4)
                     : $dt->format('Y-m-d') . ((int) $dt->format('H') < 14 ? ' 10:00' : ' 14:00');
             } else {

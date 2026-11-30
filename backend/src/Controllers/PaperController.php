@@ -7,11 +7,16 @@ namespace FinSent\Controllers;
 use FinSent\Db;
 use FinSent\Http;
 use FinSent\HttpError;
+use FinSent\Markets;
 
 /**
- * Virtual (paper) portfolios: start with virtual TL, buy and sell at the latest price (Yahoo
- * delayed quote while the market is open, otherwise the last stored close), track positions,
- * P&L and the equity curve against BIST 100. Positions are derived from the trade log.
+ * Virtual (paper) portfolios: start with virtual money, buy and sell at the latest price (a live
+ * or delayed quote while the market is open, otherwise the last stored close), track positions,
+ * P&L and the equity curve against the market's benchmark. Positions are derived from the trade log.
+ *
+ * A portfolio belongs to one market: Borsa İstanbul (virtual TL, against BIST 100), crypto
+ * (virtual dollars, against Bitcoin, fractions of a coin) or US stocks (virtual dollars, against
+ * the S&P 500). No order ever leaves this application: nothing here talks to a broker or an exchange.
  */
 final class PaperController
 {
@@ -48,6 +53,10 @@ final class PaperController
         // older databases: the account can follow the model basket (pipeline/finsent/basket_follow.py)
         if (!Db::one("SHOW COLUMNS FROM paper_accounts LIKE 'model_basket'")) {
             Db::exec('ALTER TABLE paper_accounts ADD COLUMN model_basket TINYINT(1) NOT NULL DEFAULT 0');
+        }
+        // ... and belongs to a market (crypto and US stocks came later; the existing ones are BIST)
+        if (!Db::one("SHOW COLUMNS FROM paper_accounts LIKE 'market'")) {
+            Db::exec("ALTER TABLE paper_accounts ADD COLUMN market VARCHAR(8) NOT NULL DEFAULT 'bist'");
         }
         self::$ensured = true;
     }
@@ -101,20 +110,23 @@ final class PaperController
     }
 
     /**
-     * Validates an order against the current state and returns the fill (whole shares).
+     * Validates an order against the current state and returns the fill: whole shares, or with
+     * `$fractional` (crypto) down to a millionth of a unit.
      * @param array{cash: float, positions: array<string, array{shares: float}>} $state
-     * @return array{shares: int, fee: float, gross: float}
+     * @return array{shares: int|float, fee: float, gross: float}
      */
-    public static function sizeOrder(array $state, string $symbol, string $side, float $price, ?float $shares, ?float $amount, float $feeBps): array
+    public static function sizeOrder(array $state, string $symbol, string $side, float $price, ?float $shares, ?float $amount, float $feeBps,
+                                     bool $fractional = false): array
     {
         if ($price <= 0) {
             throw new HttpError(400, 'geçersiz fiyat');
         }
         $k = $feeBps / 1e4;
+        $floor = fn(float $x): float => $fractional ? floor($x * 1e6 + 1e-9) / 1e6 : floor($x);
         if ($side === 'buy') {
-            $n = $shares !== null ? floor($shares) : floor(min((float) $amount, $state['cash']) / ($price * (1 + $k)));
+            $n = $shares !== null ? $floor($shares) : $floor(min((float) $amount, $state['cash']) / ($price * (1 + $k)));
             if ($n <= 0) {
-                throw new HttpError(400, 'tutar en az 1 lot almaya yetmiyor');
+                throw new HttpError(400, $fractional ? 'tutar alım için çok küçük' : 'tutar en az 1 lot almaya yetmiyor');
             }
             $gross = $n * $price;
             if ($gross * (1 + $k) > $state['cash'] + 1e-6) {
@@ -125,7 +137,7 @@ final class PaperController
             if ($held <= 0) {
                 throw new HttpError(400, "$symbol pozisyonu yok");
             }
-            $n = $shares !== null ? floor($shares) : ($amount !== null ? floor($amount / $price) : $held);
+            $n = $shares !== null ? $floor($shares) : ($amount !== null ? $floor($amount / $price) : $held);
             $n = min($n, $held);
             if ($n <= 0) {
                 throw new HttpError(400, 'satılacak adet 0');
@@ -134,7 +146,7 @@ final class PaperController
         } else {
             throw new HttpError(400, 'side: buy|sell');
         }
-        return ['shares' => (int) $n, 'fee' => round($gross * $k, 4), 'gross' => $gross];
+        return ['shares' => $fractional ? (float) $n : (int) $n, 'fee' => round($gross * $k, 4), 'gross' => $gross];
     }
 
     // ------------------------------------------------------------------ prices
@@ -149,7 +161,8 @@ final class PaperController
             try {
                 $q = MarketController::quote($symbol);
                 if (!empty($q['price']) && !empty($q['market_time']) && substr((string) $q['market_time'], 0, 10) >= (string) $last['trade_date']) {
-                    return ['price' => (float) $q['price'], 'source' => 'gecikmeli canlı', 'as_of' => (string) $q['market_time']];
+                    return ['price' => (float) $q['price'], 'source' => Markets::of($symbol) === 'crypto' ? 'canlı' : 'gecikmeli canlı',
+                            'as_of' => (string) $q['market_time']];
                 }
             } catch (\Throwable) {
                 // Yahoo unreachable: fall back to the stored close
@@ -176,7 +189,8 @@ final class PaperController
         self::ensureTables();
         $b = Http::body();
         $name = trim((string) ($b['name'] ?? '')) ?: 'Sanal portföy';
-        $cash = (float) ($b['initial_cash'] ?? 100000);
+        $market = Markets::valid(isset($b['market']) ? (string) $b['market'] : null);
+        $cash = (float) ($b['initial_cash'] ?? ($market === 'bist' ? 100000 : 10000));
         $fee = isset($b['fee_bps']) ? (float) $b['fee_bps'] : self::DEFAULT_FEE_BPS;
         if ($cash < 1000 || $cash > 1e10) {
             throw new HttpError(400, 'başlangıç bakiyesi 1.000 ile 10 milyar arasında olmalı');
@@ -185,9 +199,12 @@ final class PaperController
             throw new HttpError(400, 'komisyon 0-200 binde arası');
         }
         $basket = !empty($b['model_basket']);
-        Db::exec('INSERT INTO paper_accounts (name, initial_cash, fee_bps, strategy_id, model_basket) VALUES (?, ?, ?, ?, ?)',
-            [mb_substr($name, 0, 120), $cash, $fee, !$basket && isset($b['strategy_id']) ? (int) $b['strategy_id'] : null, $basket ? 1 : 0]);
-        return ['id' => (int) Db::pdo()->lastInsertId()];
+        if ($basket && $market !== 'bist') {
+            throw new HttpError(400, 'model sepeti yalnızca BIST portföyleri içindir');
+        }
+        Db::exec('INSERT INTO paper_accounts (name, initial_cash, fee_bps, strategy_id, model_basket, market) VALUES (?, ?, ?, ?, ?, ?)',
+            [mb_substr($name, 0, 120), $cash, $fee, !$basket && isset($b['strategy_id']) ? (int) $b['strategy_id'] : null, $basket ? 1 : 0, $market]);
+        return ['id' => (int) Db::pdo()->lastInsertId(), 'market' => $market];
     }
 
     /** @return array<string,mixed> */
@@ -235,7 +252,10 @@ final class PaperController
             $p['weight'] = $value > 0 ? $p['value'] / $value : 0;
         }
         unset($p);
-        $out = ['id' => $id, 'name' => $a['name'], 'initial_cash' => (float) $a['initial_cash'], 'fee_bps' => (float) $a['fee_bps'],
+        $market = (string) ($a['market'] ?? 'bist');
+        $info = Markets::info($market);
+        $out = ['id' => $id, 'name' => $a['name'], 'market' => $market, 'currency' => $info['currency'], 'benchmark' => $info['benchmark'],
+                'fractional' => $info['fractional'], 'initial_cash' => (float) $a['initial_cash'], 'fee_bps' => (float) $a['fee_bps'],
                 'created_at' => $a['created_at'], 'cash' => $st['cash'], 'value' => $value, 'pnl' => $value - (float) $a['initial_cash'],
                 'return' => $value / (float) $a['initial_cash'] - 1, 'realised' => $st['realised'], 'fees' => $st['fees'],
                 'positions' => $positions, 'trade_count' => count($trades), 'strategy_id' => $a['strategy_id'] !== null ? (int) $a['strategy_id'] : null,
@@ -249,7 +269,8 @@ final class PaperController
     }
 
     /**
-     * Daily equity from the account's start, valued at stored closes, and BIST 100 rebased.
+     * Daily equity from the account's start, valued at stored closes, and the market's benchmark
+     * (BIST 100, Bitcoin or the S&P 500) rebased.
      * @param array<string,mixed> $a
      * @param list<array<string,mixed>> $trades
      * @return array<string,mixed>
@@ -261,13 +282,15 @@ final class PaperController
             $start = min($start, substr((string) $trades[0]['traded_at'], 0, 10));
         }
         $syms = array_values(array_unique(array_column($trades, 'symbol')));
+        $bm = Markets::info((string) ($a['market'] ?? 'bist'))['benchmark'];
         $closes = [];
-        foreach (array_merge($syms, ['XU100']) as $s) {
+        foreach (array_unique(array_merge($syms, [$bm])) as $s) {
             foreach (Db::all('SELECT trade_date, close FROM market_daily WHERE symbol = ? AND trade_date >= DATE_SUB(?, INTERVAL 45 DAY) ORDER BY trade_date', [$s, $start]) as $r) {
                 $closes[$s][(string) $r['trade_date']] = (float) $r['close'];
             }
         }
-        $days = array_keys($closes['XU100'] ?? []);
+        $bmCloses = $closes[$bm] ?? [];
+        $days = array_keys($bmCloses);
         $days = array_values(array_filter($days, fn($d) => $d >= $start));
         $days[] = date('Y-m-d');
         $days = array_values(array_unique($days));
@@ -289,18 +312,18 @@ final class PaperController
                 }
                 $v += $p['shares'] * ($lastPx[$s] ?? $p['avg_price']);
             }
-            if (isset($closes['XU100'][$d])) {
-                $bmLast = $closes['XU100'][$d];
-            } elseif ($bmLast === null && !empty($closes['XU100'])) {
-                $prev = array_filter(array_keys($closes['XU100']), fn($x) => $x <= $d);
-                $bmLast = $prev ? $closes['XU100'][max($prev)] : null;
+            if (isset($bmCloses[$d])) {
+                $bmLast = $bmCloses[$d];
+            } elseif ($bmLast === null && $bmCloses) {
+                $prev = array_filter(array_keys($bmCloses), fn($x) => $x <= $d);
+                $bmLast = $prev ? $bmCloses[max($prev)] : null;
             }
             $bm0 ??= $bmLast;
             $dates[] = $d;
             $equity[] = round($v, 2);
             $bench[] = $bm0 ? round((float) $a['initial_cash'] * $bmLast / $bm0, 2) : null;
         }
-        return ['dates' => $dates, 'equity' => $equity, 'benchmark' => $bench];
+        return ['dates' => $dates, 'equity' => $equity, 'benchmark' => $bench, 'benchmark_symbol' => $bm];
     }
 
     /** POST /api/paper/{id}/order {symbol, side, shares?|amount?, note?, preview?} @return array<string,mixed> */
@@ -315,7 +338,14 @@ final class PaperController
         if ($side === 'buy' && $shares === null && $amount === null) {
             throw new HttpError(400, 'adet veya tutar girin');
         }
-        $px = self::price($symbol);   // outside the transaction: may call Yahoo
+        // a portfolio trades its own market only: its cash, its benchmark and its lot size belong to it
+        $market = (string) ($a['market'] ?? 'bist');
+        if (Markets::of($symbol) !== $market) {
+            throw new HttpError(400, sprintf('%s %s piyasasında; bu portföy %s için. O piyasada ayrı bir portföy açın.',
+                $symbol, Markets::info(Markets::of($symbol))['name'], Markets::info($market)['name']));
+        }
+        $fractional = Markets::info($market)['fractional'];
+        $px = self::price($symbol);   // outside the transaction: may call Yahoo or Binance
         $preview = !empty($b['preview']);
         $pdo = Db::pdo();
         if (!$preview) {
@@ -325,7 +355,7 @@ final class PaperController
         }
         try {
             $st = self::replay((float) $a['initial_cash'], self::trades((int) $a['id']));
-            $fill = self::sizeOrder($st, $symbol, $side, $px['price'], $shares, $amount, (float) $a['fee_bps']);
+            $fill = self::sizeOrder($st, $symbol, $side, $px['price'], $shares, $amount, (float) $a['fee_bps'], $fractional);
             $res = ['symbol' => $symbol, 'side' => $side, 'shares' => $fill['shares'], 'price' => $px['price'], 'price_source' => $px['source'],
                     'as_of' => $px['as_of'], 'fee' => $fill['fee'], 'total' => $side === 'buy' ? $fill['gross'] + $fill['fee'] : $fill['gross'] - $fill['fee']];
             if ($preview) {
@@ -356,6 +386,9 @@ final class PaperController
         $b = Http::body();
         $sid = isset($b['strategy_id']) && $b['strategy_id'] !== null && $b['strategy_id'] !== '' ? (int) $b['strategy_id'] : null;
         $basket = !empty($b['model_basket']);
+        if ($basket && (string) ($a['market'] ?? 'bist') !== 'bist') {
+            throw new HttpError(400, 'model sepeti yalnızca BIST portföyleri içindir');
+        }
         if ($basket) {
             $sid = null;
         } elseif ($sid !== null) {

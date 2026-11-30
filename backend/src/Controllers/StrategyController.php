@@ -8,6 +8,7 @@ use FinSent\Config;
 use FinSent\Db;
 use FinSent\Http;
 use FinSent\HttpError;
+use FinSent\Markets;
 use FinSent\Services\StrategyAi;
 
 /**
@@ -52,11 +53,17 @@ final class StrategyController
     public static function data(): array
     {
         $symbols = self::parseSymbols(Http::query('symbols'));
+        // the market of the first symbol decides the calendar and the default benchmark (crypto trades every day)
+        $market = Markets::of($symbols[0]);
+        $bench = Markets::info($market)['benchmark'];
         $currency = strtoupper(Http::query('currency', 'TRY'));
-        if (!in_array($currency, ['TRY', 'USD'], true)) {
-            throw new HttpError(400, 'currency: TRY|USD');
+        if ($currency === 'NATIVE') {      // what a portfolio of that market holds: TL for BIST, dollars for crypto and US stocks
+            $currency = Markets::info($market)['currency'];
         }
-        $to = Http::dateQuery('to') ?? (Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE symbol = ?', ['XU100'])['d'] ?? date('Y-m-d'));
+        if (!in_array($currency, ['TRY', 'USD'], true)) {
+            throw new HttpError(400, 'currency: TRY|USD|NATIVE');
+        }
+        $to = Http::dateQuery('to') ?? (Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE symbol = ?', [$bench])['d'] ?? date('Y-m-d'));
         $from = Http::dateQuery('from') ?? (new \DateTimeImmutable($to))->modify('-5 years')->format('Y-m-d');
         if ($from >= $to) {
             throw new HttpError(400, 'from must be before to');
@@ -79,10 +86,13 @@ final class StrategyController
                 continue;
             }
             $series[$sym] = self::columnar($bars) + ['instrument' => MarketController::isInstrument($sym)];
-            if (MarketController::isInstrument($sym)) {
-                $series[$sym]['noAdjust'] = true;   // FX / gold / index: big moves are real, never corporate actions
+            $world = Markets::isWorld($sym);
+            if (MarketController::isInstrument($sym) || $world) {
+                // FX / gold / index: big moves are real, never corporate actions. Crypto has none, and
+                // US prices arrive adjusted for splits.
+                $series[$sym]['noAdjust'] = true;
             }
-            if ($withSentiment && !MarketController::isInstrument($sym)) {
+            if ($withSentiment && !MarketController::isInstrument($sym) && !$world) {
                 $series[$sym]['sentiment'] = self::dailySentiment($sym, $series[$sym]['date'], $warmFrom, $to);
             }
         }
@@ -91,7 +101,7 @@ final class StrategyController
         }
 
         $benchmark = null;
-        $bmSym = strtoupper(Http::query('benchmark', 'XU100'));
+        $bmSym = strtoupper(Http::query('benchmark', $bench));
         if ($bmSym !== 'NONE' && preg_match('/^[A-Z0-9]{2,12}$/', $bmSym)) {
             try {
                 $b = MarketController::loadBars($bmSym, '1d', 'all', $currency, $warmFrom, $to)['bars'];
@@ -107,7 +117,7 @@ final class StrategyController
         foreach (Db::all('SELECT symbol, title FROM companies WHERE symbol IN (' . implode(',', array_fill(0, count($symbols), '?')) . ')', $symbols) as $r) {
             $titles[$r['symbol']] = $r['title'];
         }
-        return ['from' => $from, 'to' => $to, 'warmup_from' => $warmFrom, 'currency' => $currency,
+        return ['from' => $from, 'to' => $to, 'warmup_from' => $warmFrom, 'currency' => $currency, 'market' => $market,
                 'series' => $series, 'benchmark' => $benchmark, 'missing' => $missing, 'titles' => $titles];
     }
 
@@ -120,12 +130,13 @@ final class StrategyController
                 continue;
             }
             $close = (float) $b['close'];
+            $dec = $close >= 1 ? 4 : 10;       // a coin can cost a millionth of a dollar
             $d[] = substr((string) $b['trade_date'], 0, 10);
             // pre-2025-11 history has no real open: the stored open is the previous close (open_is_estimated)
-            $o[] = $b['open'] !== null ? round((float) $b['open'], 4) : round($close, 4);
-            $h[] = $b['high'] !== null ? round((float) $b['high'], 4) : round($close, 4);
-            $l[] = $b['low'] !== null ? round((float) $b['low'], 4) : round($close, 4);
-            $c[] = round($close, 4);
+            $o[] = $b['open'] !== null ? round((float) $b['open'], $dec) : round($close, $dec);
+            $h[] = $b['high'] !== null ? round((float) $b['high'], $dec) : round($close, $dec);
+            $l[] = $b['low'] !== null ? round((float) $b['low'], $dec) : round($close, $dec);
+            $c[] = round($close, $dec);
             $v[] = $b['volume_try'] !== null ? (int) round((float) $b['volume_try']) : 0;
         }
         return ['date' => $d, 'open' => $o, 'high' => $h, 'low' => $l, 'close' => $c, 'volume' => $v];
@@ -194,16 +205,18 @@ final class StrategyController
     public static function universe(): array
     {
         $n = Http::intQuery('n', 20, 2, self::MAX_SYMBOLS);
-        $asOf = Http::dateQuery('as_of') ?? (Db::one('SELECT MAX(trade_date) AS d FROM market_daily')['d'] ?? date('Y-m-d'));
+        $market = Markets::valid(Http::query('market'));
+        $where = $market === 'bist' ? Markets::bistRows('m') : 'm.source = ' . Db::pdo()->quote($market);
+        $asOf = Http::dateQuery('as_of') ?? (Db::one("SELECT MAX(m.trade_date) AS d FROM market_daily m WHERE $where")['d'] ?? date('Y-m-d'));
         $rows = Db::all(
             "SELECT m.symbol, c.title, AVG(m.volume_try) AS avg_value, COUNT(*) AS days
                FROM market_daily m LEFT JOIN companies c ON c.symbol = m.symbol
-              WHERE m.trade_date BETWEEN DATE_SUB(?, INTERVAL 182 DAY) AND ? AND m.source <> 'instrument'
+              WHERE m.trade_date BETWEEN DATE_SUB(?, INTERVAL 182 DAY) AND ? AND $where
               GROUP BY m.symbol, c.title HAVING days >= 60
               ORDER BY avg_value DESC LIMIT $n",
             [$asOf, $asOf]
         );
-        return ['as_of' => $asOf, 'symbols' => array_column($rows, 'symbol'), 'rows' => $rows];
+        return ['as_of' => $asOf, 'market' => $market, 'symbols' => array_column($rows, 'symbol'), 'rows' => $rows];
     }
 
     // ------------------------------------------------------------------ LLM
