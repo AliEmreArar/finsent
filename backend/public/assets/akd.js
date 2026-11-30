@@ -136,7 +136,8 @@
   const MEASURES = { top5_buy: 'İlk 5 net alıcının alımı ÷ hacim', top1_buy: 'En büyük net alıcının alımı ÷ hacim', top5_sell: 'İlk 5 net satıcının satışı ÷ hacim',
     turn_between: 'Kurumlar arasında el değiştiren lot ÷ hacim', breadth: 'Net alan − net satan kurum sayısı', buy_hhi: 'Net alımın yoğunlaşması',
     conc_gap: 'Alımın yoğunlaşması − satışın yoğunlaşması', bofa: 'Bank of America’nın net alımı ÷ hacim', foreign: 'Yabancı sermayeli kurumların net alımı ÷ hacim',
-    retail: 'Midas’ın net alımı ÷ hacim', persist: 'Bu ayın ilk 5 alıcısının önceki aydaki neti', buy_price_gap: 'İlk 5 alıcının alış fiyatı ÷ ayın ortalama fiyatı' };
+    retail: 'Midas’ın net alımı ÷ hacim', persist: 'Bu ayın ilk 5 alıcısının önceki aydaki neti', buy_price_gap: 'İlk 5 alıcının alış fiyatı ÷ ayın ortalama fiyatı',
+    member_following: 'Kurumların net alımı, geçmiş isabetlerine göre ağırlıklı' };
   // raw: the measure against the next 20 sessions; held: the same with the month's own return and liquidity held fixed
   const verdict = (raw, held) => {
     const a = Math.abs(raw), c = none(held) ? a : Math.abs(held), same = none(held) || Math.sign(raw) === Math.sign(held);
@@ -154,17 +155,22 @@
     if (!sig.length) { box.remove(); return; }
     const held = Object.fromEntries((st.with_controls || []).map((x) => [x.signal, x.t]));
     const rows = sig.map((x) => ({ ...x, held: held[x.signal], verdict: verdict(x.f20.t, held[x.signal]) }));
+    // the walk-forward test has its own, shorter period: it needs two years of each member's record first
+    const mf = st.member_following && st.member_following.f20 && !none(st.member_following.f20.t) ? st.member_following : null;
+    if (mf) { const h = mf.with_controls ? mf.with_controls.t : null; rows.push({ ...mf, held: h, walk: true, verdict: verdict(mf.f20.t, h) }); }
     const solid = rows.filter((x) => x.verdict[0] === 'anlamlı').length;
     box.innerHTML = `<div class="card-head"><h2>Aracı kurum dağılımı getiriyi öngörüyor mu?</h2><span class="hint">${num(st.month_ends, 0)} ay sonu · ${fdate(st.from)} – ${fdate(st.to)} · sonraki 20 işlem günü</span></div>
       <div class="tbl-wrap"><table class="tbl"><tr><th>Ölçü (ayın toplamından)</th><th title="Ölçü ile sonraki getiri arasındaki sıra korelasyonu">İlişki</th><th>t</th><th>Aynı yönlü yıl</th>
         <th title="En yüksek beşte bir − en düşük beşte bir, sonraki 20 işlem günü">Üst − alt dilim</th><th title="Ayın kendi getirisi ve hissenin likiditesi sabit tutulduğunda ölçünün t değeri">Kontrollü t</th><th>Yorum</th></tr>
-        ${rows.map((x) => `<tr><td>${esc(MEASURES[x.signal] || x.signal)}</td><td class="num">${num(x.f20.ic, 3)}</td><td class="num">${num(x.f20.t, 1)}</td>
+        ${rows.map((x) => `<tr><td>${esc(MEASURES[x.signal] || x.signal)}${x.walk ? ' <span class="muted">†</span>' : ''}</td><td class="num">${num(x.f20.ic, 3)}</td><td class="num">${num(x.f20.t, 1)}</td>
           <td class="num">${esc(x.f20.years_same_sign)}</td><td class="num ${dirCls(x.f20.q5_minus_q1)}">${pct(x.f20.q5_minus_q1, 1)}</td>
           <td class="num">${none(x.held) ? '–' : num(x.held, 1)}</td><td><span class="pill ${x.verdict[1]}">${x.verdict[0]}</span></td></tr>`).join('')}</table></div>
       <p class="note" style="margin:10px 0 0">Her ay sonunda o günün en çok işlem gören ${num(st.universe || 300, 0)} hissesi, ayın aracı kurum dağılımından çıkarılan ölçüye göre sıralandı;
         getiri, ayın son işlem gününden sonraki günün kapanışından ölçüldü. Ölçüler sonuçlar görülmeden önce belirlendi.
         ${rows.length} ölçü birden sınandığı için |t| 3'ün altındaki sonuçlar şansla açıklanabilir${solid ? `; ${solid} ölçü bu eşiği kontrollerle birlikte geçiyor` : '; bu eşiği kontrollerle birlikte geçen ölçü yok'}.
-        Geçmişin sınamasıdır, gelecek için güvence değildir.</p>`;
+        Geçmişin sınamasıdır, gelecek için güvence değildir.</p>
+      ${mf ? `<p class="note" style="margin:6px 0 0">† İleriye dönük sınama: her kurumun hissedeki net alımı, o kurumun net alımlarını o güne kadar getirinin ne ölçüde izlediğine göre ağırlıklandırıldı
+        (en az iki yıllık geçmiş gerekir; ${num(mf.months, 0)} ay, ${fdate(mf.from)} – ${fdate(mf.to)}, ${num(mf.members_with_a_record, 0)} kurum). Hiçbir ayın ölçüsü o aydan sonrasını bilmez.</p>` : ''}`;
   }
 
   async function pageMember(v, code) {

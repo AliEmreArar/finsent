@@ -199,11 +199,17 @@ final class AgentTools
         if ($study) {
             $p = json_decode((string) $study['payload'], true);
             $controlled = array_column($p['with_controls'] ?? [], 't', 'signal');
+            $measures = array_map(fn($x) => ['measure' => $x['label'], 'ic_20d' => self::r($x['f20']['ic'] ?? null, 3), 't' => self::r($x['f20']['t'] ?? null, 1),
+                't_with_controls' => self::r($controlled[$x['signal']] ?? null, 1)], $p['signals'] ?? []);
+            $mf = $p['member_following'] ?? null;      // the walk-forward test: its own, shorter period
+            if ($mf && isset($mf['f20']['t'])) {
+                $measures[] = ['measure' => $mf['label'], 'months_tested' => $mf['months'] ?? null, 'ic_20d' => self::r($mf['f20']['ic'] ?? null, 3),
+                    't' => self::r($mf['f20']['t'], 1), 't_with_controls' => self::r($mf['with_controls']['t'] ?? null, 1)];
+            }
             $evidence = ['months_tested' => $p['month_ends'] ?? null, 'from' => $p['from'] ?? null, 'to' => $p['to'] ?? null,
                 'instruction' => 'Did a month\'s broker distribution predict the next 20 sessions? Rank IC and t per measure, and t once the month\'s own return and liquidity are held fixed. '
-                    . 'Twelve measures were tested at once: |t| below 3 is not evidence. Say plainly when a measure showed nothing.',
-                'measures' => array_map(fn($x) => ['measure' => $x['label'], 'ic_20d' => self::r($x['f20']['ic'] ?? null, 3), 't' => self::r($x['f20']['t'] ?? null, 1),
-                    't_with_controls' => self::r($controlled[$x['signal']] ?? null, 1)], $p['signals'] ?? [])];
+                    . count($measures) . ' measures were tested at once: |t| below 3 is not evidence. Say plainly when a measure showed nothing.',
+                'measures' => $measures];
         }
         return [
             'symbol' => $symbol, 'sessions' => $d['window']['sessions'], 'from' => $d['window']['first_date'], 'to' => $d['window']['last_date'],
