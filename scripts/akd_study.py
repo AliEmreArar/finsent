@@ -12,7 +12,8 @@ session *after* the month's last one (a session's table is public that evening).
 
 Universe: the 300 most traded stocks as of each month end (no survivorship bias). A stock that had
 a split or a bonus issue in a month is left out of that month: its lots before and after are not
-the same thing.
+the same thing. The price data cannot say when that happened (its history is adjusted for it), so
+the custody store does: the lots in custody at the two month-ends differ by more than a tenth.
 
     python scripts/akd_study.py [--out data/research/edge] [--end 2026-11-27] [--save]
 """
@@ -26,7 +27,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from finsent import akd, alpha
+from finsent import akd, alpha, takas
 from finsent.config import get_settings
 
 # (signal, what it measures): fixed in advance; all twelve are reported, whatever they show
@@ -45,8 +46,23 @@ SIGNALS = [
     ("buy_price_gap", "the largest net buyers' buying price against the month's average price"),
 ]
 UNIVERSE = 300
+UNIT_CHANGE = 0.10                    # lots in custody up or down by more than this over a month: a split or a bonus issue
 CONTROLS = ("ret_1m", "liq")          # the month's own return and the stock's liquidity
 SPLIT = "2024-01-01"                  # the period's two halves: 2021-2023 and 2024-2026
+
+
+def unit_changes(settings) -> pd.Series:
+    """(month, stock) -> how much the lots in custody changed between the month before's last
+    session and this month's. A split or a bonus issue multiplies them; so does a large placement.
+    Month-ends without a snapshot the month before are not in it (nothing is known about them)."""
+    with takas.connect(settings, readonly=True) as conn:
+        snap = pd.read_sql_query("SELECT symbol, date, lots FROM snapshot", conn)
+    snap["month"] = snap["date"].str[:7]
+    ends = snap[snap["date"] == snap.groupby("month")["date"].transform("max")].copy()      # the month's last snapshot day
+    ends["ym"] = ends["month"].str[:4].astype(int) * 12 + ends["month"].str[5:7].astype(int)
+    before = ends.set_index(["symbol", "ym"])["lots"].reindex(pd.MultiIndex.from_arrays([ends["symbol"], ends["ym"] - 1])).to_numpy()
+    ends["change"] = ends["lots"].to_numpy() / before - 1
+    return ends.dropna(subset=["change"]).set_index(["month", "symbol"])["change"]
 
 
 def build(settings, wide: dict, adj: dict) -> tuple[pd.DataFrame, dict, pd.DataFrame]:
@@ -66,9 +82,9 @@ def build(settings, wide: dict, adj: dict) -> tuple[pd.DataFrame, dict, pd.DataF
     f["liq_rank"] = look(liq.rank(axis=1, ascending=False, method="first"))
     ends = adj["p"].loc[last.to_numpy()]
     f["ret_1m"] = look(ends / ends.shift(1) - 1)
-    split = adj["jump"].groupby(month_of.to_numpy()).any()                           # a split or bonus issue in the month
-    split.index = last.reindex(split.index).to_numpy()
-    f["split"] = pd.Series(look(split.astype(float))).fillna(0.0).to_numpy() > 0
+    change = unit_changes(settings).reindex(pd.MultiIndex.from_frame(f[["month", "symbol"]])).to_numpy()
+    f["split"] = np.abs(np.nan_to_num(change, nan=0.0)) > UNIT_CHANGE                # a split or bonus issue in the month
+    f["custody_known"] = ~np.isnan(change)
     for name, h in (("f5", 5), ("f20", 20)):
         f[name] = look(alpha.forward_returns(adj, h, lag=1))
     f = f[f["liq_rank"] <= UNIVERSE]
@@ -76,6 +92,7 @@ def build(settings, wide: dict, adj: dict) -> tuple[pd.DataFrame, dict, pd.DataF
     # the universe comes from the price data; a stock it names under another ticker than the source did then is missed
     info["universe_coverage"] = float(len(f) / (UNIVERSE * max(f["date"].nunique(), 1)))
     info["left_out_for_a_split"] = int(f["split"].sum())
+    info["no_custody_month_before"] = int((~f["custody_known"]).sum())           # kept: nothing says their lots changed
     f = f[~f["split"]].copy()
     for name in ("f5", "f20"):
         f["x_" + name] = f[name] - f.groupby("date")[name].transform("mean")
@@ -193,7 +210,8 @@ def main() -> None:
     f, info, flows = build(s, wide, adj)
     months = f.groupby("date")["symbol"].size()
     print(f"stored: {info['months_stored']} months, {info['stock_months_stored']:,} stock-months; in the universe {info['stock_months_universe']:,} "
-          f"({info['universe_coverage']:.1%} of it), {info['left_out_for_a_split']} left out for a split")
+          f"({info['universe_coverage']:.1%} of it), {info['left_out_for_a_split']} left out for a split or bonus issue "
+          f"({info['no_custody_month_before']} without a custody snapshot the month before, kept)")
     print(f"tested: {len(f):,} stock-months, {len(months)} month-ends {months.index.min().date()}..{months.index.max().date()}, "
           f"median {int(months.median())} stocks per month")
     res: dict = {**info, "stock_months": int(len(f)), "month_ends": int(len(months)), "from": str(months.index.min().date()),
