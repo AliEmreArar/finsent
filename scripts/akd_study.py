@@ -49,7 +49,7 @@ CONTROLS = ("ret_1m", "liq")          # the month's own return and the stock's l
 SPLIT = "2024-01-01"                  # the period's two halves: 2021-2023 and 2024-2026
 
 
-def build(settings, end: date) -> tuple[pd.DataFrame, dict]:
+def build(settings, end: date) -> tuple[pd.DataFrame, dict, pd.DataFrame]:
     """One row per (month, stock) of the universe: the measures, the controls, the returns that followed."""
     flows = akd.month_flows(settings)
     f = akd.month_features(flows)
@@ -81,7 +81,46 @@ def build(settings, end: date) -> tuple[pd.DataFrame, dict]:
     f = f[~f["split"]].copy()
     for name in ("f5", "f20"):
         f["x_" + name] = f[name] - f.groupby("date")[name].transform("mean")
-    return f, info
+    return f, info, flows
+
+
+def member_following(flows: pd.DataFrame, f: pd.DataFrame, min_stocks: int = 20, min_months: int = 24) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Walk-forward: have some members' net positions been followed by returns, and does that carry on?
+
+    Every month and member: the rank correlation, across the universe stocks it traded, between
+    its net position (share of the stock's volume) and the stock's excess return over the next 20
+    sessions. A member's *record* at the end of month t is the t value of those monthly
+    correlations up to month t-2 (the last one whose 20 sessions were over by then), once it has
+    ``min_months`` of them. The measure for a stock is the members' net positions in it that
+    month, each weighted by its record (clipped to +-3). Nothing in a month's measure knows what
+    happened after it, and there is nothing to tune: one definition, one test.
+
+    Returns (month, symbol, member_following) and the records as of the last month."""
+    u = f[["month", "symbol", "vol", "x_f20"]]
+    x = flows.merge(u, on=["month", "symbol"], how="inner")
+    x["x"] = (x["buy_lots"] - x["sell_lots"]) / x["vol"]
+    x = x[x["x"] != 0]
+
+    def monthly_ic(g: pd.DataFrame) -> float:
+        g = g.dropna(subset=["x_f20"])
+        return float(g["x"].rank().corr(g["x_f20"].rank())) if len(g) >= min_stocks else np.nan
+
+    months = sorted(f["month"].unique())
+    ics = x.groupby(["month", "broker"])[["x", "x_f20"]].apply(monthly_ic).unstack("broker").reindex(months)
+    rows, record = [], pd.DataFrame()
+    for i, month in enumerate(months):
+        past = ics.iloc[: max(i - 1, 0)]                               # months up to t-2
+        n = past.notna().sum()
+        t = past.mean() / past.std(ddof=1) * np.sqrt(n)
+        w = t.clip(-3, 3).where(n >= min_months).dropna()
+        if len(w) < 10:
+            continue
+        g = x[(x["month"] == month) & x["broker"].isin(w.index)]
+        score = (g["x"] * g["broker"].map(w)).groupby(g["symbol"]).sum()
+        rows.append(pd.DataFrame({"month": month, "symbol": score.index, "member_following": score.to_numpy()}))
+        record = pd.DataFrame({"t": t[w.index], "months": n[w.index], "mean_ic": past.mean()[w.index]})
+    out = pd.concat(rows, ignore_index=True) if rows else pd.DataFrame(columns=["month", "symbol", "member_following"])
+    return out, record
 
 
 def fama_macbeth(m: pd.DataFrame, cols: list[str], target: str = "x_f20", min_stocks: int = 40) -> dict | None:
@@ -113,7 +152,7 @@ def main() -> None:
     out_dir = Path(a.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     end = date.fromisoformat(a.end) if a.end else date.today()
-    f, info = build(s, end)
+    f, info, flows = build(s, end)
     months = f.groupby("date")["symbol"].size()
     print(f"stored: {info['months_stored']} months, {info['stock_months_stored']:,} stock-months; in the universe {info['stock_months_universe']:,} "
           f"({info['universe_coverage']:.1%} of it), {info['left_out_for_a_split']} left out for a split")
@@ -165,6 +204,36 @@ def main() -> None:
                                      "ret_1m_coef": fm["ret_1m"]["coef"], "ret_1m_t": fm["ret_1m"]["t"]})
         print(f"{sig:14} {fm[sig]['coef'] * 100:+.2f}% (t {fm[sig]['t']:+.1f})   month's return {fm['ret_1m']['coef'] * 100:+.2f}% (t {fm['ret_1m']['t']:+.1f})   months {fm['months']}")
 
+    # ---- the thirteenth test: following the members whose net buying has been followed by returns (walk-forward)
+    mf, record = member_following(flows, f)
+    f = f.merge(mf, on=["month", "symbol"], how="left")
+    if f["member_following"].notna().any():
+        sig = "member_following"
+        tested = f.dropna(subset=[sig])
+        row = {"signal": sig, "label": "net positions of the members, each weighted by its record so far (walk-forward)",
+               "months": int(tested["date"].nunique()), "from": str(tested["date"].min().date()), "to": str(tested["date"].max().date()),
+               "members_with_a_record": int(len(record))}
+        for tgt in ("f5", "f20"):
+            ic = alpha.information_coefficient(f, sig, tgt)
+            qs = alpha.quantile_spread(f, sig, tgt)
+            yrs = list(ic.get("by_year", {}).values())
+            row[tgt] = {"ic": ic.get("ic"), "t": ic.get("t"), "n": ic.get("n_days"), "by_year": ic.get("by_year"),
+                        "years_same_sign": f"{sum(1 for v in yrs if np.sign(v) == np.sign(ic.get('ic') or 0))}/{len(yrs)}",
+                        "q5_minus_q1": qs["top_minus_bottom"], "spread_t": qs["t"], "top_excess": qs["top_excess"],
+                        "top_t": qs["top_t"], "buckets": qs["buckets"]}
+        fm = fama_macbeth(f, [sig, *CONTROLS])
+        row["with_controls"] = None if fm is None else {"months": fm["months"], "coef": fm[sig]["coef"], "t": fm[sig]["t"]}
+        rec = record.sort_values("t")
+        row["records"] = [{"member": b, "t": float(r["t"]), "months": int(r["months"]), "mean_ic": float(r["mean_ic"])} for b, r in rec.iterrows()]
+        res["member_following"] = row
+        r20 = row["f20"]
+        print(f"\n== following the members by their record (walk-forward, {row['months']} months {row['from']}..{row['to']}, {len(record)} members) ==")
+        if None not in (r20["ic"], r20["t"], r20["spread_t"]):
+            print(f"IC 5d {row['f5']['ic']:+.4f} (t {row['f5']['t']:+.1f})   IC 20d {r20['ic']:+.4f} (t {r20['t']:+.1f}, years {r20['years_same_sign']})   "
+                  f"Q5-Q1 {r20['q5_minus_q1'] * 100:+.2f}% (t {r20['spread_t']:+.1f})"
+                  + ("" if fm is None else f"   with controls {fm[sig]['coef'] * 100:+.2f}% (t {fm[sig]['t']:+.1f})"))
+            print("records, lowest and highest t: " + ", ".join(f"{b} {r['t']:+.1f}" for b, r in pd.concat([rec.head(5), rec.tail(5)]).iterrows()))
+
     # ---- does it add anything to the price model? (the model scores the 200 most traded stocks)
     scores = out_dir / "scores.parquet"
     if scores.exists():
@@ -173,7 +242,7 @@ def main() -> None:
         m = f.merge(sc[["date", "symbol", "score_f20"]], on=["date", "symbol"], how="inner").dropna(subset=["score_f20", "x_f20"])
         print(f"\n== next to the price model ({len(m):,} stock-months with a model score) ==")
         res["with_model"] = []
-        for sig, _ in SIGNALS:
+        for sig in [x for x, _ in SIGNALS] + (["member_following"] if "member_following" in res else []):
             fm = fama_macbeth(m, ["score_f20", sig])
             if fm is None:
                 continue
