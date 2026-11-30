@@ -46,6 +46,7 @@ SIGNALS = [
 ]
 UNIVERSE = 300
 CONTROLS = ("ret_1m", "liq")          # the month's own return and the stock's liquidity
+SPLIT = "2024-01-01"                  # the period's two halves: 2021-2023 and 2024-2026
 
 
 def build(settings, end: date) -> tuple[pd.DataFrame, dict]:
@@ -74,6 +75,8 @@ def build(settings, end: date) -> tuple[pd.DataFrame, dict]:
         f[name] = look(alpha.forward_returns(adj, h, lag=1))
     f = f[f["liq_rank"] <= UNIVERSE]
     info["stock_months_universe"] = int(len(f))
+    # the universe comes from the price data; a stock it names under another ticker than the source did then is missed
+    info["universe_coverage"] = float(len(f) / (UNIVERSE * max(f["date"].nunique(), 1)))
     info["left_out_for_a_split"] = int(f["split"].sum())
     f = f[~f["split"]].copy()
     for name in ("f5", "f20"):
@@ -112,8 +115,8 @@ def main() -> None:
     end = date.fromisoformat(a.end) if a.end else date.today()
     f, info = build(s, end)
     months = f.groupby("date")["symbol"].size()
-    print(f"stored: {info['months_stored']} months, {info['stock_months_stored']:,} stock-months; in the universe {info['stock_months_universe']:,}, "
-          f"{info['left_out_for_a_split']} left out for a split")
+    print(f"stored: {info['months_stored']} months, {info['stock_months_stored']:,} stock-months; in the universe {info['stock_months_universe']:,} "
+          f"({info['universe_coverage']:.1%} of it), {info['left_out_for_a_split']} left out for a split")
     print(f"tested: {len(f):,} stock-months, {len(months)} month-ends {months.index.min().date()}..{months.index.max().date()}, "
           f"median {int(months.median())} stocks per month")
     res: dict = {**info, "stock_months": int(len(f)), "month_ends": int(len(months)), "from": str(months.index.min().date()),
@@ -130,6 +133,12 @@ def main() -> None:
                         "years_same_sign": f"{sum(1 for v in yrs if np.sign(v) == np.sign(ic.get('ic') or 0))}/{len(yrs)}",
                         "q5_minus_q1": qs["top_minus_bottom"], "spread_t": qs["t"], "top_excess": qs["top_excess"],
                         "top_t": qs["top_t"], "buckets": qs["buckets"]}
+        # the same test on the two halves of the period and on the more and the less traded half of the universe
+        split_day = pd.Timestamp(SPLIT)
+        for name, part in (("first_half", f[f["date"] < split_day]), ("second_half", f[f["date"] >= split_day]),
+                           ("most_traded", f[f["liq_rank"] <= UNIVERSE // 2]), ("less_traded", f[f["liq_rank"] > UNIVERSE // 2])):
+            ic = alpha.information_coefficient(part, sig, "f20")
+            row[name] = {"ic": ic.get("ic"), "t": ic.get("t"), "n": ic.get("n_days")}
         res["signals"].append(row)
         r5, r20 = row["f5"], row["f20"]
         if None in (r5["ic"], r5["t"], r20["ic"], r20["t"], r20["spread_t"]):      # too few months for this measure
@@ -137,6 +146,13 @@ def main() -> None:
             continue
         print(f"{sig:14} | {r5['ic']:+.4f} {r5['t']:+5.1f} | {r20['ic']:+.4f} {r20['t']:+5.1f} {r20['years_same_sign']:>5} | "
               f"{r20['q5_minus_q1'] * 100:+8.2f}% {r20['spread_t']:+5.1f} | {r20['top_excess'] * 100:+9.2f}% {r20['top_t']:+5.1f}")
+
+    print(f"\n{'signal':14} | {'2021-23':>8} {'t':>5} | {'2024-26':>8} {'t':>5} | {'top 150':>8} {'t':>5} | {'the rest':>8} {'t':>5}   (IC 20d)")
+    for row in res["signals"]:
+        parts = [row[k] for k in ("first_half", "second_half", "most_traded", "less_traded")]
+        if any(p["ic"] is None or p["t"] is None for p in parts):
+            continue
+        print(f"{row['signal']:14} | " + " | ".join(f"{p['ic']:+8.4f} {p['t']:+5.1f}" for p in parts))
 
     # ---- is it the month's own return, or the stock's liquidity, in another form?
     print(f"\n== next to the month's own return and liquidity ({', '.join(CONTROLS)}) ==")
