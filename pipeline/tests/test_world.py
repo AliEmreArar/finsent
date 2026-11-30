@@ -269,3 +269,24 @@ def test_the_serving_rows_carry_the_market_as_source_and_dollars(settings):
     assert a["trade_date"].iloc[0] == date(2025, 12, 1) and a["usd_try"].iloc[0] == 42.0 and a["usd_try"].iloc[-1] == 43.0
     assert a["volume_try"].iloc[0] == pytest.approx(10500.0) and (frame[frame["symbol"] == "SPX"]["volume_try"] == 0).all()
     assert a["pct_change"].iloc[1] == pytest.approx(11.5 / 10.5 - 1) and a["macd"].notna().all()       # the indicators every chart uses
+
+
+def test_stablecoins_and_stock_tokens_are_found_from_the_bars(settings):
+    with world.connect(settings) as conn:
+        assets = [("BTCUSDT", "2017-08-17"), ("NEWUSDUSDT", "2025-01-01"), ("ONEUSDT", "2020-01-01"), ("NVDABUSDT", "2026-07-01"),
+                  ("ARBUSDT", "2023-03-23"), ("FRESHBUSDT", "2026-09-01")]
+        conn.executemany("INSERT INTO asset (market, symbol, code, name, status, first_date, updated_at) VALUES ('crypto',?,?,?,'listed',?,'x')",
+                         [(s, s, s, d) for s, d in assets])
+        days = pd.date_range("2026-01-01", periods=40).strftime("%Y-%m-%d")
+        closes = {"BTCUSDT": [60000.0 + i for i in range(40)], "NEWUSDUSDT": [1.0 + 0.001 * (i % 3) for i in range(40)],
+                  "ONEUSDT": [1.0] * 30 + [1.5] * 10,           # a coin that happened to cost a dollar for a while: not pegged
+                  "NVDABUSDT": [150.0 + i for i in range(40)], "ARBUSDT": [0.4] * 40, "FRESHBUSDT": [2.0] * 40}
+        for sym, cs in closes.items():
+            conn.executemany("INSERT INTO bar (market, symbol, date, close, value) VALUES ('crypto',?,?,?,1000)", [(sym, d, c) for d, c in zip(days, cs)])
+        out = world.classify_crypto(conn)
+        got = dict(conn.execute("SELECT symbol, status FROM asset"))
+    assert out == {"pegged": 1, "stock_tokens": 2}
+    # ARB ends in "B" and is a coin: it was listed long before the exchange began listing stock tokens
+    assert got == {"BTCUSDT": "listed", "NEWUSDUSDT": "pegged", "ONEUSDT": "listed", "NVDABUSDT": "stock", "ARBUSDT": "listed", "FRESHBUSDT": "stock"}
+    assert world.serving_symbols(settings, "crypto") == ["ARBUSDT", "BTCUSDT", "ONEUSDT"]
+    assert list(world.wide(settings, "crypto")["close"].columns) == ["ARBUSDT", "BTCUSDT", "ONEUSDT"]
