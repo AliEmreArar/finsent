@@ -42,10 +42,10 @@ final class MarketController
         );
     }
 
-    /** The symbols of a crypto / US market on its newest day, most traded first. @return list<array<string,mixed>> */
+    /** The symbols of a crypto / US market that traded on its newest day, most traded first. @return list<array<string,mixed>> */
     private static function worldSymbols(string $market, ?string $q): array
     {
-        $last = Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE source = ?', [$market])['d'] ?? null;
+        $last = Markets::lastDay($market);
         if ($last === null) {
             return [];
         }
@@ -58,8 +58,7 @@ final class MarketController
         return Db::all(
             "SELECT m.symbol, c.title, m.close, m.pct_change, m.trade_date, 0 AS disclosures, NULL AS avg_score
                FROM market_daily m LEFT JOIN companies c ON c.symbol = m.symbol
-              WHERE m.source = ? AND m.trade_date >= DATE_SUB(?, INTERVAL 5 DAY)
-                AND m.trade_date = (SELECT MAX(x.trade_date) FROM market_daily x WHERE x.symbol = m.symbol)$like
+              WHERE m.source = ? AND m.trade_date = ?$like
               ORDER BY m.volume_try DESC LIMIT 700",
             $params
         );

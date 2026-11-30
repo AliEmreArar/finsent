@@ -121,7 +121,7 @@ TXT;
         $context = 'Bağlam: ' . json_encode(array_intersect_key($ctx, array_flip(['page', 'symbol', 'interval', 'range', 'currency', 'pair'])) + self::fundContext($ctx),
                 JSON_UNESCAPED_UNICODE)
             . ($drawings ? "\nKullanıcının grafikte şu an görünen çizimleri (sayısal anlamıyla): " . json_encode($drawings, JSON_UNESCAPED_UNICODE) : '') . ' · Bugün: ' . date('Y-m-d') . ' · Son veri günü: '
-            . (\FinSent\Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE source NOT IN ("instrument", "crypto", "us")')['d'] ?? '?');
+            . (\FinSent\Markets::lastDay('bist') ?? '?');
         $input = [];
         foreach (array_slice(is_array($body['history'] ?? null) ? $body['history'] : [], -10) as $h) {
             if (in_array($h['role'] ?? '', ['user', 'assistant'], true) && is_string($h['content'] ?? null)) {

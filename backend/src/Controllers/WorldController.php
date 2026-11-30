@@ -22,7 +22,7 @@ final class WorldController
         $out = [];
         foreach (Markets::ALL as $key => $m) {
             $where = $key === 'bist' ? Markets::BIST_ROWS : 'source = ' . Db::pdo()->quote($key);
-            $last = Db::one("SELECT MAX(trade_date) AS d FROM market_daily WHERE $where")['d'] ?? null;
+            $last = Markets::lastDay($key);
             $n = $last === null ? 0 : (int) Db::one("SELECT COUNT(*) AS n FROM market_daily WHERE trade_date = ? AND $where", [$last])['n'];
             $out[] = ['key' => $key, 'name' => $m['name'], 'long' => $m['long'], 'currency' => $m['currency'],
                       'benchmark' => $m['benchmark'], 'as_of' => $last, 'symbols' => $n];
@@ -39,7 +39,7 @@ final class WorldController
     {
         $market = Markets::valid($market, true);
         $info = Markets::info($market);
-        $last = Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE source = ?', [$market])['d'] ?? null;
+        $last = Markets::lastDay($market);
         if ($last === null) {
             return ['market' => $market, 'name' => $info['name'], 'as_of' => null, 'rows' => []];
         }

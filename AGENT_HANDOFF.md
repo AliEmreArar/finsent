@@ -748,6 +748,7 @@ Ayrıntı ve bütün tablolar: [docs/akd_sinyalleri.md](docs/akd_sinyalleri.md).
 
 **Uygulama:**
 - İki piyasa **aynı fiyat tablosunda** (`market_daily`, `source` = `crypto` / `us`; fiyat ve `volume_try` sütunu **dolar**). Fiyat sütunları `DECIMAL(28,12)` (bir coin doların milyonda biri olabilir; `world.ensure_serving_schema` var olan tabloyu bir kez genişletir). Kripto: en çok işlem gören 150 çift; ABD: bütün üyeler, 2015'ten beri (1,45 mn satır); `SPX` endeksi `instrument` olarak.
+- **Tablo 2,4 → 4,0 milyon satıra çıkınca BIST piyasa özeti 18 saniyeye çıkmıştı** (endeks sorgusu bütün tabloyu tarıyordu). Düzeltme: `(source, trade_date)` dizini (`idx_market_source_date`; `world.ensure_serving_schema` var olan tabloya ekler), `Markets::lastDay()` (bir piyasanın en yeni günü, kaynak kaynak tek dizin bakışı) ve `Markets::bistIndex()` (BIST 100 serisi `XU100` satırlarından; hisse satırlarındaki endeks sütunuyla 274 günün hepsinde 0,04 puan içinde aynı). Özet 0,02 sn, kripto / ABD sayfaları 0,05–0,09 sn.
 - `FinSent\Markets`: piyasa tanımları ve `BIST_ROWS` süzgeci. **Piyasa geneli bütün BIST sorguları bunu kullanır** (genişlik, tarayıcılar, model, asistan); yeni bir BIST sorgusu yazan da kullanmalı, yoksa kripto ve ABD satırları karışır.
 - Uçlar: `/api/markets`, `/api/world/{market}`, `/api/world-scan`, `/api/symbols?market=`, `/api/strategy/universe?market=`, `/api/strategy/data?currency=NATIVE`.
 - Grafik ve anlık fiyat sembolün piyasasına göre: kriptoda Binance (`ticker/24hr`, `klines`), ABD'de Yahoo (sınıf harfli kodlar: `BRKB` → `BRK-B`).

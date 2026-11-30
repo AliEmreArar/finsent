@@ -82,7 +82,7 @@ final class ModelController
         } catch (\PDOException) {
             $rows = [];   // table not created yet
         }
-        $latest = Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE source NOT IN ("instrument", "crypto", "us")');
+        $latest = ['d' => \FinSent\Markets::lastDay('bist')];
         $last = $rows ? end($rows) : null;
         $inUniverse = $last !== null && $latest && (string) $last['trade_date'] >= date('Y-m-d', strtotime((string) $latest['d'] . ' -7 day'));
         $p = Db::one('SELECT payload FROM research_results WHERE rkey = ?', ['model_basket']);

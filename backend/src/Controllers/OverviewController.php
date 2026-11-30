@@ -6,6 +6,7 @@ namespace FinSent\Controllers;
 
 use FinSent\Config;
 use FinSent\Db;
+use FinSent\Markets;
 use FinSent\Http;
 
 final class OverviewController
@@ -21,8 +22,10 @@ final class OverviewController
     /** @return array<string,mixed> */
     public static function overview(): array
     {
-        $market = Db::one('SELECT COUNT(*) AS rows_, COUNT(DISTINCT symbol) AS symbols,
-                                  MIN(trade_date) AS first_date, MAX(trade_date) AS last_date FROM market_daily');
+        // three cheap questions instead of one that reads every row twice (four million rows with crypto and US stocks)
+        $market = Db::one('SELECT COUNT(*) AS rows_ FROM market_daily')
+            + Db::one('SELECT COUNT(*) AS symbols FROM (SELECT DISTINCT symbol FROM market_daily) s')
+            + Db::one('SELECT MIN(trade_date) AS first_date, MAX(trade_date) AS last_date FROM market_daily');
         $disc = Db::one('SELECT COUNT(*) AS n, MIN(published_at) AS first_at, MAX(published_at) AS last_at,
                                 SUM(source = "sample") AS sample_n FROM disclosures');
         $labels = Db::all('SELECT label, COUNT(*) AS n FROM v_sentiment GROUP BY label');
@@ -60,14 +63,11 @@ final class OverviewController
     /** Market dashboard: BIST 100 series, breadth and movers on the latest trading day. */
     public static function market(): array
     {
-        $last = Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE source NOT IN ("instrument", "crypto", "us")')['d'];
+        $last = Markets::lastDay('bist');
         if ($last === null) {
             return ['as_of' => null];
         }
-        $index = Db::all(
-            'SELECT trade_date AS d, MAX(bist100) AS v FROM market_daily
-              WHERE trade_date > DATE_SUB(?, INTERVAL 400 DAY) AND bist100 IS NOT NULL
-              GROUP BY trade_date ORDER BY trade_date', [$last]);
+        $index = Markets::bistIndex($last, 400);
         $breadth = Db::one(
             "SELECT SUM(pct_change > 0) AS up, SUM(pct_change < 0) AS down, SUM(pct_change = 0) AS flat,
                     SUM(volume_try) AS volume

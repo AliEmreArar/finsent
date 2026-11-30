@@ -556,17 +556,29 @@ def status(settings: Settings) -> dict:
 PRICE_TYPE = "decimal(28,12)"    # a coin can cost a millionth of a dollar: four decimals are not enough
 
 
+SOURCE_INDEX = "idx_market_source_date"
+
+
 def ensure_serving_schema(conn) -> bool:
-    """Widen the price columns of ``market_daily`` once (they were DECIMAL(18,4)). Values are unchanged."""
+    """Bring an existing ``market_daily`` to what three markets need, once: price columns wide
+    enough for a coin (they were DECIMAL(18,4); values are unchanged), and an index on
+    (source, trade_date), so a market's newest day and its rows of a day are found without
+    reading the other markets' rows. Returns whether anything was changed."""
+    changed = False
     with conn.cursor() as cur:
         cur.execute("SHOW COLUMNS FROM market_daily LIKE 'close'")
         row = cur.fetchone()
-        if not row or str(row[1]).lower() == PRICE_TYPE:
-            return False
-        log.info("widening the price columns of market_daily to %s (one table rebuild)", PRICE_TYPE)
-        cur.execute(f"ALTER TABLE market_daily MODIFY open {PRICE_TYPE} NULL, MODIFY high {PRICE_TYPE} NULL, "
-                    f"MODIFY low {PRICE_TYPE} NULL, MODIFY close {PRICE_TYPE} NOT NULL")
-    return True
+        if row and str(row[1]).lower() != PRICE_TYPE:
+            log.info("widening the price columns of market_daily to %s (one table rebuild)", PRICE_TYPE)
+            cur.execute(f"ALTER TABLE market_daily MODIFY open {PRICE_TYPE} NULL, MODIFY high {PRICE_TYPE} NULL, "
+                        f"MODIFY low {PRICE_TYPE} NULL, MODIFY close {PRICE_TYPE} NOT NULL")
+            changed = True
+        cur.execute("SHOW INDEX FROM market_daily WHERE Key_name = %s", (SOURCE_INDEX,))
+        if row and not cur.fetchone():
+            log.info("adding the (source, trade_date) index to market_daily")
+            cur.execute(f"ALTER TABLE market_daily ADD INDEX {SOURCE_INDEX} (source, trade_date)")
+            changed = True
+    return changed
 
 
 def serving_symbols(settings: Settings, market: str, keep: set[str] | None = None) -> list[str]:

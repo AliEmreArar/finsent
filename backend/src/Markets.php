@@ -57,6 +57,50 @@ final class Markets
         return self::$cache[$symbol] = isset(self::ALL[$src]) && $src !== 'bist' ? $src : 'bist';
     }
 
+    /** @var array<string,?string> */
+    private static array $lastDay = [];
+
+    /**
+     * The newest day a market has rows for. Asked source by source: with the (source, trade_date)
+     * index each is one index lookup, where "MAX(trade_date) WHERE source NOT IN (...)" reads the
+     * whole table (a second on four million rows, on every page).
+     */
+    public static function lastDay(string $market): ?string
+    {
+        if (array_key_exists($market, self::$lastDay)) {
+            return self::$lastDay[$market];
+        }
+        $sources = $market === 'bist'
+            ? array_values(array_diff(array_column(Db::all('SELECT DISTINCT source FROM market_daily'), 'source'), ['instrument', 'crypto', 'us']))
+            : [$market];
+        $last = null;
+        foreach ($sources as $src) {
+            $d = Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE source = ?', [$src])['d'] ?? null;
+            if ($d !== null && ($last === null || $d > $last)) {
+                $last = (string) $d;
+            }
+        }
+        return self::$lastDay[$market] = $last;
+    }
+
+    /**
+     * BIST 100 day by day up to `$last`, newest last: the index's own rows (symbol XU100), which is
+     * one range of the primary key. On a database without them, the index column of the stock rows.
+     * @return list<array{d:string,v:float|string}>
+     */
+    public static function bistIndex(string $last, int $days): array
+    {
+        $rows = Db::all("SELECT trade_date AS d, close AS v FROM market_daily
+                          WHERE symbol = 'XU100' AND trade_date > DATE_SUB(?, INTERVAL $days DAY) AND trade_date <= ?
+                          ORDER BY trade_date", [$last, $last]);
+        if ($rows) {
+            return $rows;
+        }
+        return Db::all("SELECT trade_date AS d, MAX(bist100) AS v FROM market_daily
+                         WHERE trade_date > DATE_SUB(?, INTERVAL $days DAY) AND trade_date <= ? AND bist100 IS NOT NULL
+                         GROUP BY trade_date ORDER BY trade_date", [$last, $last]);
+    }
+
     /** @return array{name:string,long:string,benchmark:string,currency:string,fractional:bool,min_value:float,year:int} */
     public static function info(string $market): array
     {
@@ -72,5 +116,6 @@ final class Markets
     public static function prime(array $map = []): void
     {
         self::$cache = $map;
+        self::$lastDay = [];
     }
 }

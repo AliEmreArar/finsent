@@ -207,7 +207,7 @@ final class StrategyController
         $n = Http::intQuery('n', 20, 2, self::MAX_SYMBOLS);
         $market = Markets::valid(Http::query('market'));
         $where = $market === 'bist' ? Markets::bistRows('m') : 'm.source = ' . Db::pdo()->quote($market);
-        $asOf = Http::dateQuery('as_of') ?? (Db::one("SELECT MAX(m.trade_date) AS d FROM market_daily m WHERE $where")['d'] ?? date('Y-m-d'));
+        $asOf = Http::dateQuery('as_of') ?? (Markets::lastDay($market) ?? date('Y-m-d'));
         $rows = Db::all(
             "SELECT m.symbol, c.title, AVG(m.volume_try) AS avg_value, COUNT(*) AS days
                FROM market_daily m LEFT JOIN companies c ON c.symbol = m.symbol

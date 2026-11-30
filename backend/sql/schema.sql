@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS market_daily (
     open_is_estimated TINYINT(1) NOT NULL DEFAULT 0,
     source            VARCHAR(16) NOT NULL,
     PRIMARY KEY (symbol, trade_date),
-    KEY idx_market_date (trade_date)
+    KEY idx_market_date (trade_date),
+    KEY idx_market_source_date (source, trade_date)     -- a market's newest day and its rows of a day, without reading the others
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS disclosures (
