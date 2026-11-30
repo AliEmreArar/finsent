@@ -67,6 +67,10 @@ STABLE = frozenset("USDC BUSD TUSD USDP PAX DAI FDUSD UST USTC SUSD USDS USDSB U
                    "EURI AEUR EUR GBP AUD TRY BRL RUB UAH NGN BIDR IDRT BKRW VAI".split())
 PEGGED = frozenset("WBTC WBETH BETH PAXG XAUT".split())
 LEVERAGED = (("UP", "DOWN"), ("DOWN", "UP"), ("BULL", "BEAR"), ("BEAR", "BULL"))      # BTCUP / BTCDOWN, ETHBULL / ETHBEAR
+# A list of names goes stale (RLUSD and "U" traded among the fifty largest pairs in 2026 and were on
+# no list), so two more kinds of pair are found from the data once the bars are in (``classify_crypto``):
+PEG_BAND, PEG_SHARE, PEG_MIN_BARS = 0.03, 0.90, 30      # within 3 % of one dollar on nine bars out of ten: a stablecoin
+STOCK_TOKENS_FROM = "2026-06-01"                        # the exchange began listing tokens that track stocks and ETFs (NVDAB, SPYB)
 COIN_NAMES = {
     "BTC": "Bitcoin", "ETH": "Ethereum", "BNB": "BNB", "SOL": "Solana", "XRP": "XRP", "ADA": "Cardano", "DOGE": "Dogecoin",
     "TRX": "TRON", "AVAX": "Avalanche", "LINK": "Chainlink", "DOT": "Polkadot", "LTC": "Litecoin", "BCH": "Bitcoin Cash",
@@ -229,6 +233,26 @@ def _mark_dates(conn: sqlite3.Connection, market: str) -> None:
     conn.commit()
 
 
+def classify_crypto(conn: sqlite3.Connection) -> dict:
+    """Mark the pairs that are not coins to rank against each other and that no name list caught:
+
+    pegged  the close sits within 3 % of one dollar on at least nine bars out of ten
+    stock   a token that tracks a stock or an ETF: the base ends in "B" and the pair was first
+            listed after the exchange began listing them (a heuristic: the exchange's pair list
+            does not say what a token is)
+
+    They keep their bars but are left out of the panel the studies use and of what the app shows."""
+    pegged = {s for (s,) in conn.execute(
+        "SELECT symbol FROM bar WHERE market = 'crypto' GROUP BY symbol HAVING COUNT(*) >= ? AND AVG(ABS(close - 1.0) <= ?) >= ?",
+        (PEG_MIN_BARS, PEG_BAND, PEG_SHARE))}
+    stock = {s for s, first in conn.execute("SELECT symbol, first_date FROM asset WHERE market = 'crypto'")
+             if first and first >= STOCK_TOKENS_FROM and s[:-len(QUOTE)].endswith("B")} - pegged
+    conn.executemany("UPDATE asset SET status = 'pegged' WHERE market = 'crypto' AND symbol = ?", [(s,) for s in sorted(pegged)])
+    conn.executemany("UPDATE asset SET status = 'stock' WHERE market = 'crypto' AND symbol = ?", [(s,) for s in sorted(stock)])
+    conn.commit()
+    return {"pegged": len(pegged), "stock_tokens": len(stock)}
+
+
 def update_crypto(settings: Settings, full: bool = False, http: Http | None = None, now: datetime | None = None,
                   workers: int = 4) -> dict:
     """New daily bars for every USDT pair. A delisted pair is fetched once: its history is over.
@@ -265,6 +289,7 @@ def update_crypto(settings: Settings, full: bool = False, http: Http | None = No
 
         _collect(conn, "crypto", jobs, _klines, store, workers, stats)
         _mark_dates(conn, "crypto")
+        stats |= classify_crypto(conn)
         stats["last_bar"] = conn.execute("SELECT MAX(date) FROM bar WHERE market = 'crypto'").fetchone()[0]
     finally:
         conn.close()
@@ -440,7 +465,7 @@ def wide(settings: Settings, market: str, start: date | None = None) -> dict:
     the S&P 500), and what only this market has: ``dividend`` (us), ``taker`` and ``trades`` (crypto)."""
     df = bars(settings, market, start)
     info = assets(settings, market)
-    index_symbols = set(info.loc[info["status"] == "index", "symbol"])
+    index_symbols = set(info.loc[info["status"].isin(["index", "pegged", "stock"]), "symbol"])       # not assets to rank
     bench = "BTCUSDT" if market == "crypto" else next(iter(US_INDEX))
     index = df[df["symbol"] == bench].set_index("date")["close"].astype("float64")
     df = df[~df["symbol"].isin(index_symbols)]

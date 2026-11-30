@@ -27,6 +27,14 @@ Everything below was fixed, and this file committed, before a single result was 
 7. **The market filter.** The four standard one-parameter trend rules (``alpha.MARKET_FILTER``) on
    each market's benchmark in dollars - BIST 100, the S&P 500, Bitcoin - against holding it.
 
+Added after the first results (30 Nov 2026), and marked as such wherever it is shown:
+
+8. **The model basket behind the market filter.** The first run showed the model ranking coins as
+   consistently as it ranks BIST stocks, and a long-only basket that still fell 86 % from its peak.
+   So one more question, with nothing to tune: the same basket, with the fraction of the capital
+   that the four trend rules of point 7 allow (decided at a close, applied at the next), the rest
+   in cash without interest. It is one path of one benchmark per market: an observation, not a test.
+
 Known limits, stated wherever the results are shown: the US universe is today's members only
 (the stocks that fell out of the index are missing, so US levels are flattered; rank correlations
 less so); crypto history is short (2019-2026) and its universe small; a delisted pair's last bar
@@ -166,6 +174,28 @@ def trend_filter(wide: dict, cfg: dict, market: str) -> dict:
             "by_year": {int(y): {"filter": round(float(np.expm1(v.s)), 4), "hold": round(float(np.expm1(v.b)), 4)} for y, v in by_year.iterrows()}}
 
 
+def path_stats(x: pd.Series, year: float) -> dict:
+    eq = (1 + x).cumprod()
+    years = len(x) / year
+    vol = float(x.std() * np.sqrt(year))
+    cagr = float(eq.iloc[-1] ** (1 / years) - 1)
+    by_year = np.log1p(x).groupby(x.index.year).sum()
+    return {"cagr": cagr, "vol": vol, "max_drawdown": float((eq / eq.cummax() - 1).min()), "return_per_risk": cagr / vol if vol > 0 else None,
+            "by_year": {int(y): round(float(np.expm1(v)), 4) for y, v in by_year.items()}}
+
+
+def filtered_basket(sim: pd.DataFrame, bench: pd.DataFrame, wide: dict, cfg: dict) -> dict:
+    """Follow-up (point 8): the basket's daily returns scaled by the trend rules' exposure on the
+    benchmark, known two closes earlier; changing the exposure costs what trading costs."""
+    idx = wide["index"].dropna()
+    exposure = alpha.trend_exposure(idx.to_frame("x"))["x"].fillna(0.0)
+    pos = exposure.shift(2).reindex(sim.index).fillna(0.0)
+    r = pos * sim["ret"] - cfg["cost_bps"] / 1e4 * pos.diff().abs().fillna(0.0)
+    hold = idx.pct_change().reindex(sim.index).fillna(0.0)
+    return {"filtered": path_stats(r, cfg["year"]), "basket": path_stats(sim["ret"], cfg["year"]), "universe": path_stats(bench["ret"], cfg["year"]),
+            "benchmark": path_stats(hold, cfg["year"]), "time_in_market": float(pos.mean())}
+
+
 def run_market(settings, market: str, end: date, with_model: bool = True) -> dict:
     cfg = MARKETS[market]
     t0 = time.time()
@@ -218,17 +248,21 @@ def run_market(settings, market: str, end: date, with_model: bool = True) -> dic
             first = str(tested["date"].min().date())
             sw = alpha.to_wide(panel, score, sessions, wide["close"].columns)
             mbench = tranches(sw.notna().astype(float).where(sw.notna()), adj, cfg, None, first)
+            msim = tranches(sw, adj, cfg, cfg["basket"], first)
             yrs = list(ic.get("by_year", {}).values())
             res["model"] = {"from": first, "to": str(tested["date"].max().date()), "basket_size": cfg["basket"],
                             "ic": _f(ic["ic"]), "t": _f(ic["t"]), "n": ic["n_days"], "by_year": ic["by_year"],
                             "years_same_sign": f"{sum(1 for v in yrs if np.sign(v) == np.sign(ic['ic']))}/{len(yrs)}",
                             "q5_minus_q1": _f(qs["top_minus_bottom"]), "spread_t": _f(qs["t"]), "top_excess": _f(qs["top_excess"]),
                             "top_t": _f(qs["top_t"]), "bottom_excess": _f(qs["buckets"][0]), "buckets": qs["buckets"],
-                            "basket": basket_row(tranches(sw, adj, cfg, cfg["basket"], first), mbench, cfg)}
+                            "basket": basket_row(msim, mbench, cfg), "with_filter": filtered_basket(msim, mbench, wide, cfg)}
             m = res["model"]
             print(f"model ({first}..): IC {m['ic']:+.3f} t {m['t']:+.1f} ({m['years_same_sign']}), Q5-Q1 {m['q5_minus_q1']:+.2%} t {m['spread_t']:+.1f}, "
                   f"basket of {cfg['basket']}: {m['basket']['cagr']:+.1%} a year vs {m['basket']['bench_cagr']:+.1%}, excess {m['basket']['excess']:+.1%} "
                   f"t {m['basket']['t']:+.1f}, ahead in {m['basket']['years_ahead']} years ({time.time() - t1:.0f} s)")
+            wf = m["with_filter"]
+            print("   follow-up, a year / worst fall: " + ", ".join(f"{k} {wf[k]['cagr']:+.1%} / {wf[k]['max_drawdown']:.0%}" for k in ("filtered", "basket", "universe", "benchmark"))
+                  + f"; in the market {wf['time_in_market']:.0%} of the time")
         else:
             res["model"] = None
     res["trend"] = trend_filter(wide, cfg, market)
