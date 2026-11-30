@@ -15,6 +15,8 @@
   };
   const price = (v) => (none(v) ? '–' : num(v, Number(v) >= 100 ? 1 : 2));
   const short = (s, n = 28) => { const t = String(s || ''); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+  const yuzde = (v, d = 1) => `%${num(Math.abs(v) * 100, d)}`;      // a size inside a sentence: the wording carries the direction
+  const LEVELS = ['%2’nin altı', '%2–3', '%3–5', '%5–8', '%8’in üzeri'];      // the follow-up's bands of "changed members", lowest first
   const brokerLink = (code, name) => `<a href="#/akd/kurum/${encodeURIComponent(code)}">${esc(short(name || code))}</a>`;
   let win = Number(localStorage.getItem(KEY)) || 5;
 
@@ -37,7 +39,7 @@
   const side = (rows, dir) => {
     if (!rows.length) return '<div class="empty">Yok</div>';
     const max = Math.max(...rows.map((r) => Math.abs(Number(r.net_lots)))) || 1;
-    return `<div class="tbl-wrap"><table class="tbl tk-tbl"><tr><th>Kurum</th><th style="width:30%">Net lot</th><th>Net tutar</th>
+    return `<div class="tbl-wrap"><table class="tbl tk-tbl"><tr><th>Kurum</th><th style="width:30%;min-width:124px">Net lot</th><th>Net tutar</th>
       <th title="${dir > 0 ? 'Dönemdeki alışlarının' : 'Dönemdeki satışlarının'} ortalama fiyatı">${dir > 0 ? 'Ort. alış' : 'Ort. satış'}</th>
       <th title="Kurumlar arasında el değiştiren lotlardaki payı">Pay</th></tr>
       ${rows.map((r) => `<tr><td>${brokerLink(r.broker, r.name)}</td>
@@ -66,6 +68,17 @@
     });
   }
 
+  // Where the stock sits in the study's bands (GET /akd/{sym}?w=21 -> band). Only the lowest band has a
+  // finding behind it that passes the bar, so only that one gets a sentence.
+  function bandNote(d) {
+    const b = d.band;
+    if (!b || b.index !== 0 || none(b.t) || Math.abs(b.t) < 3 || none(b.upper)) return '';
+    return `<p class="callout" style="margin:0 0 16px">Son ${num(d.window.sessions, 0)} işlem gününde hacmin yalnızca ${share(d.totals.net_pct)} kadarı kurumlar arasında el değiştirdi;
+      gerisi aynı kurumların içinde alınıp satıldı. 2021'den beri, en çok işlem gören 300 hisse içinde bir ayda bu oranı ${yuzde(b.upper, 0)} sınırının altında kalanlar
+      sonraki 20 işlem gününde o ayın ortalamasının <b class="${dirCls(b.mean)}">${yuzde(b.mean)}</b> ${b.mean >= 0 ? 'önünde' : 'gerisinde'} kaldı (t ${num(b.t, 1)}).
+      Geçmişin ölçümüdür; tahmin ya da tavsiye değildir. <a href="#/akd" style="color:var(--accent-text)">Çalışma →</a></p>`;
+  }
+
   window.loadAkd = async function loadAkd(sym) {
     const card = document.getElementById('akd-card');
     if (!card) return;
@@ -85,6 +98,7 @@
         <div class="stat"><div class="l">İlk 5 alıcının payı</div><div class="v num">${share(t.top5_buy_pct, 0)}</div><div class="d">el değiştiren lotlarda · ${num(t.net_buyers, 0)} kurum net alıcı</div></div>
         <div class="stat"><div class="l">İlk 5 satıcının payı</div><div class="v num">${share(t.top5_sell_pct, 0)}</div><div class="d">el değiştiren lotlarda · ${num(t.net_sellers, 0)} kurum net satıcı</div></div>
       </div>
+      ${bandNote(d)}
       <div class="grid g-2" style="align-items:start">
         <div><div class="note" style="margin-bottom:6px;color:var(--text)">Net alan kurumlar</div>${side(d.buyers, 1)}</div>
         <div><div class="note" style="margin-bottom:6px;color:var(--text)">Net satan kurumlar</div>${side(d.sellers, -1)}</div>
@@ -171,6 +185,49 @@
         Geçmişin sınamasıdır, gelecek için güvence değildir.</p>
       ${mf ? `<p class="note" style="margin:6px 0 0">† İleriye dönük sınama: her kurumun hissedeki net alımı, o kurumun net alımlarını o güne kadar getirinin ne ölçüde izlediğine göre ağırlıklandırıldı
         (en az iki yıllık geçmiş gerekir; ${num(mf.months, 0)} ay, ${fdate(mf.from)} – ${fdate(mf.to)}, ${num(mf.members_with_a_record, 0)} kurum). Hiçbir ayın ölçüsü o aydan sonrasını bilmez.</p>` : ''}`;
+    if (st.overlay && Array.isArray(st.overlay.by_level) && st.overlay.by_level.length) box.insertAdjacentHTML('beforeend', followUp(st, rows));
+  }
+
+  // The follow-up on the family of measures that held up: what it means, and what it does not
+  const FAMILY = ['top5_buy', 'top1_buy', 'top5_sell', 'turn_between'];       // four ways of saying how much of the volume changed members
+  function followUp(st, rows) {
+    const ov = st.overlay, bands = ov.by_level, low = bands[0];
+    const reg = (k) => { const r = (ov.regressions || []).find((x) => x.key === k); return r ? r.result : null; };
+    const bk = (k) => ((ov.baskets || {}).rows || []).find((x) => x.key === k && x.cost_bps === 15);
+    const sig = ov.signal, alone = reg('alone'), ctl = reg('controls'), fund = reg('controls_fund'), turn = reg('turnover_alone');
+    const worst = bk('alone_bottom'), best = bk('alone'), drop = bk('drop_bottom_fifth');
+    const thirds = ov.by_liquidity || [];
+    const years = (b) => { const [ahead, all] = b.years_ahead.split('/'); return Number(ahead) === 0 ? `${all} yılın hiçbirinde önde değildi` : `${all} yılın ${ahead} tanesinde öndeydi`; };
+    const solid = rows.filter((x) => x.verdict[0] === 'anlamlı').map((x) => x.signal);
+    const max = Math.max(...bands.map((x) => Math.abs(x.mean))) || 1;
+    const blank = (v) => v === null || v === undefined;
+    const panel = `<div class="qbars wide"><div class="qbar qhead"><span>El değiştiren</span><span></span><span title="Sonraki 20 işlem gününde, o ayın ortalamasına göre">Ortalama fark</span>
+        <span title="2026 Ağustos'undan önce: sonraki 20 işlem gününde %30'dan fazla değer kaybeden hisse-ayların oranı">%30+ kayıp</span>
+        <span title="Ağustos ve Eylül 2026 sonundaki düzeye göre, izleyen 20 işlem gününde o ayın ortalamasına göre fark">2026 düşüşü</span></div>
+      ${bands.map((x, i) => `<div class="qbar" title="${num(x.stock_months, 0)} hisse-ay · t ${num(x.t, 1)}"><span class="ql">${LEVELS[i] || esc(x.band)}</span>
+        <span class="qt"><i class="${x.mean >= 0 ? 'pos' : 'neg'}" style="width:${Math.abs(x.mean) / max * 50}%;${x.mean >= 0 ? 'left:50%' : 'right:50%'}"></i></span>
+        <span class="num ${dirCls(x.mean)}">${pct(x.mean, 2)}</span><span class="num">${blank(x.lost_30_before) ? '–' : pct(x.lost_30_before, 1, false)}</span>
+        <span class="num ${blank(x.mean_crash) ? '' : dirCls(x.mean_crash)}">${blank(x.mean_crash) ? '–' : pct(x.mean_crash, 0)}</span></div>`).join('')}</div>`;
+    const items = [
+      solid.length && solid.every((x) => FAMILY.includes(x)) ? `Eşiği geçen ${solid.length} ölçünün hepsi aynı şeyi ölçüyor: ayın hacminin ne kadarı bir kurumdan ötekine geçti. <b>Kimin</b> aldığını ya da alımın kaç kurumda toplandığını ölçenler eşiği geçmiyor.` : '',
+      `Bir ayda hacminin ${yuzde(low.upper, 0)} kadarından azı kurumlar arasında el değiştiren hisseler (hisse-ayların ${yuzde(low.share, 0)} kadarı) sonraki 20 işlem gününde o ayın ortalamasının ${yuzde(low.mean)} ${low.mean >= 0 ? 'önünde' : 'gerisinde'} kaldı (t ${num(low.t, 1)}). Bu hisselerde işlemin neredeyse tamamı aynı kurumların içinde alınıp satılıyor.`,
+      alone && ctl ? `Bilinen etkiler bir kısmını açıklıyor: en yüksek ile en düşük arasındaki fark tek başına ${yuzde(alone[sig].coef)} (t ${num(alone[sig].t, 1)}); likidite, oynaklık ve momentum hesaba katılınca ${yuzde(ctl[sig].coef)} (t ${num(ctl[sig].t, 1)})`
+        + (fund ? `, takastaki fon payı da eklenince ${yuzde(fund[sig].coef)} (t ${num(fund[sig].t, 1)}). Fon payıyla kısmen aynı şeyi ölçüyor.` : '.')
+        + (turn ? ` Düz devir hızı (ayın hacmi ÷ saklamadaki lot) aynı kontrollerle bir şey söylemiyor (t ${num(turn.turnover.t, 1)}).` : '') : '',
+      thirds.length === 3 ? `Üç likidite diliminde de aynı yönde, ama eşit güçte değil: en yüksek ile en düşük beşte bir arasındaki fark az işlem gören üçte birde ${pct(thirds[0].q5_minus_q1, 1)} (t ${num(thirds[0].spread_t, 1)}), `
+        + `ortada ${pct(thirds[1].q5_minus_q1, 1)} (t ${num(thirds[1].spread_t, 1)}), en çok işlem gören üçte birde ${pct(thirds[2].q5_minus_q1, 1)} (t ${num(thirds[2].spread_t, 1)}).` : '',
+      worst && best ? `Sepete çevrilince tek yönlü: en çok işlem gören 200 hissede, hacmi en çok kendi içinde dönen 20 hisseden kurulan sepet evrenin yılda ${yuzde(worst.excess)} ${worst.excess < 0 ? 'gerisinde' : 'önünde'} kaldı (${years(worst)}; t ${num(worst.t, 1)}). `
+        + `Tersi, yani en az dönen 20 hisse, evreni anlamlı biçimde geçemedi (yılda ${pct(best.excess, 1)}; t ${num(best.t, 1)}).` : '',
+      drop && drop.vs_model ? `Model sepetine katkısı yok: bu ölçüde en alt beşte bir sepetten çıkarılınca getirisi yılda ${pct(drop.vs_model.excess, 1)} değişti (t ${num(drop.vs_model.t, 1)}); sepet bu hisseleri zaten seçmiyor. Bu yüzden sepetin seçimine eklenmedi.` : '',
+      `Bir "al" işareti değil, bir uyarı işaretidir. Ölçü, tablodaki sonuçlar görüldükten sonra aynı ${num(st.month_ends, 0)} ayda incelendi; bağımsız bir dönemde doğrulanmadı.`,
+    ].filter(Boolean);
+    const now = st.lowest_band_now;
+    const list = now && now.stocks && now.stocks.length ? `<div class="note" style="margin:16px 0 8px;color:var(--text)">Bugün en alt bantta olanlar · son ${num(now.window.sessions, 0)} işlem günü
+        (${fdate(now.window.first_date)} – ${fdate(now.window.last_date)}), günde ortalama ${money(now.min_daily_value)} üzerinde işlem görenler</div>
+      <div class="chips">${now.stocks.map((x) => `<a class="pill" href="#/hisse/${esc(x.symbol)}" title="${esc(x.title || '')}">${esc(x.symbol)} <span class="muted">${share(Number(x.between_pct))}</span></a>`).join('')}</div>`
+      : (now ? `<p class="note" style="margin:14px 0 0">Bugün en alt bantta, günde ortalama ${money(now.min_daily_value)} üzerinde işlem gören hisse yok.</p>` : '');
+    return `<div class="card-head" style="margin-top:24px"><h2>Hacim kurumların içinde mi dönüyor?</h2><span class="hint">ayın hacminde kurumlar arasında el değiştiren pay · sonraki 20 işlem günü</span></div>
+      ${panel}<ul class="clean" style="margin-top:16px">${items.map((x) => `<li>${x}</li>`).join('')}</ul>${list}`;
   }
 
   async function pageMember(v, code) {

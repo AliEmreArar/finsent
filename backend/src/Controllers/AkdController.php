@@ -41,7 +41,76 @@ final class AkdController
         if (!$row) {
             throw new HttpError(404, 'aracı kurum dağılımı çalışması henüz yapılmadı');
         }
-        return json_decode((string) $row['payload'], true) + ['updated_at' => $row['updated_at']];
+        $overlay = self::overlay();
+        return json_decode((string) $row['payload'], true)
+            + ['updated_at' => $row['updated_at'], 'overlay' => $overlay, 'lowest_band_now' => self::lowestBandNow($overlay['by_level'] ?? [])];
+    }
+
+    /** The follow-up on the measure that held up (scripts/akd_overlay_lab.py --save), or null. @return array<string,mixed>|null */
+    public static function overlay(): ?array
+    {
+        try {
+            $row = Db::one('SELECT payload FROM research_results WHERE rkey = ?', ['akd_overlay']);
+        } catch (\PDOException) {
+            return null;
+        }
+        $data = $row ? json_decode((string) $row['payload'], true) : null;
+        return is_array($data) ? $data : null;
+    }
+
+    /** The month window: the study's bands are levels of a month's trading, so they are read against 21 sessions only. */
+    public const MONTH = 21;
+    /** ... and only once the window really holds about a month (a new store starts with a few days). */
+    public const MONTH_MIN_SESSIONS = 18;
+
+    /**
+     * The band of the study a stock falls in by the share of its volume that changed members.
+     *
+     * @param list<array<string,mixed>> $bands the follow-up's "by_level" rows, lowest band first; "upper" is the
+     *                                         band's upper bound as a fraction of the volume, null for the last band
+     * @return array<string,mixed>|null the band's row plus its index and the number of bands
+     */
+    public static function band(?float $betweenPct, array $bands): ?array
+    {
+        if ($betweenPct === null) {
+            return null;
+        }
+        foreach ($bands as $i => $b) {
+            if (!array_key_exists('upper', $b)) {
+                return null;
+            }
+            if ($b['upper'] === null || $betweenPct / 100 <= (float) $b['upper']) {
+                return ['index' => $i, 'of' => count($bands)] + $b;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The stocks that sit in the study's lowest band today: over the last month almost all of their
+     * volume was bought and sold inside the same members. Only stocks that trade enough to matter.
+     * @param list<array<string,mixed>> $bands
+     * @return array{upper:float,window:array<string,mixed>,stocks:list<array<string,mixed>>}|null
+     */
+    private static function lowestBandNow(array $bands): ?array
+    {
+        $upper = $bands[0]['upper'] ?? null;
+        if ($upper === null || !self::ready()) {
+            return null;
+        }
+        $w = Db::one('SELECT window_days, sessions, first_date, last_date FROM akd_windows WHERE window_days = ?', [self::MONTH]);
+        if (!$w || (int) $w['sessions'] < self::MONTH_MIN_SESSIONS) {
+            return null;
+        }
+        $stocks = Db::all(
+            'SELECT v.symbol, c.title, v.between_lots / v.lots * 100 AS between_pct, v.value
+               FROM (SELECT symbol, SUM(buy_lots) AS lots, SUM(buy_value) AS value, SUM(GREATEST(net_lots, 0)) AS between_lots
+                       FROM akd_flows WHERE window_days = ? GROUP BY symbol) v
+               LEFT JOIN companies c ON c.symbol = v.symbol
+              WHERE v.lots > 0 AND v.value >= ? AND v.between_lots / v.lots <= ?
+              ORDER BY between_pct ASC LIMIT 40',
+            [self::MONTH, self::MIN_DAILY_VALUE * (int) $w['sessions'], (float) $upper]);
+        return ['upper' => (float) $upper, 'window' => $w, 'min_daily_value' => self::MIN_DAILY_VALUE, 'stocks' => $stocks];
     }
 
     /**
@@ -134,8 +203,12 @@ final class AkdController
                     d.top_seller, COALESCE(sb.name, d.top_seller) AS top_seller_name, d.top_seller_value
                FROM akd_daily d LEFT JOIN brokers bb ON bb.code = d.top_buyer LEFT JOIN brokers sb ON sb.code = d.top_seller
               WHERE d.symbol = ? ORDER BY d.trade_date DESC LIMIT 63', [$symbol]);
-        return ['symbol' => $symbol, 'window' => $w, 'windows' => self::windows()] + self::summarise($rows)
-            + ['history' => array_reverse($history), 'leaders' => self::leaders($symbol), 'note' => self::NOTE];
+        $sum = self::summarise($rows);
+        // where the stock sits in the study's bands: a month's trading only, the study measured months
+        $band = $w['window_days'] === self::MONTH && $w['sessions'] >= self::MONTH_MIN_SESSIONS
+            ? self::band($sum['totals']['net_pct'], self::overlay()['by_level'] ?? []) : null;
+        return ['symbol' => $symbol, 'window' => $w, 'windows' => self::windows()] + $sum
+            + ['band' => $band, 'history' => array_reverse($history), 'leaders' => self::leaders($symbol), 'note' => self::NOTE];
     }
 
     /**
