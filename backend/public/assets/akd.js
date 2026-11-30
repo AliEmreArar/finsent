@@ -207,7 +207,8 @@
       ${bands.map((x, i) => `<div class="qbar" title="${num(x.stock_months, 0)} hisse-ay · t ${num(x.t, 1)}"><span class="ql">${LEVELS[i] || esc(x.band)}</span>
         <span class="qt"><i class="${x.mean >= 0 ? 'pos' : 'neg'}" style="width:${Math.abs(x.mean) / max * 50}%;${x.mean >= 0 ? 'left:50%' : 'right:50%'}"></i></span>
         <span class="num ${dirCls(x.mean)}">${pct(x.mean, 2)}</span><span class="num">${blank(x.lost_30_before) ? '–' : pct(x.lost_30_before, 1, false)}</span>
-        <span class="num ${blank(x.mean_crash) ? '' : dirCls(x.mean_crash)}">${blank(x.mean_crash) ? '–' : pct(x.mean_crash, 0)}</span></div>`).join('')}</div>`;
+        ${blank(x.mean_crash) || x.n_crash < 30 ? `<span class="num" title="Düşüş dönemine bu bantta yalnızca ${num(x.n_crash || 0, 0)} hisse-ay düşüyor; bir şey söylemek için az">–</span>`
+          : `<span class="num ${dirCls(x.mean_crash)}" title="${num(x.n_crash, 0)} hisse-ay">${pct(x.mean_crash, 0)}</span>`}</div>`).join('')}</div>`;
     const items = [
       solid.length && solid.every((x) => FAMILY.includes(x)) ? `Eşiği geçen ${solid.length} ölçünün hepsi aynı şeyi ölçüyor: ayın hacminin ne kadarı bir kurumdan ötekine geçti. <b>Kimin</b> aldığını ya da alımın kaç kurumda toplandığını ölçenler eşiği geçmiyor.` : '',
       `Bir ayda hacminin ${yuzde(low.upper, 0)} kadarından azı kurumlar arasında el değiştiren hisseler (hisse-ayların ${yuzde(low.share, 0)} kadarı) sonraki 20 işlem gününde o ayın ortalamasının ${yuzde(low.mean)} ${low.mean >= 0 ? 'önünde' : 'gerisinde'} kaldı (t ${num(low.t, 1)}). Bu hisselerde işlemin neredeyse tamamı aynı kurumların içinde alınıp satılıyor.`,

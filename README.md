@@ -251,16 +251,31 @@ akdh,ASELS,20261127/to/20261127  ->  one stock's dealings that day, an item per 
 - **A session is asked member by member**, about 90 spaced requests (55 to 60 once the members that never trade shares are known) instead of 630 per stock: the same table from a seventh of the connections. A range of days answers with its sum, so sessions are asked one at a time and the windows are added up locally.
 - **The table checks itself.** Every lot bought was sold by someone, so in each stock the members' buy lots must equal their sell lots. For a stock that does not balance the stock's own distribution is asked: it names a member the list did not know, and where a member's reply miscounts a stock the stock's own table, which balances, replaces those rows. In the 65 sessions stored, the check found five members the list did not have and two stock-days that a member's reply had miscounted; every session balances, and one member's month asked as a single range matched the stored days in all 628 stocks.
 - **Only finished sessions are asked.** For live data the source answers `needLicence`; that answer stops the run and nothing is asked another way. The other rules are the custody module's: honest User-Agent, spaced requests, two connections at most, nothing asked twice.
+- **A month costs what a day costs.** Asked as a range, a member's reply is the range's sum, so `finsent akd-months` takes a finished calendar month as one sum per member (60 to 96 requests, under a minute) with the same check, into tables of its own. That is how the study below got 70 months of history without 15,000 requests a year. October 2026 taken this way equals the sum of its 21 stored sessions in all 31,215 rows.
+- **It checks the price data, too.** The lots in the distribution are the exchange's volume, so they are an independent measure of the volume column that comes from Yahoo. Over 40,656 stock-days the two are equal to the lot on 99.15 %. On 130 stock-days the price data is wrong: the volume is zero (DUNYH on all 65 days, SASA on 25, USHOL on one) or short by exactly 2^30 lots (SASA on 27 days, six other stocks on one to four): 488 bn TL traded where the price data shows 56 bn. Not repaired yet; see the note.
 - **What is shown:** for the last day, week, month and three months, per stock the largest net buyers and sellers (net lots and value, average buy or sell price, share of the lots that changed hands between members) and the leading buyer and seller of each session; market-wide the largest net buys and sells, the stocks whose buying or selling sat with one member, and each member's buys, sells and net; one page per member. Two assistant tools (`get_akd`, `get_broker_trades`).
-- **What it does not say.** A member's trades are the sum of all its clients: they do not show who the buyer is or why. No return study has been run on these figures, so none of this is a signal; the custody study found that *changes* in holdings did not predict returns.
+- **What it does not say.** A member's trades are the sum of all its clients: they do not show who the buyer is or why. The return study below found that none of the usual "who is buying" readings predicts anything.
 - **Coverage:** 65 sessions, 28 August to 27 November 2026: 628 stocks, 61 members and 1.54 million rows from 4,012 requests (about 40 minutes at the 0.5 s spacing). The daily DAG task `akd` (last in the chain, after `takas` and `funds`) adds each finished session.
 
 ```bash
 finsent akd-update                                          # the recent finished sessions that are missing, then the serving tables
 finsent akd-backfill --start 2026-08-28 --end 2026-11-26   # a range of sessions; resumable
+finsent akd-months --start 2021-01 --end 2026-10            # each finished month as one sum per member (for the study); resumable
 ```
 
 These are licensed market figures, as custody is: fine for personal research at this request rate, not something a product may redistribute without its own data licence, and not part of the public data snapshot. The full note is [docs/araci_kurum_dagilimi.md](docs/araci_kurum_dagilimi.md).
+
+### Does the broker distribution predict returns? (`scripts/akd_study.py`, `scripts/akd_overlay_lab.py`)
+
+70 months (2021-01 … 2026-10) of member-by-member dealings, the 300 most traded stocks as of each month end, the return of the following 20 sessions measured from the close after the month's last session. Twelve measures and the way to test them were committed before any result was seen, then a walk-forward test and a pilot on single sessions, also before they were run; the full note is [docs/akd_sinyalleri.md](docs/akd_sinyalleri.md).
+
+- **"Who is buying" says nothing.** Buying concentrated in a few members, more net buyers than net sellers, the net of Bank of America, of the foreign-owned members or of the retail-app broker, the same members buying for a second month, large buyers having bought below the month's average: none reaches |t| 3 against the next 20 sessions, most are under 1.
+- **What carries information is not who, but how the volume turned over.** The four measures of how much of the month's volume passed from one member to another (near-duplicates of each other; the buyers' side and the sellers' side give the same answer) line up with the next month's return in all six years (rank correlation 0.09, t 6.4), in both halves of the period and in each liquidity third.
+- **The information is at the bottom.** Stocks with under 2 % of the month's volume changing members (11 % of the stock-months; they trade 2.2 times their custody lots a month and funds hold almost none of them) trailed the average by 1.9 % over the next 20 sessions (t −3.3). A basket of the 20 most churned stocks lost to the universe by 23 % a year, behind in all six years; the 20 least churned did not beat it (+3.8 %, t 0.6).
+- **It cannot be called a new effect.** With liquidity, volatility and momentum held fixed the top-minus-bottom gap falls from 2.8 % to 1.8 % (t 2.4), with the fund share of the custody study added to 1.4 % (t 1.8): the two findings largely describe the same divide. Plain turnover says nothing (t −0.2). Leaving the lowest fifth out of the model basket changes it by +0.1 % a year (t 0.1), so the basket does not use it.
+- **Following the members by their record** (walk-forward, 45 months): rank correlation 0.026, t 2.1, t 0.8 with controls. Not evidence.
+- **Single sessions (65 of them): nothing.** As run, the pilot showed a strong opposite sign; that was the limit-down queues of the autumn 2026 sell-off (a locked stock's few trades are almost all between members, and the next day is down again). Without the stock-days that closed at a price limit, nothing is left.
+- **In the app:** the table of the thirteen tests on the AKD page with the bands and the stocks that sit in the lowest band today, one sentence on a stock's card when the month window puts it there, and the same evidence in the assistant's `get_akd`. A warning mark, not a buy signal; picked after seeing the twelve results and not confirmed on other data.
 
 ## Funds: what each fund holds (`#/fonlar`, `finsent.funds`)
 
@@ -522,6 +537,10 @@ python -m venv .venv && .venv/Scripts/pip install -e "pipeline[test]"
 | `GET /api/takas/{symbol}` | Holders of one stock with their changes, foreign-share history, and where its fund share sits in the study (`fund_lines`) |
 | `GET /api/takas/broker/{code}` | One broker's positions and what it added / cut over the month |
 | `GET /api/takas-study` | Do custody changes predict returns? (`scripts/takas_study.py --save`), with the fund-share follow-up under `overlay` (`scripts/takas_overlay_lab.py --save`) |
+| `GET /api/akd?w=5` | Broker distribution, market-wide, over the last 1 / 5 / 21 / 63 sessions: largest net buys and sells, stocks whose buying or selling sat with one member, each member's buys, sells and net |
+| `GET /api/akd/{symbol}?w=` | One stock: what traded, how much of it changed members, net buyers and sellers, session by session; with the month window, its band in the study (`band`) |
+| `GET /api/akd/broker/{code}?w=` | What one member bought and sold |
+| `GET /api/akd-study` | Does the broker distribution predict returns? (`scripts/akd_study.py --save`), with the follow-up under `overlay` (`scripts/akd_overlay_lab.py --save`) and the stocks in its lowest band today (`lowest_band_now`) |
 | `GET /api/funds` | Funds overview: most-held stocks, largest positions against custody and trading, flows, changes, companies |
 | `GET /api/funds/list?q=&type=&held=1&sort=&dir=` | The fund table (search, filter, sort) |
 | `GET /api/funds/{code}` | One fund: returns against its type, holdings with changes, risk figures, asset mix |
