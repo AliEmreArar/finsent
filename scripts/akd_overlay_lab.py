@@ -79,7 +79,7 @@ def main() -> None:
     out_dir = Path(a.out)
     end = date.fromisoformat(a.end) if a.end else date.today()
 
-    wide = alpha.load_wide(s, date(2019, 6, 1), end)
+    wide = akd.rename_prices(alpha.load_wide(s, date(2019, 6, 1), end))
     adj = alpha.adjust(wide)
     f, info, _ = akd_study.build(s, wide, adj)
     feats = alpha.build_features(wide, adj)

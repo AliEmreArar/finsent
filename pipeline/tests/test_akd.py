@@ -259,3 +259,61 @@ def test_windows_and_daily_figures(settings):
     st = akd.status(settings)
     assert (st["sessions"], st["from"], st["to"], st["sessions_not_balanced"]) == (3, "2026-11-25", "2026-11-27", 0)
     assert akd.SERVING_DDL[0] == takas.SERVING_DDL[0] and set(akd.FLOW_COLS) <= set(flow.columns)
+
+
+def test_a_month_writes_itself_from_its_sessions_once_they_are_all_stored(settings):
+    # February 2026: 20 weekdays. Every session is stored except a holiday, which the store knows as closed.
+    days = akd._weekdays(date(2026, 2, 1), date(2026, 2, 28))
+    holiday = days[7]
+    book = {}
+    for d in days:
+        if d != holiday:
+            book.update(book_for(d))
+    feed = Feed(book)
+    after = datetime(2026, 3, 2, 20, 0, tzinfo=akd.ISTANBUL)
+    for d in days[:-1]:
+        if d != holiday:
+            akd.fetch_day(settings, d, feed)
+    with akd.connect(settings) as conn:
+        conn.execute("INSERT INTO closed VALUES (?, ?)", (holiday.isoformat(), "2026-02-20T20:00:00"))
+    # the last session is not stored yet: nothing is written
+    assert akd.month_from_sessions(settings, 2026, 2, after)["reason"] == "sessions are missing"
+    assert akd.complete_months(settings, after) == []
+    akd.fetch_day(settings, days[-1], feed)
+    # ... and while the month's last session is still open nothing is written either
+    during = datetime(2026, 2, 27, 15, 0, tzinfo=akd.ISTANBUL)
+    assert akd.month_from_sessions(settings, 2026, 2, during)["reason"] == "the month is not over"
+    asked = len(feed.calls)
+    assert akd.complete_months(settings, after) == ["2026-02"]
+    assert len(feed.calls) == asked                               # written from the store: the source was not asked
+    with akd.connect(settings, readonly=True) as conn:
+        whole = conn.execute("SELECT brokers, symbols, lots, unbalanced FROM month WHERE date = '2026-02'").fetchone()
+        ykr = conn.execute("SELECT buy_lots, sell_lots, buy_value FROM month_trade WHERE date = '2026-02' AND symbol = 'THYAO' AND broker = 'YKR'").fetchone()
+    n = len(days) - 1                                             # sessions with trading
+    assert whole == (3, 2, 1200.0 * n, 0)
+    assert ykr == (700.0 * n, 100.0 * n, 700.0 * n * 300.0)
+    assert akd.complete_months(settings, after) == []             # a month is written once
+    flows = akd.month_flows(settings)
+    assert set(flows["month"]) == {"2026-02"} and len(flows) == 5
+
+
+def test_a_renamed_stock_is_one_series_under_todays_code(settings):
+    import pandas as pd
+
+    # prices: the old code up to the change, the new one after it
+    idx = pd.to_datetime(["2025-11-20", "2025-11-21", "2025-11-24"])
+    close = pd.DataFrame({"KOZAL": [10.0, 11.0, None], "TRALT": [None, None, 12.0], "THYAO": [300.0, 301.0, 302.0]}, index=idx)
+    wide = akd.rename_prices({"close": close, "index": close["THYAO"]})
+    assert list(wide["close"].columns) == ["THYAO", "TRALT"]
+    assert list(wide["close"]["TRALT"]) == [10.0, 11.0, 12.0]
+    assert wide["index"].equals(close["THYAO"])                   # a series passes through
+    # flows: the source's old code is given under today's
+    with akd.connect(settings) as conn:
+        conn.executemany("INSERT INTO month_trade VALUES (?,?,?,?,?,?,?)", [
+            ("2025-07", "PEHOL", "YKR", 100, 0, 1000, 0), ("2025-07", "PEHOL", "ZRY", 0, 100, 0, 1000),
+            ("2025-08", "TEHOL", "YKR", 0, 50, 0, 600), ("2025-08", "TEHOL", "ZRY", 50, 0, 600, 0)])
+        conn.executemany("INSERT INTO month VALUES (?,?,?,?,?,?,?)", [("2025-07", 2, 1, 100, 1000, 0, "x"), ("2025-08", 2, 1, 50, 600, 0, "x")])
+    flows = akd.month_flows(settings)
+    assert set(flows["symbol"]) == {"TEHOL"} and len(flows) == 4
+    feats = akd.month_features(flows)
+    assert feats.set_index("month").loc["2025-08", "persist"] == pytest.approx(-1.0)     # August's buyer (ZRY) sold the stock in July

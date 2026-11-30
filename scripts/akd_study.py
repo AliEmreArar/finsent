@@ -89,7 +89,7 @@ def build(settings, wide: dict, adj: dict) -> tuple[pd.DataFrame, dict, pd.DataF
         f[name] = look(alpha.forward_returns(adj, h, lag=1))
     f = f[f["liq_rank"] <= UNIVERSE]
     info["stock_months_universe"] = int(len(f))
-    # the universe comes from the price data; a stock it names under another ticker than the source did then is missed
+    # the universe comes from the price data; the four renamed stocks are joined under one code (akd.rename_prices)
     info["universe_coverage"] = float(len(f) / (UNIVERSE * max(f["date"].nunique(), 1)))
     info["left_out_for_a_split"] = int(f["split"].sum())
     info["no_custody_month_before"] = int((~f["custody_known"]).sum())           # kept: nothing says their lots changed
@@ -205,7 +205,7 @@ def main() -> None:
     out_dir = Path(a.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     end = date.fromisoformat(a.end) if a.end else date.today()
-    wide = alpha.load_wide(s, date(2020, 6, 1), end)
+    wide = akd.rename_prices(alpha.load_wide(s, date(2020, 6, 1), end))      # a renamed stock is one series
     adj = alpha.adjust(wide)
     f, info, flows = build(s, wide, adj)
     months = f.groupby("date")["symbol"].size()
