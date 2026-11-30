@@ -88,3 +88,19 @@ test('runner --once: processes the queue, times out endless loops, writes result
   assert.deepEqual(fs.readdirSync(path.join(dir, 'work')), []);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('signalsToOrders: a crypto account keeps fractions of a coin', () => {
+  const account = { value: 10000, fractional: true, positions: [{ symbol: 'BTCUSDT', shares: 0.05, value: 3000, price: 60000 }] };
+  const orders = signalsToOrders([
+    { sym: 'BTCUSDT', side: 'sell', percent: 50, reason: 'yarısı' },
+    { sym: 'ETHUSDT', side: 'buy', shares: 0.1234567 },
+    { sym: 'SOLUSDT', side: 'target', targetPercent: 20 },
+  ], account, 3);
+  assert.deepEqual(orders, [
+    { symbol: 'BTCUSDT', side: 'sell', shares: 0.025, reason: 'yarısı' },
+    { symbol: 'ETHUSDT', side: 'buy', shares: 0.123456, reason: '' },
+    { symbol: 'SOLUSDT', side: 'buy', amount: 2000, reason: '' },
+  ]);
+  // the same signals on a stock account are whole shares, so a fraction of one is nothing to sell
+  assert.deepEqual(signalsToOrders([{ sym: 'BTCUSDT', side: 'sell', percent: 50 }], { ...account, fractional: false }, 1), []);
+});

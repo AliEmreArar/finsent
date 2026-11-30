@@ -4,7 +4,15 @@
 'use strict';
 
 (function () {
-  const LS_KEY = 'finsent.lab.draft.v1';
+  // each market keeps its own draft: a crypto strategy is not overwritten by switching to BIST and back
+  const mkt = () => (typeof MARKET !== 'undefined' && MARKET !== 'bist' ? MARKET : 'bist');
+  const LS_BASE = 'finsent.lab.draft.v1';
+  const lsKey = () => (mkt() === 'bist' ? LS_BASE : `${LS_BASE}.${mkt()}`);
+  const MKT_DEFAULTS = {
+    crypto: { symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], currency: 'USD', benchmark: 'BTCUSDT', initialCapital: 10000 },
+    us: { symbols: ['AAPL', 'MSFT', 'NVDA'], currency: 'USD', benchmark: 'SPX', initialCapital: 10000 },
+  };
+  const BM_NAMES = { XU100: 'BIST 100', ALTIN: 'Gram altın', USDTRY: 'Dolar', BTCUSDT: 'Bitcoin', SPX: 'S&P 500' };
   const TEMPLATES = window.FinSentTemplates || [];
   const allSyms = () => (typeof SYMBOLS !== 'undefined' && Array.isArray(SYMBOLS) ? SYMBOLS : []);
   const lsGet = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } };
@@ -58,7 +66,8 @@
     id: null, name: TEMPLATES[0]?.name || 'Yeni strateji', prompt: '', code: TEMPLATES[0]?.code || '',
     chat: [],
     config: { symbols: TEMPLATES[0]?.symbols || ['THYAO'], from: yearsAgo(5), to: today, initialCapital: 100000,
-      commissionBps: 10, slippageBps: 5, fill: 'next_open', currency: 'TRY', benchmark: 'XU100', adjustCorporateActions: true, cashRatePct: 0, timeframe: '1d', params: {} },
+      commissionBps: 10, slippageBps: 5, fill: 'next_open', currency: 'TRY', benchmark: 'XU100', adjustCorporateActions: true, cashRatePct: 0, timeframe: '1d', params: {},
+      ...(MKT_DEFAULTS[mkt()] || {}) },
   });
   let S = defaultState();
   let meta = null;          // inspected strategy {name, description, params}
@@ -69,7 +78,7 @@
   let priceChart = null;
   const dataCache = new Map();
 
-  const saveDraft = () => lsSet(LS_KEY, { ...S, chat: S.chat.slice(-20) });
+  const saveDraft = () => lsSet(lsKey(), { ...S, chat: S.chat.slice(-20) });
   const getCode = () => (editor ? editor.getValue() : $('#lab-code').value);
   const setCode = (c) => { S.code = c; if (editor) editor.setValue(c); else $('#lab-code').value = c; };
   const cur = () => (S.config.currency === 'USD' ? '$' : '₺');
@@ -84,7 +93,7 @@
 
   // ------------------------------------------------------------------ page
   window.pageLab = async function pageLab(v, arg) {
-    const draft = lsGet(LS_KEY);
+    const draft = lsGet(lsKey());
     S = draft && draft.code ? { ...defaultState(), ...draft, config: { ...defaultState().config, ...draft.config } } : defaultState();
     lastResult = null;
     v.innerHTML = `
@@ -142,7 +151,7 @@
           <div class="lab-field"><label>Para birimi</label><div class="seg" id="lab-cur"><button data-v="TRY">TL</button><button data-v="USD">USD</button></div></div>
           <div class="lab-field"><label>Nakit faizi (yıllık %)</label><input type="number" class="field" id="lab-rate" min="0" max="200" step="1">
             <span class="muted small">Boştaki TL'nin mevduat / para piyasası getirisi. 0 = faizsiz.</span></div>
-          <div class="lab-field"><label>Kıyas</label><select class="field" id="lab-bm"><option value="XU100">BIST 100</option><option value="ALTIN">Gram altın</option><option value="USDTRY">Dolar (USD/TRY)</option><option value="NONE">Yok</option></select></div>
+          <div class="lab-field"><label>Kıyas</label><select class="field" id="lab-bm"><option value="XU100">BIST 100</option><option value="ALTIN">Gram altın</option><option value="USDTRY">Dolar (USD/TRY)</option><option value="BTCUSDT">Bitcoin</option><option value="SPX">S&amp;P 500</option><option value="NONE">Yok</option></select></div>
           <div class="lab-field"><label class="check-l"><input type="checkbox" id="lab-adj"> Bedelsiz / bölünme düzeltmesi</label>
             <span class="muted small">BIST'te günlük limit %10; ±%30 üzeri gece sıçramaları sermaye işlemi sayılır ve geçmiş fiyatlar düzeltilir.</span></div>
         </div>
@@ -428,8 +437,9 @@
     // symbols
     const input = $('#lab-sym-in'), res = $('#lab-sym-res');
     let hits = [], hl = 0;
-    const extra = [{ symbol: 'XU100', title: 'BIST 100 endeksi' }, { symbol: 'ALTIN', title: 'Gram altın (TL)' }, { symbol: 'USDTRY', title: 'Dolar/TL' },
-      { symbol: 'EURTRY', title: 'Euro/TL' }, { symbol: 'XAUUSD', title: 'Ons altın' }, { symbol: 'GUMUS', title: 'Gram gümüş' }];
+    const extra = mkt() !== 'bist' ? (mkt() === 'us' ? [{ symbol: 'SPX', title: 'S&P 500 endeksi' }] : [])
+      : [{ symbol: 'XU100', title: 'BIST 100 endeksi' }, { symbol: 'ALTIN', title: 'Gram altın (TL)' }, { symbol: 'USDTRY', title: 'Dolar/TL' },
+        { symbol: 'EURTRY', title: 'Euro/TL' }, { symbol: 'XAUUSD', title: 'Ons altın' }, { symbol: 'GUMUS', title: 'Gram gümüş' }];
     const pool = () => { const seen = new Set(); return [...extra, ...allSyms()].filter((s) => !seen.has(s.symbol) && seen.add(s.symbol)); };
     const renderHits = () => {
       res.innerHTML = hits.map((s, i) => `<a data-s="${esc(s.symbol)}" class="${i === hl ? 'hl' : ''}"><span><b>${esc(s.symbol)}</b> <span class="muted small">${esc((s.title || '').slice(0, 40))}</span></span></a>`).join('');
@@ -459,9 +469,9 @@
     }
     const liquid = async (n) => {
       try {
-        const u = await api(`/strategy/universe?n=${n}&as_of=${c.from}`);
+        const u = await api(`/strategy/universe?n=${n}&as_of=${c.from}&market=${mkt()}`);
         S.config.symbols = u.symbols; renderSymbols(); saveDraft();
-        toast(`${fdate(u.as_of)} itibarıyla en likit ${u.symbols.length} hisse seçildi`);
+        toast(`${fdate(u.as_of)} itibarıyla en çok işlem gören ${u.symbols.length} ${mkt() === 'crypto' ? 'coin' : 'hisse'} seçildi`);
       } catch (e) { toast(e.message); }
     };
     $('#lab-liq10').onclick = () => liquid(10);
@@ -530,6 +540,7 @@
 
   function engineConfig(data, c = S.config) {
     return { initialCapital: c.initialCapital, commissionBps: c.commissionBps, slippageBps: c.slippageBps, fill: c.fill,
+      lotSize: data.market === 'crypto' ? 1e-6 : 1,      // crypto trades fractions of a coin
       adjustCorporateActions: c.adjustCorporateActions, startDate: data.from, timeframe: c.timeframe || '1d', cashRatePct: c.currency === 'TRY' ? (c.cashRatePct || 0) : 0 };
   }
 
@@ -564,7 +575,7 @@
 
   function renderResults(r, data) {
     const m = r.metrics, bh = r.buyHold.metrics, bm = r.benchmark?.metrics;
-    const bmName = { XU100: 'BIST 100', ALTIN: 'Gram altın', USDTRY: 'Dolar' }[r.benchmark?.name] || r.benchmark?.name || '';
+    const bmName = BM_NAMES[r.benchmark?.name] || r.benchmark?.name || '';
     const cmp = (a, b, higherBetter = true) => (a === null || b === null || a === undefined || b === undefined ? '' : (higherBetter ? a > b : a < b) ? 'up' : 'down');
     const out = $('#lab-results');
     out.innerHTML = `
@@ -687,10 +698,14 @@
 
   async function applySignals(r) {
     if (!window.paperApi) return;
-    if (S.config.currency !== 'TRY') { toast('Sanal portföy TL bazlı: para birimini TL yapıp yeniden test et.'); return; }
     const btn = $('#lab-apply'); btn.disabled = true;
     try {
       const acc = await window.paperApi.ensureAccount();
+      const want = acc.currency || 'TRY';      // the portfolio of the selected market: TL for BIST, dollars for crypto and US stocks
+      if (S.config.currency !== want) {
+        toast(`Bu piyasanın sanal portföyü ${want === 'USD' ? 'dolar' : 'TL'} bazlı: para birimini ${want === 'USD' ? 'USD' : 'TL'} yapıp yeniden test et.`);
+        btn.disabled = false; return;
+      }
       if (!confirm(`${r.signals.length} sinyal "${acc.name}" portföyüne uygulansın mı?`)) { btn.disabled = false; return; }
       const res = await applySignalsTo(acc.id, r.signals, r.symbols.length, S.name, r.dates?.at(-1));
       toast(`${res.done.length} emir uygulandı${res.failed.length ? `, ${res.failed.length} başarısız` : ''}`);
@@ -703,11 +718,13 @@
   // Runs a saved strategy up to the latest data (its own settings, TL) and returns today's signals.
   window.labSignalsFor = async function labSignalsFor(strategyId) {
     const st = await api(`/strategies/${strategyId}`);
-    const c = { ...defaultState().config, ...(st.config || {}), currency: 'TRY', to: today };
+    // prices in the currency a portfolio of the strategy's market holds (the server decides from the symbols)
+    const c = { ...defaultState().config, ...(st.config || {}), currency: 'NATIVE', to: today };
     // a year of trading is enough to reach "today" with warmed-up indicators
     const from = new Date(); from.setFullYear(from.getFullYear() - 1);
     c.from = from.toISOString().slice(0, 10);
     const data = await loadData(c);
+    c.currency = data.currency;
     const r = await run('backtest', { code: st.code, data: data.series, params: c.params || {}, config: engineConfig(data, c), benchmark: null }, { timeoutMs: 45000 });
     return { name: st.name, asOf: r.dates.at(-1), signals: r.signals, symbols: r.symbols, openPositions: r.openPositions };
   };
@@ -718,7 +735,7 @@
       { label: S.name || 'Strateji', data: r.equity, borderColor: C.strat, borderWidth: 2, pointRadius: 0, fill: false, tension: 0 },
       { label: 'Al-tut', data: r.buyHold.equity, borderColor: C.bh, borderWidth: 1.4, pointRadius: 0, fill: false, borderDash: [4, 3], tension: 0 },
     ];
-    if (r.benchmark) ds.push({ label: { XU100: 'BIST 100', ALTIN: 'Gram altın', USDTRY: 'Dolar' }[r.benchmark.name] || r.benchmark.name, data: r.benchmark.equity, borderColor: C.bm, borderWidth: 1.2, pointRadius: 0, fill: false, tension: 0 });
+    if (r.benchmark) ds.push({ label: BM_NAMES[r.benchmark.name] || r.benchmark.name, data: r.benchmark.equity, borderColor: C.bm, borderWidth: 1.2, pointRadius: 0, fill: false, tension: 0 });
     if (r.deposit) ds.push({ label: `Mevduat %${num(S.config.cashRatePct, 0)}`, data: r.deposit.equity, borderColor: '#6e6d68', borderWidth: 1, borderDash: [2, 3], pointRadius: 0, fill: false, tension: 0 });
     $('#lab-eq-legend').innerHTML = ds.map((d) => `<span><i class="line-key" style="background:${d.borderColor}"></i>${esc(d.label)} <b class="num">${fmtMoney(d.data.at(-1))}</b></span>`).join('');
     const step = Math.max(1, Math.floor(r.dates.length / 1500));

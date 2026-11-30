@@ -39,10 +39,11 @@ def jobs_dir() -> Path:
     return Path(os.environ.get("FINSENT_STRATEGY_JOBS") or "/jobs")
 
 
-def engine_config(cfg: dict, data_from: str) -> dict:
+def engine_config(cfg: dict, data_from: str, market: str = "bist") -> dict:
     """The lab's engine settings for a saved strategy config (mirrors engineConfig in lab.js)."""
     tf = cfg.get("timeframe") or "1d"
     return {
+        "lotSize": 1e-6 if market == "crypto" else 1,        # crypto trades fractions of a coin
         "initialCapital": float(cfg.get("initialCapital") or 100000),
         "commissionBps": float(cfg.get("commissionBps") if cfg.get("commissionBps") is not None else 10),
         "slippageBps": float(cfg.get("slippageBps") if cfg.get("slippageBps") is not None else 5),
@@ -110,13 +111,15 @@ def follow_account(http: requests.Session, base: str, account_id: int, directory
     if not symbols:
         return {"account": account_id, "strategy": name, "status": "no_symbols"}
     data_from = (today - timedelta(days=365)).isoformat()
-    params = {"symbols": ",".join(symbols), "from": data_from, "to": today.isoformat(), "currency": "TRY",
+    # prices in the currency the portfolio holds: TL for a BIST portfolio, dollars for a crypto / US one
+    params = {"symbols": ",".join(symbols), "from": data_from, "to": today.isoformat(), "currency": "NATIVE",
               "benchmark": "NONE", "warmup_days": WARMUP_DAYS.get(cfg.get("timeframe") or "1d", 420)}
     resp = http.get(f"{base}/api/strategy/data", params=params, timeout=120)
     resp.raise_for_status()
     data = resp.json()
     job = {"code": strategy.get("code") or "", "data": data["series"], "params": cfg.get("params") or {},
-           "config": engine_config(cfg, data["from"]), "account": {"value": account["value"], "positions": account["positions"]}}
+           "config": engine_config(cfg, data["from"], data.get("market") or "bist"),
+           "account": {"value": account["value"], "positions": account["positions"], "fractional": bool(account.get("fractional"))}}
     out = run_job(job, directory)
     if not out.get("ok"):
         return {"account": account_id, "strategy": name, "status": "strategy_error", "error": out.get("error")}

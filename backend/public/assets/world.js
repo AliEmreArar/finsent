@@ -1,0 +1,291 @@
+// FinSent: the markets beyond Borsa İstanbul (crypto pairs, US stocks) and the scan that puts the
+// same simple measures to all three. Daily bars come from the pipeline (finsent world-update).
+'use strict';
+
+(function () {
+  const none = (x) => x === null || x === undefined || Number.isNaN(Number(x));
+  const SOURCE = {
+    crypto: 'Binance spot · USDT çiftleri · günlük mum (gün, UTC gece yarısında kapanır) · fiyatlar dolar',
+    us: 'S&P 500 üyeleri · günlük kapanış · fiyatlar dolar',
+  };
+  const WHAT = {
+    crypto: 'En çok işlem gören 150 çift gösterilir; araştırma tarafında listeden çıkmış çiftler de dahil 700\'den fazlasının geçmişi saklanır. Sabit coinler, kaldıraçlı ve başka varlığa endeksli tokenlar dışarıda.',
+    us: 'S&P 500\'ün bugünkü üyeleri (Wikipedia listesi) ve Yahoo Finance günlük fiyatları. Endeksten çıkmış hisseler burada yok; geçmişe dönük sonuçlar bu yüzden olduğundan iyi görünür.',
+  };
+  const NOUN = { crypto: 'coin', us: 'hisse' };
+
+  // ------------------------------------------------------------------ the market page
+  window.pageWorld = async function pageWorld(v, market) {
+    const M = MARKETS[market];
+    v.innerHTML = `
+      <div class="page-head"><div><h1>${esc(M.long)}</h1><div class="sub">${esc(SOURCE[market])}</div></div></div>
+      <div class="grid g-hero">
+        <div class="card reveal"><div class="card-head"><h2><a href="#/hisse/${M.benchmark}">${esc(M.benchName)}</a></h2><div class="seg" id="w-range">
+          <button data-d="30">1A</button><button data-d="90" class="on">3A</button><button data-d="365">1Y</button></div></div>
+          <div class="hero-value num" id="w-val">–</div><div class="hero-meta" id="w-meta"></div><div id="w-breadth"></div>
+          <div style="height:190px;margin-top:14px"><canvas id="w-chart"></canvas></div></div>
+        <div class="card reveal" style="animation-delay:.05s"><div class="card-head"><h2>Piyasanın durumu</h2><span class="hint" id="w-asof"></span></div>
+          <div id="w-state">${skel(210)}</div></div>
+      </div>
+      <div class="grid g-3" style="margin-top:16px">
+        <div class="card reveal" style="animation-delay:.1s"><div class="card-head"><h2>En çok yükselenler</h2></div><div id="w-gain">${skel(200)}</div></div>
+        <div class="card reveal" style="animation-delay:.14s"><div class="card-head"><h2>En çok düşenler</h2></div><div id="w-lose">${skel(200)}</div></div>
+        <div class="card reveal" style="animation-delay:.18s"><div class="card-head"><h2>En çok işlem görenler</h2></div><div id="w-act">${skel(200)}</div></div>
+      </div>
+      <div class="card reveal" style="margin-top:16px;animation-delay:.22s"><div class="card-head" style="flex-wrap:wrap"><h2 id="w-all">Tümü</h2>
+        <input class="field" id="w-filter" placeholder="Sembol ya da ad ile süz…" autocomplete="off" spellcheck="false" style="width:240px"></div>
+        <div id="w-table">${skel(320)}</div>
+        <p class="note" style="margin:12px 0 0">${esc(WHAT[market])} Yatırım tavsiyesi değildir.</p></div>`;
+    let d;
+    try { d = await api(`/world/${market}`); } catch (e) { v.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    if (!d.as_of || !d.rows.length) {
+      v.innerHTML = `<div class="page-head"><div><h1>${esc(M.long)}</h1></div></div><div class="card"><div class="empty">Bu piyasanın verisi henüz yüklenmedi.
+        Veri akışı bir sonraki çalışmasında getirir; elle: <code>finsent world-update --market ${market}</code></div></div>`;
+      return;
+    }
+    $('#asof').textContent = `Son gün: ${fdate(d.as_of)}`;
+    $('#w-asof').textContent = `${fdate(d.as_of)} kapanışı`;
+
+    // benchmark
+    const series = d.benchmark.series || [];
+    const draw = (days) => {
+      const cut = series.slice(-Math.round(days * (market === 'crypto' ? 1 : 0.69)));
+      lineChart('w-chart', cut.map((r) => fdate(r.d)), cut.map((r) => Number(r.v)), css('--accent'));
+    };
+    if (series.length > 1) {
+      const last = Number(series.at(-1).v), prev = Number(series.at(-2).v);
+      $('#w-val').textContent = `${market === 'crypto' ? '$' : ''}${num(last, 2)}`;
+      const b = d.breadth, tot = (b.up + b.down + b.flat) || 1;
+      $('#w-meta').innerHTML = `${chg(last / prev - 1)}<span class="muted small">${fdate(series.at(-1).d)} kapanışı · gösterilen ${NOUN[market]}lerin işlem hacmi ${cashIn(b.value, 'USD')}</span>`;
+      $('#w-breadth').innerHTML = `<div class="breadth"><span style="flex-grow:${b.up};background:var(--up)"></span>
+        <span style="flex-grow:${b.flat};background:var(--neutral)"></span><span style="flex-grow:${b.down};background:var(--down)"></span></div>
+        <div class="legend-row"><span><span class="sw" style="background:var(--up)"></span>${b.up} yükselen</span>
+        <span><span class="sw" style="background:var(--neutral)"></span>${b.flat} değişmeyen</span>
+        <span><span class="sw" style="background:var(--down)"></span>${b.down} düşen</span><span class="muted">${num(b.up / tot * 100, 0)}% yükselişte</span></div>`;
+      draw(90);
+      $$('#w-range button').forEach((btn) => (btn.onclick = () => {
+        $$('#w-range button').forEach((x) => x.classList.toggle('on', x === btn)); draw(Number(btn.dataset.d));
+      }));
+    }
+
+    // the state of the market, from the rows themselves
+    const rows = d.rows;
+    const share = (key) => { const k = rows.filter((r) => r[key] !== null && r[key] !== undefined); return k.length ? k.filter((r) => r[key]).length / k.length : null; };
+    const median = (key) => { const a = rows.map((r) => r[key]).filter((x) => !none(x)).sort((x, y) => x - y); return a.length ? a[Math.floor(a.length / 2)] : null; };
+    const bar = (label, s, hint) => (s === null ? '' : `<div class="qbar" title="${esc(hint)}" style="grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) 46px"><span class="ql">${label}</span>
+      <div class="sharebar"><i style="width:${Math.max(1, s * 100)}%"></i></div><span class="num">%${num(s * 100, 0)}</span></div>`);
+    const rsi = rows.filter((r) => !none(r.rsi_14));
+    const med = (l, key) => `<div class="stat"><div class="l">${l}</div><div class="v num ${dirCls(median(key))}">${pct(median(key), 1)}</div></div>`;
+    $('#w-state').innerHTML = `<div class="qbars">
+        ${bar('200 günlük ortalamasının üstünde', share('above_sma_200'), 'Uzun vadeli yükseliş eğilimindekilerin payı')}
+        ${bar('50 günlük ortalamasının üstünde', share('above_sma_50'), 'Kısa vadeli yükseliş eğilimindekilerin payı')}
+        ${rsi.length ? bar('RSI 30\'un altında (aşırı satım)', rsi.filter((r) => r.rsi_14 < 30).length / rsi.length, '14 günlük RSI') : ''}
+        ${rsi.length ? bar('RSI 70\'in üstünde (aşırı alım)', rsi.filter((r) => r.rsi_14 > 70).length / rsi.length, '14 günlük RSI') : ''}</div>
+      <div class="note" style="margin:14px 0 6px">Ortanca ${NOUN[market]}in getirisi</div>
+      <div class="stats" style="grid-template-columns:repeat(4,minmax(0,1fr))">${med('1 hafta', 'change_1w')}${med('1 ay', 'change_1m')}${med('3 ay', 'change_3m')}${med('1 yıl', 'change_1y')}</div>
+      <div class="chips" style="margin-top:14px"><a class="pill acc" href="#/tarama">Bu piyasada hangi ölçü işe yaradı? →</a>
+        <a class="pill" href="#/strateji">Strateji dene</a><a class="pill" href="#/portfoy">Sanal portföy</a></div>`;
+
+    const movers = (list) => (list.length ? `<div class="rows">${list.map((r) => `<a class="row" href="#/hisse/${esc(r.symbol)}">
+        <span class="sym">${esc(r.symbol)}</span><span class="name">${esc(r.title || '')}</span>
+        <span class="px num">${px(r.close)}</span>${chg(r.pct_change)}</a>`).join('')}</div>` : '<div class="empty">Veri yok</div>');
+    $('#w-gain').innerHTML = movers(d.gainers);
+    $('#w-lose').innerHTML = movers(d.losers);
+    $('#w-act').innerHTML = movers(d.active);
+
+    // every asset, sortable
+    $('#w-all').textContent = `Tüm ${NOUN[market]}ler (${rows.length})`;
+    const COLS = [['symbol', 'Sembol', false], ['title', 'Ad', false], ['close', 'Fiyat', true], ['change_1d', 'Gün', true], ['change_1w', '1 hafta', true],
+      ['change_1m', '1 ay', true], ['change_3m', '3 ay', true], ['change_1y', '1 yıl', true], ['rsi_14', 'RSI', true], ['value_30d', 'Hacim (30 gün ort.)', true]];
+    const sort = { key: 'value_30d', dir: -1 };
+    const ret = (x) => `<td class="num ${dirCls(x)}">${pct(x, 1)}</td>`;
+    const table = () => {
+      const q = $('#w-filter').value.trim().toUpperCase();
+      const list = rows.filter((r) => !q || r.symbol.includes(q) || (r.title || '').toUpperCase().includes(q)).sort((a, b) => {
+        const x = a[sort.key], y = b[sort.key];
+        if (none(x) && typeof x !== 'string') return 1;
+        if (none(y) && typeof y !== 'string') return -1;
+        return (typeof x === 'string' ? x.localeCompare(y) : x - y) * sort.dir;
+      });
+      $('#w-table').innerHTML = `<div class="tbl-wrap" style="max-height:640px;overflow:auto"><table class="tbl"><tr>${COLS.map(([k, l, n]) =>
+        `<th data-k="${k}" style="cursor:pointer${n ? ';text-align:right' : ''}" title="Sıralamak için tıkla">${l}${sort.key === k ? (sort.dir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('')}</tr>
+        ${list.map((r) => `<tr style="cursor:pointer" onclick="location.hash='#/hisse/${esc(r.symbol)}'"><td><b>${esc(r.symbol)}</b></td><td class="muted">${esc((r.title || '').slice(0, 34))}</td>
+          <td class="num">${px(r.close)}</td>${ret(r.change_1d)}${ret(r.change_1w)}${ret(r.change_1m)}${ret(r.change_3m)}${ret(r.change_1y)}
+          <td class="num">${num(r.rsi_14, 0)}</td><td class="num">${cashIn(r.value_30d, 'USD')}</td></tr>`).join('')}</table></div>
+        ${list.length ? '' : '<div class="empty">Eşleşen yok</div>'}`;
+      $$('#w-table th').forEach((th) => (th.onclick = () => {
+        const k = th.dataset.k;
+        if (sort.key === k) sort.dir = -sort.dir; else { sort.key = k; sort.dir = k === 'symbol' || k === 'title' ? 1 : -1; }
+        table();
+      }));
+    };
+    $('#w-filter').oninput = table;
+    table();
+  };
+
+  // ------------------------------------------------------------------ an asset's card (crypto / US): what replaces the BIST cards
+  window.renderWorldAsset = async function renderWorldAsset(sym, m) {
+    const market = m.market, M = MARKETS[market];
+    const chartCard = document.getElementById('st-chart')?.closest('.card');
+    if (!chartCard) return;
+    chartCard.insertAdjacentHTML('afterend', `<div class="grid g-2" style="margin-top:16px">
+      <div class="card reveal"><div class="card-head"><h2>${esc(M.benchName)} ile karşılaştırma</h2><a class="hint" href="#/cift/${esc(sym)}/${M.benchmark}">Çift grafiği →</a></div><div id="wa-cmp">${skel(170)}</div></div>
+      <div class="card reveal" style="animation-delay:.05s"><div class="card-head"><h2>Bu ${NOUN[market]}le ne yapılabilir?</h2></div>
+        <div class="chips" style="margin-bottom:12px"><a class="pill acc" href="#/strateji">Strateji laboratuvarında sına</a><a class="pill" href="#/portfoy">Sanal portföyde al-sat</a>
+          <a class="pill" href="#/tarama">Bu piyasada sınanan ölçüler</a></div>
+        <p class="muted small" style="margin:0;line-height:1.6">${market === 'crypto'
+          ? 'Fiyat Binance\'in herkese açık verisinden gelir: günlük geçmiş, anlık fiyat ve 15 dk / 1 saat / 4 saat mumları. Sanal portföyde emirler bu fiyatla, sanal dolarla ve bu uygulamanın içinde gerçekleşir; hiçbir borsaya emir gitmez.'
+          : 'Fiyat Yahoo Finance\'ten gelir: bölünmeye göre düzeltilmiş günlük geçmiş ve seans içi mumlar. Sanal portföyde emirler bu fiyatla, sanal dolarla ve bu uygulamanın içinde gerçekleşir; hiçbir aracı kuruma emir gitmez.'}
+          KAP, takas, aracı kurum dağılımı, fon ve model kartları yalnızca Borsa İstanbul hisselerinde vardır.</p></div></div>`);
+    if (sym === M.benchmark) { $('#wa-cmp').innerHTML = '<div class="empty">Bu, piyasanın kıyas varlığı.</div>'; return; }
+    try {
+      const b = (await api(`/market/${M.benchmark}?range=1m`)).stats;
+      const s = m.stats;
+      const row = (l, k) => { const diff = none(s[k]) || none(b[k]) ? null : s[k] - b[k];
+        return `<tr><td>${l}</td><td class="num ${dirCls(s[k])}">${pct(s[k], 1)}</td><td class="num ${dirCls(b[k])}">${pct(b[k], 1)}</td>
+          <td class="num ${dirCls(diff)}"><b>${diff === null ? '–' : `${diff > 0 ? '+' : ''}${num(diff * 100, 1)} puan`}</b></td></tr>`; };
+      $('#wa-cmp').innerHTML = `<div class="tbl-wrap"><table class="tbl"><tr><th>Dönem</th><th style="text-align:right">${esc(sym)}</th><th style="text-align:right">${esc(M.benchName)}</th><th style="text-align:right">Fark</th></tr>
+        ${row('1 hafta', 'change_1w')}${row('1 ay', 'change_1m')}${row('3 ay', 'change_3m')}${row('1 yıl', 'change_1y')}</table></div>
+        <p class="note" style="margin:10px 0 0">Ortalama günlük işlem hacmi (1 yıl): ${cashIn(s.avg_volume_1y, 'USD')}</p>`;
+    } catch { $('#wa-cmp').innerHTML = '<div class="empty">Karşılaştırma yüklenemedi.</div>'; }
+  };
+
+  // ------------------------------------------------------------------ the scan: the same measures in three markets
+  const MEASURE = {
+    rev_5: ['Son 5 günün getirisi', 'kısa vadeli geri dönüş'], ret_20: ['Son 20 günün getirisi', ''], ret_60: ['Son 60 günün getirisi', ''],
+    mom_12_1: ['Momentum', '250 gün öncesinden 20 gün öncesine getiri'], vol_20: ['Oynaklık', 'son 20 gün'],
+    max_20: ['En büyük günlük artış', 'son 20 gün; "piyango" etkisi'], ivol_60: ['Piyasadan bağımsız oynaklık', 'son 60 gün'],
+    beta_60: ['Beta', 'kıyas varlığına duyarlılık, 60 gün'], skew_60: ['Çarpıklık', 'günlük getirilerin, 60 gün'],
+    amihud_20: ['Likidite azlığı', 'işlem tutarı başına fiyat hareketi'], log_liq: ['İşlem hacmi', '60 günlük ortanca'],
+    vol_surge: ['Hacim sıçraması', 'bugünkü hacim / 20 günlük ortalama'], dist_hi: ['Zirveye yakınlık', '252 günün en yükseğine uzaklık'],
+    d_sma200: ['200 günlük ortalamaya uzaklık', ''], taker_20: ['Alıcı baskısı (20 gün)', 'alıcının fiyatı kabul ettiği işlemlerin payı'],
+    taker_5: ['Alıcı baskısı (5 gün)', ''], trade_size: ['İşlem büyüklüğü', 'ortalama işlem tutarı, kendi 120 günlük düzeyine göre'],
+    div_yield: ['Temettü verimi', 'son 250 günün nakit temettüsü / fiyat'],
+  };
+  const EXPECT = { 1: 'yüksek olan', '-1': 'düşük olan', 0: 'ön beklenti yok' };
+  const ORDER = ['bist', 'us', 'crypto'];
+  const strong = (t, th) => !none(t) && Math.abs(t) >= th;
+  const cell = (x, th) => {
+    if (!x || none(x.ic)) return '<td class="num muted">–</td><td class="num muted">–</td>';
+    const s = strong(x.t, th);
+    return `<td class="num ${s ? dirCls(x.ic) : 'muted'}" title="${esc(x.years_same_sign)} yılda aynı yön">${s ? '<b>' : ''}${x.ic > 0 ? '+' : ''}${num(x.ic, 3)}${s ? '</b>' : ''}</td>
+      <td class="num ${s ? '' : 'muted'}">${num(x.t, 1)}</td>`;
+  };
+
+  window.pageScan = async function pageScan(v) {
+    v.innerHTML = `<div class="page-head"><div><h1>Tarama</h1><div class="sub">Aynı ölçüler, aynı sınama, üç piyasada: bir kural gerçek emirlerle izlenseydi işe yarar mıydı?</div></div></div>
+      <div id="sc-body">${skel(420)}</div>`;
+    let d;
+    try { d = await api('/world-scan'); } catch (e) { $('#sc-body').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    const have = ORDER.filter((k) => d.available && d.markets && d.markets[k]);
+    if (!have.length) {
+      $('#sc-body').innerHTML = '<div class="card"><div class="empty">Tarama henüz çalıştırılmadı (<code>python scripts/world_scan.py --save</code>).</div></div>';
+      return;
+    }
+    const th = d.threshold_t || 3;
+    const st = { h: 'f20', market: have.includes(MARKET) ? MARKET : have[0] };
+    const render = () => {
+      const mk = d.markets[st.market];
+      const sigs = d.signals.filter((s) => have.some((k) => d.markets[k].tests[s.key]));
+      const passed = (k) => Object.values(d.markets[k].tests).filter((t) => strong(t[st.h]?.t, th)).length;
+      const bars = st.h === 'f5' ? 5 : 20;
+      const basketOf = (t) => (t.baskets ? Object.entries(t.baskets) : []);
+      const detail = d.signals.filter((s) => mk.tests[s.key]).map((s) => {
+        const t = mk.tests[s.key], x = t[st.h] || {};
+        return basketOf(t).map(([side, b], i) => `<tr>${i === 0 ? `<td rowspan="${basketOf(t).length}">${esc((MEASURE[s.key] || [s.key])[0])}</td>
+            <td class="num" rowspan="${basketOf(t).length}">${none(x.ic) ? '–' : `${x.ic > 0 ? '+' : ''}${num(x.ic, 3)}`}</td><td class="num" rowspan="${basketOf(t).length}">${num(x.t, 1)}</td>
+            <td class="num" rowspan="${basketOf(t).length}">${esc(x.years_same_sign || '')}</td>
+            <td class="num ${dirCls(x.q5_minus_q1)}" rowspan="${basketOf(t).length}">${pct(x.q5_minus_q1, 2)}</td>` : ''}
+          <td>${side === 'high' ? 'en yüksek beşte bir' : 'en düşük beşte bir'}</td>
+          <td class="num ${strong(b.t, th) ? dirCls(b.excess) : ''}">${strong(b.t, th) ? '<b>' : ''}${pct(b.excess, 1)}${strong(b.t, th) ? '</b>' : ''}</td><td class="num">${num(b.t, 1)}</td>
+          <td class="num">${esc(b.years_ahead)}</td></tr>`).join('');
+      }).join('');
+      const model = (k) => { const m = d.markets[k].model; if (!m) return '<td class="muted" colspan="1">yeterli veri yok</td>';
+        return `<td><div class="num"><b class="${strong(m.t, th) ? dirCls(m.ic) : ''}">${m.ic > 0 ? '+' : ''}${num(m.ic, 3)}</b> <span class="muted">t ${num(m.t, 1)} · ${esc(m.years_same_sign)} yıl</span></div>
+          <div class="num small muted">üst − alt beşte bir ${pct(m.q5_minus_q1, 2)} (t ${num(m.spread_t, 1)})</div>
+          <div class="num" style="margin-top:6px">sepet <b class="${strong(m.basket.t, th) ? dirCls(m.basket.excess) : ''}">${pct(m.basket.excess, 1)}</b> <span class="muted">evrene göre, yılda · t ${num(m.basket.t, 1)} · ${esc(m.basket.years_ahead)} yıl önde</span></div>
+          <div class="small muted">${fdate(m.from)} – ${fdate(m.to)} · en iyi ${m.basket_size} · sepet yılda ${pct(m.basket.cagr, 0)}, evren ${pct(m.basket.bench_cagr, 0)}</div></td>`; };
+      const trend = (k) => { const t = d.markets[k].trend; if (!t) return '<td class="muted">–</td>';
+        return `<td><div class="small muted">${esc(t.benchmark)} · ${fdate(t.from)} – ${fdate(t.to)}</div>
+          <div class="num" style="margin-top:4px">filtreyle <b>${pct(t.filter.cagr, 1)}</b> <span class="muted">yılda · en derin düşüş ${pct(t.filter.max_drawdown, 0)}</span></div>
+          <div class="num">elde tutarak ${pct(t.hold.cagr, 1)} <span class="muted">yılda · en derin düşüş ${pct(t.hold.max_drawdown, 0)}</span></div>
+          <div class="small muted">zamanın %${num(t.time_in_market * 100, 0)}'inde piyasada · yılda ${num(t.switches_per_year, 0)} değişiklik</div></td>`; };
+      // the follow-up that was added after the first results: the model's basket behind the market filter
+      const followUp = () => {
+        const withF = have.filter((k) => d.markets[k].model && d.markets[k].model.with_filter);
+        if (!withF.length) return '';
+        const ROWS = [['filtered', 'Model sepeti, piyasa filtresiyle'], ['basket', 'Model sepeti, hep piyasada'], ['universe', 'Evrenin tamamı, eşit ağırlık'], ['benchmark', 'Kıyas varlığını elde tutmak']];
+        const sel = withF.includes(st.market) ? st.market : withF[0];
+        const f = d.markets[sel].model.with_filter;
+        const years = Object.keys(f.basket.by_year || {});
+        return `<div class="card reveal" style="margin-top:16px"><div class="card-head" style="flex-wrap:wrap"><h2>Ek sınama: model sepeti, piyasa düşerken kenarda</h2>
+            <span class="pill acc" title="Bu sınama ilk sonuçlar görüldükten sonra eklendi">sonradan eklendi</span></div>
+          <div class="tbl-wrap"><table class="tbl"><tr><th rowspan="2">Ne tutuluyor?</th>${withF.map((k) => `<th colspan="2" style="text-align:center">${esc(d.markets[k].name)}
+              <span class="muted small" style="font-weight:400">${fdate(d.markets[k].model.from).slice(-4)}–${fdate(d.markets[k].model.to).slice(-4)}</span></th>`).join('')}</tr>
+            <tr>${withF.map(() => '<th style="text-align:right">Yılda</th><th style="text-align:right">En derin düşüş</th>').join('')}</tr>
+            ${ROWS.map(([key, label], i) => `<tr class="${i === 0 ? 'hl' : ''}"><td>${label}</td>${withF.map((k) => { const x = d.markets[k].model.with_filter[key];
+              return `<td class="num ${dirCls(x.cagr)}">${pct(x.cagr, 1)}</td><td class="num">${pct(x.max_drawdown, 0)}</td>`; }).join('')}</tr>`).join('')}
+            <tr><td class="muted">Filtreyle piyasada geçen süre</td>${withF.map((k) => `<td class="num muted" colspan="2">%${num(d.markets[k].model.with_filter.time_in_market * 100, 0)}</td>`).join('')}</tr>
+          </table></div>
+          <div class="note" style="margin:14px 0 6px">${esc(d.markets[sel].name)}: yıl yıl getiri</div>
+          <div class="tbl-wrap"><table class="tbl"><tr><th>Yıl</th>${ROWS.map(([, l]) => `<th style="text-align:right">${l}</th>`).join('')}</tr>
+            ${years.map((y) => `<tr><td>${y}</td>${ROWS.map(([key]) => { const v = f[key].by_year[y]; return `<td class="num ${dirCls(v)}">${pct(v, 0)}</td>`; }).join('')}</tr>`).join('')}</table></div>
+          <p class="note" style="margin:12px 0 0">İlk tarama, modelin coinleri BIST hisseleri kadar tutarlı sıraladığını, ama yalnızca alım yapan sepetin zirvesinden %86 düştüğünü gösterdi. Bunun üzerine ayarlanacak hiçbir şeyi olmayan tek bir soru eklendi:
+            aynı sepet, paranın yalnızca dört trend kuralının izin verdiği kadarı piyasadayken (karar kapanışta, uygulama ertesi kapanışta; kalan nakit faizsiz).
+            <b>Bu bir kanıt değil, gözlemdir:</b> sonuçlar görüldükten sonra eklendi ve her piyasada kıyas varlığının tek bir geçmişine dayanıyor. BIST satırında nakit faizsiz sayıldığı için filtre olduğundan zayıf görünür.
+            Doğrulamanın yolu geriye bakmak değil, bundan sonrasını sanal portföyle izlemektir.</p></div>`;
+      };
+      $('#sc-body').innerHTML = `
+        <div class="card reveal"><div class="card-head" style="flex-wrap:wrap"><h2>Hangi ölçü hangi piyasada getiriyle ilişkili?</h2>
+          <div class="seg" id="sc-h"><button data-h="f5" class="${st.h === 'f5' ? 'on' : ''}">Sonraki 5 gün</button><button data-h="f20" class="${st.h === 'f20' ? 'on' : ''}">Sonraki 20 gün</button></div></div>
+          <div class="tbl-wrap"><table class="tbl"><tr><th rowspan="2">Ölçü</th><th rowspan="2" title="Akademik yazının beklediği yön">Yazındaki beklenti</th>
+            ${have.map((k) => `<th colspan="2" style="text-align:center">${esc(d.markets[k].name)}</th>`).join('')}</tr>
+            <tr>${have.map(() => '<th style="text-align:right" title="Ölçü ile sonraki getiri arasındaki sıra korelasyonu">İlişki</th><th style="text-align:right">t</th>').join('')}</tr>
+            ${sigs.map((s) => `<tr><td title="${esc((MEASURE[s.key] || ['', ''])[1])}">${esc((MEASURE[s.key] || [s.key])[0])}${s.only ? ` <span class="muted small">yalnızca ${esc(d.markets[s.only]?.name || s.only)}</span>` : ''}</td>
+              <td class="muted small">${EXPECT[s.expected]}${s.expected ? ' daha iyi getirir' : ''}</td>
+              ${have.map((k) => cell(d.markets[k].tests[s.key]?.[st.h], th)).join('')}</tr>`).join('')}
+            <tr class="hl"><td colspan="2">Eşiği geçen ölçü sayısı (|t| ≥ ${num(th, 0)})</td>${have.map((k) => `<td class="num" colspan="2">${passed(k)} / ${Object.keys(d.markets[k].tests).length}</td>`).join('')}</tr>
+          </table></div>
+          <p class="note" style="margin:12px 0 0">İlişki: her gün evrendeki varlıklar ölçüye göre sıralandığında, bu sıranın sonraki ${bars} günün getiri sırasıyla korelasyonu (artı: ölçüsü yüksek olan daha iyi getirdi).
+            Getiri, işaret gününden <b>sonraki</b> günün kapanışından ölçülür; günler birbirinin üstüne binmez. Koyu yazılanlar eşiği geçenlerdir: piyasa başına elli kadar sınama yapıldığı için |t| 2 düzeyindeki sonuçların birkaçı şansla çıkar.
+            Ölçüler, beklenen yönler, evrenler ve maliyetler sonuçlar görülmeden önce sabitlendi.</p>
+          <div class="legend-row" style="margin-top:10px">${have.map((k) => { const m = d.markets[k]; return `<span><b>${esc(m.name)}</b>: ${fdate(m.from)} – ${fdate(m.to)} · günde ortanca ${m.assets_median} varlık${m.survivors_only ? ' · <span class="down">yalnızca bugünkü üyeler</span>' : ''}</span>`; }).join('')}</div>
+        </div>
+
+        <div class="card reveal" style="margin-top:16px"><div class="card-head" style="flex-wrap:wrap"><h2>Alınıp satılabilir mi? Maliyetten sonra sepetler</h2>
+          <div class="seg" id="sc-m">${have.map((k) => `<button data-m="${k}" class="${st.market === k ? 'on' : ''}">${esc(d.markets[k].name)}</button>`).join('')}</div></div>
+          <div class="tbl-wrap"><table class="tbl"><tr><th>Ölçü</th><th style="text-align:right">İlişki</th><th style="text-align:right">t</th><th style="text-align:right">Aynı yönlü yıl</th>
+            <th style="text-align:right" title="En yüksek beşte bir − en düşük beşte bir, sonraki ${bars} gün">Üst − alt beşte bir</th><th>Sepet</th>
+            <th style="text-align:right" title="Sepetin, evrenin tamamını eşit ağırlıkla tutmaya göre yıllık farkı; maliyetler düşülmüş">Evrene göre, yılda</th><th style="text-align:right">t</th><th style="text-align:right">Önde olduğu yıl</th></tr>
+            ${detail}</table></div>
+          <p class="note" style="margin:12px 0 0">Sepet: yazının iyi dediği beşte bir (beklenti yoksa iki uç da), eşit ağırlıkla, her 20 günde yenilenir; yalnızca alım yapılır (açığa satış yok).
+            Alım-satım maliyeti tek yön binde ${num(mk.cost_bps / 10, 1)}. Kıyas, aynı evrenin tamamını aynı maliyetle eşit ağırlıkta tutmaktır; o evren bu dönemde yılda ${pct(mk.universe_cagr, 0)} getirdi.
+            ${mk.survivors_only ? '<span class="down">Bu piyasada yalnızca endeksin bugünkü üyeleri var; batan ya da endeksten çıkan hisseler yok. Düzeyler olduğundan iyi görünür.</span>' : ''}</p>
+        </div>
+
+        <div class="grid g-2" style="margin-top:16px">
+          <div class="card reveal"><div class="card-head"><h2>BIST'teki model, her piyasada kendi geçmişiyle</h2></div>
+            <div class="tbl-wrap"><table class="tbl"><tr>${have.map((k) => `<th>${esc(d.markets[k].name)}</th>`).join('')}</tr><tr style="vertical-align:top">${have.map(model).join('')}</tr></table></div>
+            <p class="note" style="margin:12px 0 0">Model sepetinin arkasındaki sıralama modeli (aynı özellikler, aynı ayarlar, 20 günlük hedef) her piyasada yalnızca o piyasanın geçmişiyle eğitildi ve
+              her yıl, o yıldan önceki veriyle sınandı. Sepet: en iyi puanlı varlıklar, eşit ağırlık, 20 günde bir, maliyet sonrası.</p></div>
+          <div class="card reveal" style="animation-delay:.05s"><div class="card-head"><h2>Piyasa filtresi: düşerken kenarda durmak</h2></div>
+            <div class="tbl-wrap"><table class="tbl"><tr>${have.map((k) => `<th>${esc(d.markets[k].name)}</th>`).join('')}</tr><tr style="vertical-align:top">${have.map(trend).join('')}</tr></table></div>
+            <p class="note" style="margin:12px 0 0">Dört standart tek parametreli trend kuralı (${esc((d.markets[have[0]].trend?.rules || []).join(', '))}) kıyas varlığına uygulandı: kuralların kaçı "al" diyorsa paranın o kadarı piyasada.
+              Karar günün kapanışında verilir, ertesi günün kapanışında uygulanır; hepsi dolar cinsinden, nakit faizsiz. Tek bir varlığın tek bir geçmişi olduğu için bu bir kanıt değil, bir gözlemdir.</p></div>
+        </div>
+        ${followUp()}
+        <div class="card reveal" style="margin-top:16px"><div class="card-head"><h2>Nasıl okunmalı?</h2></div>
+          <ul class="clean" style="margin:0;color:var(--text-2);line-height:1.7">
+            <li>Bir ilişkinin eşiği geçmesi, ondan para kazanılabildiği anlamına gelmez: ikinci tablo aynı ölçüyü maliyetten sonra, yalnızca alım yaparak sınar. İkisi birden tutmuyorsa ölçü işlenebilir değildir.</li>
+            <li>ABD sonuçlarında hayatta kalma yanlılığı var: evren, endeksin <b>bugünkü</b> üyeleri. ABD'de eşiği geçen iki ölçü (likidite azlığı ve düşük işlem hacmi, yani "küçük olan daha iyi getirdi")
+              tam da bu yanlılığın üreteceği sonuçtur: bugünün üyeleri arasında geçmişte küçük olanlar, büyüyüp endekse girmiş olanlardır. Bir bulgu sayılmamalı.</li>
+            <li>Kripto geçmişi kısa (2019'dan bugüne) ve evreni küçük (50 çift); birkaç coin bir sepetin sonucunu tek başına belirleyebilir. Listeden çıkan bir çiftin son fiyatı burada son mumudur; elinde tutan daha fazlasını kaybetti.</li>
+            <li>Geçmişin sınamasıdır; gelecek için güvence değildir. Yatırım tavsiyesi değildir.</li>
+          </ul></div>`;
+      $$('#sc-h button').forEach((b) => (b.onclick = () => { st.h = b.dataset.h; render(); }));
+      $$('#sc-m button').forEach((b) => (b.onclick = () => { st.market = b.dataset.m; render(); }));
+    };
+    render();
+    $('#asof').textContent = d.updated_at ? `Tarama: ${fdate(d.updated_at)}` : '';
+  };
+})();
