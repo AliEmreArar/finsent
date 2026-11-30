@@ -256,6 +256,7 @@ details.analogs[open] summary::before { content: "▾ "; }
 table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.tbl th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; padding: 8px 8px; border-bottom: 1px solid var(--line); }
 table.tbl td { padding: 9px 8px; border-bottom: 1px solid var(--line); }
+table.tbl.wt td.num { text-align: right; }      /* market and scan tables: numbers under their right-aligned headers */
 table.tbl tr:last-child td { border-bottom: 0; }
 
 /* ---------------------------------------------------------------- agent panel */

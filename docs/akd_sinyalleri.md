@@ -3,6 +3,14 @@
 > Araştırma notu, 2026-11-30. Betikler: `scripts/akd_study.py` (önceden belirlenmiş 12 ölçü, ileriye dönük bir sınama, günlük ön bakış), `scripts/akd_overlay_lab.py` (öne çıkan ölçünün sağlaması). Veri: `pipeline/finsent/akd.py` (`finsent akd-months`).
 > Geçmiş veriyle yapılmış bir sınamadır. Yatırım tavsiyesi değildir.
 
+> **Güncelleme, 30 Kasım 2026 akşamı.** Aşağıdaki tablolar 70 aylık ilk koşunun sonuçlarıdır. Aynı akşam üç şey eklendi ve çalışma yeniden koşturuldu; uygulamadaki tablo (AKD sayfası) güncel sonucu gösterir.
+>
+> - **Kasım 2026** ayı eklendi: saklı 21 seansın toplamından yazıldı, kaynağa istek gitmedi (ay, seanslarının toplamıdır; Ekim 2026 iki yoldan da alınıp bütün satırlarda eşit bulunmuştu). Ekim ayının 20 günlük sonucu da 30 Kasım kapanışıyla doldu.
+> - **Kodu değişen dört hisse** eşlendi (kaynakta TRALT / TRMET / TRENJ, fiyat verisinde Kasım 2025'e kadar KOZAL / KOZAA / IPEKE; kaynakta Temmuz 2025'e kadar PEHOL, fiyat verisinde TEHOL). Evren kapsaması %98,9'dan %100'e çıktı; bu üç hissenin eksik ay sonu takas kayıtları da alındı (177 istek).
+> - **Sonuçlar biraz zayıfladı, yön ve yorum değişmedi.** Öne çıkan ölçüde (kurumlar arasında el değiştiren lot ÷ hacim) ilişki 0,093 → 0,088 (t 6,4 → 5,9; yine 6/6 yıl), üst − alt beşte bir +%2,5 → +%2,3 (t 3,6 → 3,4), kontrollerle t 4,0 → 3,7, modelin yanında t 3,1 → 3,0. %2'nin altındaki bantta −%1,9 → −%1,8 (t −3,3 → −3,1). İleriye dönük kurum sınaması: t 2,1 → 2,0 (kontrollerle 0,9). 71 ay, 20.570 hisse-ay.
+>
+> Bundan sonra bir ay, son seansı saklandığında kendiliğinden yazılır (`akd.complete_months`), ve veri akışı çalışmayı o zaman yeniden koşturur (`akd_study` görevi).
+
 ## Kısa cevap
 
 1. **"Kim alıyor" bir şey söylemiyor.** Alımın birkaç kurumda toplanması, alan kurumların satanlardan kalabalık olması, Bank of America'nın ya da yabancı sermayeli kurumların net alımı, Midas'ın net alımı, büyük alıcıların iki aydır alıyor olması, büyük alıcıların ucuzdan almış olması: sonraki ayın getirisiyle ilişkisi olan yok (hepsinde |t| < 3; çoğunda 1'in altında).
@@ -198,7 +206,7 @@ Aynı on iki ölçü, saklanan 65 günün (28 Ağustos – 27 Kasım 2026) her b
 4. **Kısa satış yok.** Bulgunun işe yarayan yarısı "geride kalanlar"; açığa satmadan bundan getiri elde edilmez. Kullanımı kaçınmaktır.
 5. **Aylık veri.** Ölçüler ayın toplamından kuruldu; ay içinde ne zaman olduğu bilinmez. Günlük veri 65 gün; günlük sinyaller için yetmiyor.
 6. **Bölünme ayları** takastaki lot değişimiyle ayıklandı; takas görüntüsü olmayan hisse-aylarda (%6,8) ayıklama yapılamadı.
-7. **Kodu değişen dört hisse eşlenmedi**; evrenin %1,1'i eksik. Kaynak üç hisseyi geçmişte de bugünkü koduyla veriyor (TRALT, TRMET, TRENJ; fiyat verisinde Kasım 2025'e kadar KOZAL, KOZAA, IPEKE), birini ise o günkü koduyla (Temmuz 2025'e kadar PEHOL; fiyat verisinde baştan beri TEHOL). Ayrıca fiyat verisinin geçmişinde hiç bulunmayan birkaç hisse (ör. CEMAS, LYDHO, ISYAT) evrene giremiyor; bu, evreni fiyat verisinden kuran bütün çalışmaların ortak sınırı.
+7. **Kodu değişen dört hisse bu tablolarda yok** (evrenin %1,1'i); 30 Kasım 2026 güncellemesinde eşlendiler (baştaki not). Kaynak üç hisseyi geçmişte de bugünkü koduyla veriyor (TRALT, TRMET, TRENJ; fiyat verisinde Kasım 2025'e kadar KOZAL, KOZAA, IPEKE), birini ise o günkü koduyla (Temmuz 2025'e kadar PEHOL; fiyat verisinde baştan beri TEHOL); iki taraf artık bugünkü kodda birleştiriliyor (`akd.rename_prices`, `akd.month_flows`). Fiyat verisinin geçmişinde hiç bulunmayan birkaç hisse (ör. CEMAS, LYDHO, ISYAT) ise evrene hâlâ giremiyor; bu, evreni fiyat verisinden kuran bütün çalışmaların ortak sınırı.
 8. **Lisans.** Aracı kurum dağılımı lisanslı piyasa verisidir; üçüncü bir site yeniden yayımlıyor. Kişisel araştırma için kullanılıyor; ürün olarak satılacaksa kendi veri lisansı gerekir.
 
 ## Yeniden üretmek

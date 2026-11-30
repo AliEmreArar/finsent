@@ -12,7 +12,9 @@
     crypto: 'En çok işlem gören 150 çift gösterilir; araştırma tarafında listeden çıkmış çiftler de dahil 700\'den fazlasının geçmişi saklanır. Sabit coinler, kaldıraçlı ve başka varlığa endeksli tokenlar dışarıda.',
     us: 'S&P 500\'ün bugünkü üyeleri (Wikipedia listesi) ve Yahoo Finance günlük fiyatları. Endeksten çıkmış hisseler burada yok; geçmişe dönük sonuçlar bu yüzden olduğundan iyi görünür.',
   };
-  const NOUN = { crypto: 'coin', us: 'hisse' };
+  // the asset's name with its Turkish endings: plural, "of the ...s", "of the ...", "with the ..."
+  const NOUN = { crypto: { many: 'coinler', ofMany: 'coinlerin', of: 'coinin', with: 'coinle' },
+                 us: { many: 'hisseler', ofMany: 'hisselerin', of: 'hissenin', with: 'hisseyle' } };
 
   // ------------------------------------------------------------------ the market page
   window.pageWorld = async function pageWorld(v, market) {
@@ -37,7 +39,8 @@
         <div id="w-table">${skel(320)}</div>
         <p class="note" style="margin:12px 0 0">${esc(WHAT[market])} Yatırım tavsiyesi değildir.</p></div>`;
     let d;
-    try { d = await api(`/world/${market}`); } catch (e) { v.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    try { d = await api(`/world/${market}`); } catch (e) { if (document.getElementById('w-table')) v.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    if (!document.getElementById('w-table')) return;       // the answer came after the user had left the page
     if (!d.as_of || !d.rows.length) {
       v.innerHTML = `<div class="page-head"><div><h1>${esc(M.long)}</h1></div></div><div class="card"><div class="empty">Bu piyasanın verisi henüz yüklenmedi.
         Veri akışı bir sonraki çalışmasında getirir; elle: <code>finsent world-update --market ${market}</code></div></div>`;
@@ -56,7 +59,7 @@
       const last = Number(series.at(-1).v), prev = Number(series.at(-2).v);
       $('#w-val').textContent = `${market === 'crypto' ? '$' : ''}${num(last, 2)}`;
       const b = d.breadth, tot = (b.up + b.down + b.flat) || 1;
-      $('#w-meta').innerHTML = `${chg(last / prev - 1)}<span class="muted small">${fdate(series.at(-1).d)} kapanışı · gösterilen ${NOUN[market]}lerin işlem hacmi ${cashIn(b.value, 'USD')}</span>`;
+      $('#w-meta').innerHTML = `${chg(last / prev - 1)}<span class="muted small">${fdate(series.at(-1).d)} kapanışı · gösterilen ${NOUN[market].ofMany} işlem hacmi ${cashIn(b.value, 'USD')}</span>`;
       $('#w-breadth').innerHTML = `<div class="breadth"><span style="flex-grow:${b.up};background:var(--up)"></span>
         <span style="flex-grow:${b.flat};background:var(--neutral)"></span><span style="flex-grow:${b.down};background:var(--down)"></span></div>
         <div class="legend-row"><span><span class="sw" style="background:var(--up)"></span>${b.up} yükselen</span>
@@ -81,7 +84,7 @@
         ${bar('50 günlük ortalamasının üstünde', share('above_sma_50'), 'Kısa vadeli yükseliş eğilimindekilerin payı')}
         ${rsi.length ? bar('RSI 30\'un altında (aşırı satım)', rsi.filter((r) => r.rsi_14 < 30).length / rsi.length, '14 günlük RSI') : ''}
         ${rsi.length ? bar('RSI 70\'in üstünde (aşırı alım)', rsi.filter((r) => r.rsi_14 > 70).length / rsi.length, '14 günlük RSI') : ''}</div>
-      <div class="note" style="margin:14px 0 6px">Ortanca ${NOUN[market]}in getirisi</div>
+      <div class="note" style="margin:14px 0 6px">Ortanca ${NOUN[market].of} getirisi</div>
       <div class="stats" style="grid-template-columns:repeat(4,minmax(0,1fr))">${med('1 hafta', 'change_1w')}${med('1 ay', 'change_1m')}${med('3 ay', 'change_3m')}${med('1 yıl', 'change_1y')}</div>
       <div class="chips" style="margin-top:14px"><a class="pill acc" href="#/tarama">Bu piyasada hangi ölçü işe yaradı? →</a>
         <a class="pill" href="#/strateji">Strateji dene</a><a class="pill" href="#/portfoy">Sanal portföy</a></div>`;
@@ -94,20 +97,20 @@
     $('#w-act').innerHTML = movers(d.active);
 
     // every asset, sortable
-    $('#w-all').textContent = `Tüm ${NOUN[market]}ler (${rows.length})`;
+    $('#w-all').textContent = `Tüm ${NOUN[market].many} (${rows.length})`;
     const COLS = [['symbol', 'Sembol', false], ['title', 'Ad', false], ['close', 'Fiyat', true], ['change_1d', 'Gün', true], ['change_1w', '1 hafta', true],
       ['change_1m', '1 ay', true], ['change_3m', '3 ay', true], ['change_1y', '1 yıl', true], ['rsi_14', 'RSI', true], ['value_30d', 'Hacim (30 gün ort.)', true]];
     const sort = { key: 'value_30d', dir: -1 };
     const ret = (x) => `<td class="num ${dirCls(x)}">${pct(x, 1)}</td>`;
     const table = () => {
-      const q = $('#w-filter').value.trim().toUpperCase();
+      const q = String($('#w-filter').value || '').trim().toUpperCase();
       const list = rows.filter((r) => !q || r.symbol.includes(q) || (r.title || '').toUpperCase().includes(q)).sort((a, b) => {
         const x = a[sort.key], y = b[sort.key];
         if (none(x) && typeof x !== 'string') return 1;
         if (none(y) && typeof y !== 'string') return -1;
         return (typeof x === 'string' ? x.localeCompare(y) : x - y) * sort.dir;
       });
-      $('#w-table').innerHTML = `<div class="tbl-wrap" style="max-height:640px;overflow:auto"><table class="tbl"><tr>${COLS.map(([k, l, n]) =>
+      $('#w-table').innerHTML = `<div class="tbl-wrap" style="max-height:640px;overflow:auto"><table class="tbl wt"><tr>${COLS.map(([k, l, n]) =>
         `<th data-k="${k}" style="cursor:pointer${n ? ';text-align:right' : ''}" title="Sıralamak için tıkla">${l}${sort.key === k ? (sort.dir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('')}</tr>
         ${list.map((r) => `<tr style="cursor:pointer" onclick="location.hash='#/hisse/${esc(r.symbol)}'"><td><b>${esc(r.symbol)}</b></td><td class="muted">${esc((r.title || '').slice(0, 34))}</td>
           <td class="num">${px(r.close)}</td>${ret(r.change_1d)}${ret(r.change_1w)}${ret(r.change_1m)}${ret(r.change_3m)}${ret(r.change_1y)}
@@ -130,7 +133,7 @@
     if (!chartCard) return;
     chartCard.insertAdjacentHTML('afterend', `<div class="grid g-2" style="margin-top:16px">
       <div class="card reveal"><div class="card-head"><h2>${esc(M.benchName)} ile karşılaştırma</h2><a class="hint" href="#/cift/${esc(sym)}/${M.benchmark}">Çift grafiği →</a></div><div id="wa-cmp">${skel(170)}</div></div>
-      <div class="card reveal" style="animation-delay:.05s"><div class="card-head"><h2>Bu ${NOUN[market]}le ne yapılabilir?</h2></div>
+      <div class="card reveal" style="animation-delay:.05s"><div class="card-head"><h2>Bu ${NOUN[market].with} ne yapılabilir?</h2></div>
         <div class="chips" style="margin-bottom:12px"><a class="pill acc" href="#/strateji">Strateji laboratuvarında sına</a><a class="pill" href="#/portfoy">Sanal portföyde al-sat</a>
           <a class="pill" href="#/tarama">Bu piyasada sınanan ölçüler</a></div>
         <p class="muted small" style="margin:0;line-height:1.6">${market === 'crypto'
@@ -144,7 +147,7 @@
       const row = (l, k) => { const diff = none(s[k]) || none(b[k]) ? null : s[k] - b[k];
         return `<tr><td>${l}</td><td class="num ${dirCls(s[k])}">${pct(s[k], 1)}</td><td class="num ${dirCls(b[k])}">${pct(b[k], 1)}</td>
           <td class="num ${dirCls(diff)}"><b>${diff === null ? '–' : `${diff > 0 ? '+' : ''}${num(diff * 100, 1)} puan`}</b></td></tr>`; };
-      $('#wa-cmp').innerHTML = `<div class="tbl-wrap"><table class="tbl"><tr><th>Dönem</th><th style="text-align:right">${esc(sym)}</th><th style="text-align:right">${esc(M.benchName)}</th><th style="text-align:right">Fark</th></tr>
+      $('#wa-cmp').innerHTML = `<div class="tbl-wrap"><table class="tbl wt"><tr><th>Dönem</th><th style="text-align:right">${esc(sym)}</th><th style="text-align:right">${esc(M.benchName)}</th><th style="text-align:right">Fark</th></tr>
         ${row('1 hafta', 'change_1w')}${row('1 ay', 'change_1m')}${row('3 ay', 'change_3m')}${row('1 yıl', 'change_1y')}</table></div>
         <p class="note" style="margin:10px 0 0">Ortalama günlük işlem hacmi (1 yıl): ${cashIn(s.avg_volume_1y, 'USD')}</p>`;
     } catch { $('#wa-cmp').innerHTML = '<div class="empty">Karşılaştırma yüklenemedi.</div>'; }
@@ -177,6 +180,7 @@
       <div id="sc-body">${skel(420)}</div>`;
     let d;
     try { d = await api('/world-scan'); } catch (e) { $('#sc-body').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    if (!document.getElementById('sc-body')) return;       // the answer came after the user had left the page
     const have = ORDER.filter((k) => d.available && d.markets && d.markets[k]);
     if (!have.length) {
       $('#sc-body').innerHTML = '<div class="card"><div class="empty">Tarama henüz çalıştırılmadı (<code>python scripts/world_scan.py --save</code>).</div></div>';
@@ -218,9 +222,15 @@
         const sel = withF.includes(st.market) ? st.market : withF[0];
         const f = d.markets[sel].model.with_filter;
         const years = Object.keys(f.basket.by_year || {});
+        // how much of the result is one year's: the rest of the period compounded without the filtered basket's best year
+        const best = years.reduce((a, y) => (f.filtered.by_year[y] > f.filtered.by_year[a] ? y : a), years[0]);
+        const rest = (key) => years.filter((y) => y !== best).reduce((p, y) => p * (1 + f[key].by_year[y]), 1) - 1;
+        const oneYear = years.length > 2 ? `<p class="note" style="margin:10px 0 0"><b>Tek yıla ne kadar bağlı?</b> ${esc(d.markets[sel].name)} için en iyi yıl (${best}) çıkarılınca kalan ${years.length - 1} yılın toplam getirisi:
+            filtreli sepet <b class="${dirCls(rest('filtered'))}">${pct(rest('filtered'), 0)}</b>, filtresiz sepet <b class="${dirCls(rest('basket'))}">${pct(rest('basket'), 0)}</b>,
+            kıyas varlığını elde tutmak <b class="${dirCls(rest('benchmark'))}">${pct(rest('benchmark'), 0)}</b>.</p>` : '';
         return `<div class="card reveal" style="margin-top:16px"><div class="card-head" style="flex-wrap:wrap"><h2>Ek sınama: model sepeti, piyasa düşerken kenarda</h2>
             <span class="pill acc" title="Bu sınama ilk sonuçlar görüldükten sonra eklendi">sonradan eklendi</span></div>
-          <div class="tbl-wrap"><table class="tbl"><tr><th rowspan="2">Ne tutuluyor?</th>${withF.map((k) => `<th colspan="2" style="text-align:center">${esc(d.markets[k].name)}
+          <div class="tbl-wrap"><table class="tbl wt"><tr><th rowspan="2">Ne tutuluyor?</th>${withF.map((k) => `<th colspan="2" style="text-align:center">${esc(d.markets[k].name)}
               <span class="muted small" style="font-weight:400">${fdate(d.markets[k].model.from).slice(-4)}–${fdate(d.markets[k].model.to).slice(-4)}</span></th>`).join('')}</tr>
             <tr>${withF.map(() => '<th style="text-align:right">Yılda</th><th style="text-align:right">En derin düşüş</th>').join('')}</tr>
             ${ROWS.map(([key, label], i) => `<tr class="${i === 0 ? 'hl' : ''}"><td>${label}</td>${withF.map((k) => { const x = d.markets[k].model.with_filter[key];
@@ -228,8 +238,9 @@
             <tr><td class="muted">Filtreyle piyasada geçen süre</td>${withF.map((k) => `<td class="num muted" colspan="2">%${num(d.markets[k].model.with_filter.time_in_market * 100, 0)}</td>`).join('')}</tr>
           </table></div>
           <div class="note" style="margin:14px 0 6px">${esc(d.markets[sel].name)}: yıl yıl getiri</div>
-          <div class="tbl-wrap"><table class="tbl"><tr><th>Yıl</th>${ROWS.map(([, l]) => `<th style="text-align:right">${l}</th>`).join('')}</tr>
+          <div class="tbl-wrap"><table class="tbl wt"><tr><th>Yıl</th>${ROWS.map(([, l]) => `<th style="text-align:right">${l}</th>`).join('')}</tr>
             ${years.map((y) => `<tr><td>${y}</td>${ROWS.map(([key]) => { const v = f[key].by_year[y]; return `<td class="num ${dirCls(v)}">${pct(v, 0)}</td>`; }).join('')}</tr>`).join('')}</table></div>
+          ${oneYear}
           <p class="note" style="margin:12px 0 0">İlk tarama, modelin coinleri BIST hisseleri kadar tutarlı sıraladığını, ama yalnızca alım yapan sepetin zirvesinden %86 düştüğünü gösterdi. Bunun üzerine ayarlanacak hiçbir şeyi olmayan tek bir soru eklendi:
             aynı sepet, paranın yalnızca dört trend kuralının izin verdiği kadarı piyasadayken (karar kapanışta, uygulama ertesi kapanışta; kalan nakit faizsiz).
             <b>Bu bir kanıt değil, gözlemdir:</b> sonuçlar görüldükten sonra eklendi ve her piyasada kıyas varlığının tek bir geçmişine dayanıyor. BIST satırında nakit faizsiz sayıldığı için filtre olduğundan zayıf görünür.
@@ -238,7 +249,7 @@
       $('#sc-body').innerHTML = `
         <div class="card reveal"><div class="card-head" style="flex-wrap:wrap"><h2>Hangi ölçü hangi piyasada getiriyle ilişkili?</h2>
           <div class="seg" id="sc-h"><button data-h="f5" class="${st.h === 'f5' ? 'on' : ''}">Sonraki 5 gün</button><button data-h="f20" class="${st.h === 'f20' ? 'on' : ''}">Sonraki 20 gün</button></div></div>
-          <div class="tbl-wrap"><table class="tbl"><tr><th rowspan="2">Ölçü</th><th rowspan="2" title="Akademik yazının beklediği yön">Yazındaki beklenti</th>
+          <div class="tbl-wrap"><table class="tbl wt"><tr><th rowspan="2">Ölçü</th><th rowspan="2" title="Akademik yazının beklediği yön">Yazındaki beklenti</th>
             ${have.map((k) => `<th colspan="2" style="text-align:center">${esc(d.markets[k].name)}</th>`).join('')}</tr>
             <tr>${have.map(() => '<th style="text-align:right" title="Ölçü ile sonraki getiri arasındaki sıra korelasyonu">İlişki</th><th style="text-align:right">t</th>').join('')}</tr>
             ${sigs.map((s) => `<tr><td title="${esc((MEASURE[s.key] || ['', ''])[1])}">${esc((MEASURE[s.key] || [s.key])[0])}${s.only ? ` <span class="muted small">yalnızca ${esc(d.markets[s.only]?.name || s.only)}</span>` : ''}</td>
@@ -254,7 +265,7 @@
 
         <div class="card reveal" style="margin-top:16px"><div class="card-head" style="flex-wrap:wrap"><h2>Alınıp satılabilir mi? Maliyetten sonra sepetler</h2>
           <div class="seg" id="sc-m">${have.map((k) => `<button data-m="${k}" class="${st.market === k ? 'on' : ''}">${esc(d.markets[k].name)}</button>`).join('')}</div></div>
-          <div class="tbl-wrap"><table class="tbl"><tr><th>Ölçü</th><th style="text-align:right">İlişki</th><th style="text-align:right">t</th><th style="text-align:right">Aynı yönlü yıl</th>
+          <div class="tbl-wrap"><table class="tbl wt"><tr><th>Ölçü</th><th style="text-align:right">İlişki</th><th style="text-align:right">t</th><th style="text-align:right">Aynı yönlü yıl</th>
             <th style="text-align:right" title="En yüksek beşte bir − en düşük beşte bir, sonraki ${bars} gün">Üst − alt beşte bir</th><th>Sepet</th>
             <th style="text-align:right" title="Sepetin, evrenin tamamını eşit ağırlıkla tutmaya göre yıllık farkı; maliyetler düşülmüş">Evrene göre, yılda</th><th style="text-align:right">t</th><th style="text-align:right">Önde olduğu yıl</th></tr>
             ${detail}</table></div>
@@ -265,11 +276,11 @@
 
         <div class="grid g-2" style="margin-top:16px">
           <div class="card reveal"><div class="card-head"><h2>BIST'teki model, her piyasada kendi geçmişiyle</h2></div>
-            <div class="tbl-wrap"><table class="tbl"><tr>${have.map((k) => `<th>${esc(d.markets[k].name)}</th>`).join('')}</tr><tr style="vertical-align:top">${have.map(model).join('')}</tr></table></div>
+            <div class="tbl-wrap"><table class="tbl wt"><tr>${have.map((k) => `<th>${esc(d.markets[k].name)}</th>`).join('')}</tr><tr style="vertical-align:top">${have.map(model).join('')}</tr></table></div>
             <p class="note" style="margin:12px 0 0">Model sepetinin arkasındaki sıralama modeli (aynı özellikler, aynı ayarlar, 20 günlük hedef) her piyasada yalnızca o piyasanın geçmişiyle eğitildi ve
               her yıl, o yıldan önceki veriyle sınandı. Sepet: en iyi puanlı varlıklar, eşit ağırlık, 20 günde bir, maliyet sonrası.</p></div>
           <div class="card reveal" style="animation-delay:.05s"><div class="card-head"><h2>Piyasa filtresi: düşerken kenarda durmak</h2></div>
-            <div class="tbl-wrap"><table class="tbl"><tr>${have.map((k) => `<th>${esc(d.markets[k].name)}</th>`).join('')}</tr><tr style="vertical-align:top">${have.map(trend).join('')}</tr></table></div>
+            <div class="tbl-wrap"><table class="tbl wt"><tr>${have.map((k) => `<th>${esc(d.markets[k].name)}</th>`).join('')}</tr><tr style="vertical-align:top">${have.map(trend).join('')}</tr></table></div>
             <p class="note" style="margin:12px 0 0">Dört standart tek parametreli trend kuralı (${esc((d.markets[have[0]].trend?.rules || []).join(', '))}) kıyas varlığına uygulandı: kuralların kaçı "al" diyorsa paranın o kadarı piyasada.
               Karar günün kapanışında verilir, ertesi günün kapanışında uygulanır; hepsi dolar cinsinden, nakit faizsiz. Tek bir varlığın tek bir geçmişi olduğu için bu bir kanıt değil, bir gözlemdir.</p></div>
         </div>

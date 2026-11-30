@@ -113,9 +113,9 @@ Yerel depo `data/market/akd.db` (SQLite): `trade` (gün × hisse × kurum), `ask
 ## Sıradaki işler
 
 - **Fiyat verisindeki hacmi onarmak.** 130 hisse-günde Yahoo'nun hacmi yanlış (yukarıda); bu depodaki günlük toplam doğru değeri veriyor. Günlük deponun başladığı 28 Ağustos 2026'dan öncesi için (fiyat verisinin Yahoo'dan geldiği 22 Kasım 2025'ten itibaren) aylık toplamlar hangi hisse-ayların bozuk olduğunu gösteriyor; o hisselerin günleri `akdh` ile tek tek alınabilir.
-- **Kasım 2026 ve sonraki aylar:** biten her ay `finsent akd-months --start 2026-11 --end 2026-11` ile eklenir (60 istek), ardından iki çalışma betiği yeniden koşulur. Otomatik değil.
+- ~~Kasım 2026 ve sonraki aylar~~ **(yapıldı, 30 Kasım 2026):** bir ay, son seansı saklandığında seanslarının toplamından kendiliğinden yazılır (`akd.complete_months`; kaynağa istek gitmez) ve veri akışındaki `akd_study` görevi iki çalışma betiğini o zaman yeniden koşturur. Kasım 2026 böyle eklendi. Günlük deponun kapsamadığı bir ay için `finsent akd-months` hâlâ geçerli.
 - **Günlük sinyaller.** 65 günlük ön bakış bir şey göstermedi; sınamak için bir iki yıllık günlük geçmiş (yılda yaklaşık 15.000 istek) ve tavan/taban kilitlerini işleyen benzetimci gerekir.
-- **Kodu değişen hisseler:** kaynak üç hisseyi geçmişte de bugünkü koduyla veriyor (TRALT, TRMET, TRENJ; fiyat verisinde Kasım 2025'e kadar KOZAL, KOZAA, IPEKE), birini o günkü koduyla (Temmuz 2025'e kadar PEHOL; fiyat verisinde baştan beri TEHOL). Eşleme yapılmadı; çalışmada bu dört hisse eksik.
+- ~~Kodu değişen hisseler~~ **(yapıldı, 30 Kasım 2026):** kaynak üç hisseyi geçmişte de bugünkü koduyla veriyor (TRALT, TRMET, TRENJ; fiyat verisinde Kasım 2025'e kadar KOZAL, KOZAA, IPEKE), birini o günkü koduyla (Temmuz 2025'e kadar PEHOL; fiyat verisinde baştan beri TEHOL). Çalışmada iki taraf bugünkü kodda birleştiriliyor (`akd.PRICE_RENAMES`, `akd.SOURCE_RENAMES`); üç hissenin 2021–2025 ay sonu takas kayıtları da alındı. Uygulamanın sayfaları (son 63 seans) bundan etkilenmiyordu.
 - **28 Ağustos'tan eski günler** (`finsent akd-backfill`): yılda yaklaşık 15.000 istek ve 780 MB.
-- **Adı bilinmeyen dört üye kodunun adları.**
+- **Adı bilinmeyen üye kodlarının adları.** Son 63 seansta işlem yapan 20 kodun adı kurum listesinde yok (ALM, ALQ, ANC, AXM, BLS, BSK, DET, DMD, ERM, FBY, GMK, KVP, MBS, PPR, TEB, TVM, VMD, XRM, YTM ve "diğer" toplamı); sayfalarda kodlarıyla görünüyorlar. Adlar tahminle değil, Borsa İstanbul'un üye listesinden alınmalı.
 - **Varantlar ve fon payları** alınmıyor; yanıtlarda var.
