@@ -14,8 +14,13 @@ members) lined up with the next month's return in every year 2021-2026; the meas
    trade at the next close, costs, limit locks, 20 start-day tranches) on the 200 most traded
    stocks: the model basket, the same basket without the stocks whose volume stayed inside the
    same members, a blended rank, and the measure alone.
-4. The pilot on single sessions pointed the other way. Is that the limit-down queues of the
-   sell-off?   The same pilot without the stock-days that closed at a price limit.
+4. Is there a level below which it matters?   Bands of the measure itself (not ranks): the mean of
+   the next 20 sessions and how often a month ended more than 30 % down, before and during the
+   autumn 2026 sell-off. The stock card uses these bands.
+5. The pilot on single sessions pointed the other way. Is that the limit-down queues of the
+   sell-off?   The same pilot without the stock-days that closed at a price limit on the
+   table's day (known that evening). Leaving out the days that were at a limit *afterwards*
+   as well turns the sign around, but that conditions on the future and is shown only to say so.
 
 The variable (``turn_between``) was picked after seeing akd_study.py on the same months, so this
 checks a hypothesis; it is not an out-of-sample test.
@@ -42,6 +47,7 @@ import akd_study  # noqa: E402 - the study this follows: same universe, same mon
 SIGNAL = "turn_between"
 CONTROLS = ("log_liq", "vol_60", "max_20", "mom_12_1")        # as in takas_overlay_lab.py
 HOLD, TOP, START = 20, 20, "2021-03-01"
+BANDS = ([0.0, 0.02, 0.03, 0.05, 0.08, 1.0], ["under 2%", "2-3%", "3-5%", "5-8%", "over 8%"])      # of the month's volume
 CRASH_FROM = "2026-08-01"                                     # month-ends whose following 20 sessions fall in the autumn 2026 sell-off
 
 
@@ -203,7 +209,31 @@ def main() -> None:
             print(f"    {name:57} {perf['cagr']:+7.1%}  excess {perf['excess']:+6.1%} (t {perf['t']:+.1f}, {row['years_ahead']})  "
                   f"drawdown {perf['max_drawdown']:.0%}  turnover {row['turnover_per_year']:.1f}x{extra}")
 
-    # ---- 4. the pilot on single sessions, without the stock-days at a price limit
+    # ---- 4. by the level itself
+    crash_from = pd.Timestamp(CRASH_FROM)
+    d = f.dropna(subset=[SIGNAL, "x_f20"]).copy()
+    d["band"] = pd.cut(d[SIGNAL], BANDS[0], labels=BANDS[1], include_lowest=True)
+    late = d["date"] >= crash_from
+    lost = lambda p: float((p["f20"] < -0.30).mean()) if len(p) else None  # noqa: E731
+    tm = lambda v: float(v.mean() / v.std(ddof=1) * np.sqrt(len(v))) if len(v) > 2 else float("nan")  # noqa: E731
+    print(f"\n== 4. by the level of {SIGNAL}: next 20 sessions relative to the month's average; share of stock-months that lost over 30% ==")
+    print(f"  {'level':9} {'stock-months':>12} | {'all: mean':>9} {'t':>5} {'lost':>6} | {'before Aug 2026: mean':>21} {'t':>5} {'lost':>6} | {'from Aug 2026: mean':>19} {'lost':>6}")
+    res["by_level"] = []
+    for i, name in enumerate(BANDS[1]):
+        part = d[d["band"] == name]
+        pre, post = part[~late[part.index]], part[late[part.index]]
+        per, per_pre = part.groupby("date")["x_f20"].mean(), pre.groupby("date")["x_f20"].mean()
+        row = {"band": name, "upper": None if i == len(BANDS[1]) - 1 else BANDS[0][i + 1], "stock_months": int(len(part)),
+               "share": float(len(part) / len(d)), "mean": float(per.mean()), "t": tm(per), "median": float(part["x_f20"].median()),
+               "months_below_average": float((per < 0).mean()), "lost_30": lost(part),
+               "mean_before": float(per_pre.mean()), "t_before": tm(per_pre), "lost_30_before": lost(pre),
+               "mean_crash": float(post["x_f20"].mean()) if len(post) else None, "lost_30_crash": lost(post), "n_crash": int(len(post))}
+        res["by_level"].append(row)
+        tail = f"{row['mean_crash'] * 100:+18.1f}% {row['lost_30_crash']:6.1%}" if len(post) else ""
+        print(f"  {name:9} {len(part):12,} | {row['mean'] * 100:+8.2f}% {row['t']:+5.1f} {row['lost_30']:6.1%} | "
+              f"{row['mean_before'] * 100:+20.2f}% {row['t_before']:+5.1f} {row['lost_30_before']:6.1%} | {tail}")
+
+    # ---- 5. the pilot on single sessions, without the stock-days at a price limit
     flows = akd.day_flows(s)
     if flows["month"].nunique() >= 40:
         g = akd.month_features(flows)
@@ -213,14 +243,15 @@ def main() -> None:
         g["liq_rank"] = glook(liq.rank(axis=1, ascending=False, method="first"))
         g["f1"] = glook(alpha.forward_returns(adj, 1, lag=1))
         locked = adj["lim_up"] | adj["lim_dn"]
-        # the table's own day, the day one would trade (the next) and the day one would be out (the one after)
-        g["locked"] = (pd.Series(glook(locked.astype(float))).fillna(0) + pd.Series(glook(locked.shift(-1).astype(float))).fillna(0)
-                       + pd.Series(glook(locked.shift(-2).astype(float))).fillna(0)).to_numpy() > 0
+        at = lambda k: pd.Series(glook(locked.shift(-k).astype(float))).fillna(0).to_numpy() > 0  # noqa: E731
+        g["locked_today"] = at(0)                                   # known when the table is: the stock closed at a limit that day
+        g["locked_after"] = at(1) | at(2)                           # the day one would trade, and the day after: not known in advance
         g = g[g["liq_rank"] <= akd_study.UNIVERSE].copy()
-        print(f"\n== 4. the pilot on single sessions: {g['date'].nunique()} sessions, {len(g):,} stock-days, {g['locked'].mean():.1%} of them at a price limit "
-              "on the day, the next or the one after ==")
-        res["daily_pilot"] = {"sessions": int(g["date"].nunique()), "stock_days": int(len(g)), "locked_share": float(g["locked"].mean()), "signals": []}
-        for name, part in (("all", g), ("free", g[~g["locked"]])):
+        print(f"\n== 5. the pilot on single sessions: {g['date'].nunique()} sessions, {len(g):,} stock-days; at a price limit on the table's day "
+              f"{g['locked_today'].mean():.1%}, on that day or the two after {(g['locked_today'] | g['locked_after']).mean():.1%} ==")
+        res["daily_pilot"] = {"sessions": int(g["date"].nunique()), "stock_days": int(len(g)), "locked_today_share": float(g["locked_today"].mean()),
+                              "locked_any_share": float((g["locked_today"] | g["locked_after"]).mean()), "signals": []}
+        for name, part in (("all", g), ("free", g[~g["locked_today"]]), ("free_look_ahead", g[~(g["locked_today"] | g["locked_after"])])):
             part = part.copy()
             part["x_f1"] = part["f1"] - part.groupby("date")["f1"].transform("mean")
             for sig, _ in akd_study.SIGNALS:
@@ -228,10 +259,11 @@ def main() -> None:
                 res["daily_pilot"]["signals"].append({"sample": name, "signal": sig, "ic": ic.get("ic"), "t": ic.get("t"), "n": ic.get("n_days"),
                                                       "q5_minus_q1": qs["top_minus_bottom"], "spread_t": qs["t"]})
         rows = {(r["sample"], r["signal"]): r for r in res["daily_pilot"]["signals"]}
-        print(f"  {'signal':14} | {'all: IC':>8} {'t':>5} {'Q5-Q1':>8} | {'not at a limit: IC':>18} {'t':>5} {'Q5-Q1':>8} {'t':>5}")
+        print(f"  {'signal':14} | {'all: IC':>8} {'t':>5} {'Q5-Q1':>8} | {'not at a limit that day: IC':>27} {'t':>5} {'Q5-Q1':>8} {'t':>5} | {'nor the two days after (looks ahead): IC':>40} {'t':>5}")
         for sig, _ in akd_study.SIGNALS:
-            x, y = rows[("all", sig)], rows[("free", sig)]
-            print(f"  {sig:14} | {x['ic']:+8.4f} {x['t']:+5.1f} {x['q5_minus_q1'] * 100:+7.3f}% | {y['ic']:+18.4f} {y['t']:+5.1f} {y['q5_minus_q1'] * 100:+7.3f}% {y['spread_t']:+5.1f}")
+            x, y, z = rows[("all", sig)], rows[("free", sig)], rows[("free_look_ahead", sig)]
+            print(f"  {sig:14} | {x['ic']:+8.4f} {x['t']:+5.1f} {x['q5_minus_q1'] * 100:+7.3f}% | {y['ic']:+27.4f} {y['t']:+5.1f} {y['q5_minus_q1'] * 100:+7.3f}% {y['spread_t']:+5.1f} | "
+                  f"{z['ic']:+40.4f} {z['t']:+5.1f}")
 
     (out_dir / "akd_overlay.json").write_text(json.dumps(res, indent=1, default=float), encoding="utf-8")
     print(f"\nwrote {out_dir / 'akd_overlay.json'}")
