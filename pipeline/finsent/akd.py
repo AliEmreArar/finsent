@@ -64,6 +64,8 @@ log = logging.getLogger(__name__)
 SHARE = ".E.BIST"                # the instrument codes of shares; warrants (".V"), funds and rights are left out
 WINDOWS = (1, 5, 21, 63)         # sessions: a day, a week, a month, three months
 LEADERS = 5                      # the members charted day by day on a stock's card: its largest net buyers and sellers
+FOREIGN = ("MLB", "HSY", "UBS", "RBS", "REN", "RJS", "SAX", "UCI", "ICT", "GNI")     # members owned by foreign banks and brokers
+RETAIL = "MDS"                   # the retail-app broker (Midas)
 READY_AT = clock(18, 45)         # Istanbul: the closing session is over; before it the day's table is live data
 ISTANBUL = ZoneInfo("Europe/Istanbul")
 IDLE_AFTER = 5                   # a member without a single share trade in this many asked sessions is not asked first
@@ -459,6 +461,75 @@ def month_flows(settings: Settings) -> pd.DataFrame:
         whole = {d for (d,) in conn.execute("SELECT date FROM month")}
         f = pd.read_sql_query("SELECT date AS month, symbol, broker, buy_lots, sell_lots, buy_value, sell_value FROM month_trade", conn)
     return f[f["month"].isin(whole)].reset_index(drop=True)
+
+
+def month_features(flows: pd.DataFrame, top: int = 5) -> pd.DataFrame:
+    """One row per (month, stock): how the month's trading was spread over the members.
+
+    Everything is a share of the lots traded in the month (``vol``, each lot counted once), so
+    stocks of any size compare. A member's *net* is what it bought minus what it sold; the lots
+    it bought and sold within the month cancel out.
+
+    turn_between     lots that ended the month with another member / vol
+    top5_buy, top1_buy   net of the five (one) largest net buyers / vol
+    top5_sell        net sales of the five largest net sellers / vol
+    breadth          (net buyers - net sellers) / (net buyers + net sellers), counting members
+    buy_hhi          concentration of the net buying (sum of squared shares of it)
+    conc_gap         the top five's share of the net buying minus the top five's share of the net selling
+    bofa, foreign, retail   net of Bank of America / of the foreign-owned members / of Midas, / vol
+    buy_price_gap    the five largest net buyers' average buying price against the month's average price - 1
+    persist          the net, a month earlier, of this month's five largest net buyers / that month's vol
+
+    A stock whose buy lots do not equal its sell lots in a month is left out of that month."""
+    f = flows[["month", "symbol", "broker", "buy_lots", "sell_lots", "buy_value", "sell_value"]].copy()
+    f["net"] = f["buy_lots"] - f["sell_lots"]
+    key = ["month", "symbol"]
+    g = f.groupby(key, sort=False)
+    out = g.agg(vol=("buy_lots", "sum"), sold=("sell_lots", "sum"), value=("buy_value", "sum"), members=("broker", "size"))
+    f["rank_buy"] = g["net"].rank(method="first", ascending=False)
+    f["rank_sell"] = g["net"].rank(method="first", ascending=True)
+    buyers, sellers = f[f["net"] > 0], f[f["net"] < 0]
+    top_b, top_s = buyers[buyers["rank_buy"] <= top], sellers[sellers["rank_sell"] <= top]
+    out["moved"] = buyers.groupby(key)["net"].sum()
+    out["net_buyers"] = buyers.groupby(key).size()
+    out["net_sellers"] = sellers.groupby(key).size()
+    out["top_buy"] = top_b.groupby(key)["net"].sum()
+    out["top1"] = buyers[buyers["rank_buy"] <= 1].groupby(key)["net"].sum()
+    out["top_sell"] = -top_s.groupby(key)["net"].sum()
+    out["sq"] = (buyers["net"] ** 2).groupby([buyers["month"], buyers["symbol"]]).sum()
+    out["top_buy_lots"] = top_b.groupby(key)["buy_lots"].sum()
+    out["top_buy_value"] = top_b.groupby(key)["buy_value"].sum()
+    out["n_bofa"] = f[f["broker"] == "MLB"].groupby(key)["net"].sum()
+    out["n_foreign"] = f[f["broker"].isin(FOREIGN)].groupby(key)["net"].sum()
+    out["n_retail"] = f[f["broker"] == RETAIL].groupby(key)["net"].sum()
+    fill = ["moved", "net_buyers", "net_sellers", "top_buy", "top1", "top_sell", "sq", "n_bofa", "n_foreign", "n_retail"]
+    out[fill] = out[fill].fillna(0.0)
+    out = out[((out["vol"] - out["sold"]).abs() <= 0.5) & (out["vol"] > 0)].copy()
+    vol, moved = out["vol"], out["moved"].where(out["moved"] > 0)
+    res = pd.DataFrame({
+        "vol": vol, "value": out["value"], "members": out["members"],
+        "turn_between": out["moved"] / vol,
+        "top5_buy": out["top_buy"] / vol, "top1_buy": out["top1"] / vol, "top5_sell": out["top_sell"] / vol,
+        "breadth": (out["net_buyers"] - out["net_sellers"]) / (out["net_buyers"] + out["net_sellers"]).where(lambda x: x > 0),
+        "buy_hhi": out["sq"] / moved ** 2,
+        "conc_gap": (out["top_buy"] - out["top_sell"]) / moved,
+        "bofa": out["n_bofa"] / vol, "foreign": out["n_foreign"] / vol, "retail": out["n_retail"] / vol,
+        "buy_price_gap": (out["top_buy_value"] / out["top_buy_lots"]) / (out["value"] / vol) - 1,
+    })
+    # the month before: what this month's largest net buyers did then
+    ym = lambda col: col.str[:4].astype(int) * 12 + col.str[5:7].astype(int)  # noqa: E731
+    f["ym"] = ym(f["month"])
+    before = f[["ym", "symbol", "broker", "net"]].rename(columns={"net": "net_before"})
+    lead = top_b[["month", "symbol", "broker"]].assign(ym=ym(top_b["month"]) - 1)
+    lead = lead.merge(before, on=["ym", "symbol", "broker"], how="left")
+    net_before = lead.groupby(key)["net_before"].sum()            # a leader that did not trade the stock then counts as nothing
+    res = res.reset_index()
+    res["ym"] = ym(res["month"])
+    vol_before = res.set_index(["ym", "symbol"])["vol"]
+    res["vol_before"] = vol_before.reindex(pd.MultiIndex.from_arrays([res["ym"] - 1, res["symbol"]])).to_numpy()
+    res["persist"] = net_before.reindex(pd.MultiIndex.from_frame(res[key])).to_numpy() / res["vol_before"]
+    res.loc[res["vol_before"].isna(), "persist"] = float("nan")
+    return res.drop(columns=["ym", "vol_before"])
 
 
 # --------------------------------------------------------------------------- what the pages show

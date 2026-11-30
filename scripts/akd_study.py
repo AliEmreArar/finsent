@@ -1,0 +1,175 @@
+"""Does the broker distribution (AKD) say anything about next month's returns?
+
+"Who has been buying" is the most watched table among retail traders in Istanbul; the usual
+reading is that a stock a few members are collecting is about to move. This puts that reading,
+and eleven others, to the test.
+
+Each finished calendar month of member-by-member dealings (finsent akd-months: a month as one sum
+per member) is turned into twelve measures. The list and the definitions (finsent.akd.month_features)
+were fixed and committed before any result was seen. Each is tested against the return of the
+following week and month - measured, as everywhere in this project, from the close of the
+session *after* the month's last one (a session's table is public that evening).
+
+Universe: the 300 most traded stocks as of each month end (no survivorship bias). A stock that had
+a split or a bonus issue in a month is left out of that month: its lots before and after are not
+the same thing.
+
+    python scripts/akd_study.py [--out data/research/edge] [--end 2026-11-27] [--save]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from datetime import date
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from finsent import akd, alpha
+from finsent.config import get_settings
+
+# (signal, what it measures): fixed in advance; all twelve are reported, whatever they show
+SIGNALS = [
+    ("top5_buy", "net buying of the five largest net buyers, share of the month's volume"),
+    ("top1_buy", "net buying of the largest net buyer, share of the volume"),
+    ("top5_sell", "net selling of the five largest net sellers, share of the volume"),
+    ("turn_between", "lots that ended the month with another member, share of the volume"),
+    ("breadth", "net buyers minus net sellers, counting members"),
+    ("buy_hhi", "concentration of the net buying (HHI)"),
+    ("conc_gap", "the top five's share of net buying minus the top five's share of net selling"),
+    ("bofa", "Bank of America's net, share of the volume"),
+    ("foreign", "net of the foreign-owned members, share of the volume"),
+    ("retail", "net of the retail-app broker (Midas), share of the volume"),
+    ("persist", "what this month's five largest net buyers did the month before"),
+    ("buy_price_gap", "the largest net buyers' buying price against the month's average price"),
+]
+UNIVERSE = 300
+CONTROLS = ("ret_1m", "liq")          # the month's own return and the stock's liquidity
+
+
+def build(settings, end: date) -> tuple[pd.DataFrame, dict]:
+    """One row per (month, stock) of the universe: the measures, the controls, the returns that followed."""
+    flows = akd.month_flows(settings)
+    f = akd.month_features(flows)
+    info = {"months_stored": int(flows["month"].nunique()), "stock_months_stored": int(len(f))}
+    wide = alpha.load_wide(settings, date(2020, 6, 1), end)
+    adj = alpha.adjust(wide)
+    sessions = wide["close"].index
+    month_of = pd.Series(sessions.strftime("%Y-%m"), index=sessions)
+    last = pd.Series(sessions, index=month_of.to_numpy()).groupby(level=0).max()      # each month's last session
+    f["date"] = f["month"].map(last)
+    f = f.dropna(subset=["date"])
+    idx = pd.MultiIndex.from_frame(f[["date", "symbol"]])
+    look = lambda w: w.stack().reindex(idx).to_numpy()  # noqa: E731
+    liq = wide["volume_try"].rolling(60, min_periods=20).median()
+    f["liq"] = look(liq)
+    f["liq_rank"] = look(liq.rank(axis=1, ascending=False, method="first"))
+    ends = adj["p"].loc[last.to_numpy()]
+    f["ret_1m"] = look(ends / ends.shift(1) - 1)
+    split = adj["jump"].groupby(month_of.to_numpy()).any()                           # a split or bonus issue in the month
+    split.index = last.reindex(split.index).to_numpy()
+    f["split"] = pd.Series(look(split.astype(float))).fillna(0.0).to_numpy() > 0
+    for name, h in (("f5", 5), ("f20", 20)):
+        f[name] = look(alpha.forward_returns(adj, h, lag=1))
+    f = f[f["liq_rank"] <= UNIVERSE]
+    info["stock_months_universe"] = int(len(f))
+    info["left_out_for_a_split"] = int(f["split"].sum())
+    f = f[~f["split"]].copy()
+    for name in ("f5", "f20"):
+        f["x_" + name] = f[name] - f.groupby("date")[name].transform("mean")
+    return f, info
+
+
+def fama_macbeth(m: pd.DataFrame, cols: list[str], target: str = "x_f20", min_stocks: int = 40) -> dict | None:
+    """Month by month: the target on the ranks of ``cols`` (each from -0.5 to +0.5), then the mean
+    and t of the monthly coefficients. A coefficient is the return gap between the top and the bottom."""
+    coefs = []
+    for _, g in m.dropna(subset=[*cols, target]).groupby("date"):
+        if len(g) < min_stocks:
+            continue
+        X = np.column_stack([np.ones(len(g))] + [g[c].rank(pct=True) - 0.5 for c in cols])
+        if np.linalg.matrix_rank(X) < X.shape[1]:        # a measure that is the same for every stock that month
+            continue
+        beta, *_ = np.linalg.lstsq(X, g[target].to_numpy(), rcond=None)
+        coefs.append(beta[1:])
+    if len(coefs) < 12:
+        return None
+    c = np.array(coefs)
+    t = c.mean(axis=0) / c.std(axis=0, ddof=1) * np.sqrt(len(c))
+    return {"months": int(len(c)), **{col: {"coef": float(c[:, i].mean()), "t": float(t[i])} for i, col in enumerate(cols)}}
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default="data/research/edge")
+    ap.add_argument("--end", default=None)
+    ap.add_argument("--save", action="store_true", help="also store the result in the serving DB for the AKD page")
+    a = ap.parse_args()
+    s = get_settings()
+    out_dir = Path(a.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    end = date.fromisoformat(a.end) if a.end else date.today()
+    f, info = build(s, end)
+    months = f.groupby("date")["symbol"].size()
+    print(f"stored: {info['months_stored']} months, {info['stock_months_stored']:,} stock-months; in the universe {info['stock_months_universe']:,}, "
+          f"{info['left_out_for_a_split']} left out for a split")
+    print(f"tested: {len(f):,} stock-months, {len(months)} month-ends {months.index.min().date()}..{months.index.max().date()}, "
+          f"median {int(months.median())} stocks per month")
+    res: dict = {**info, "stock_months": int(len(f)), "month_ends": int(len(months)), "from": str(months.index.min().date()),
+                 "to": str(months.index.max().date()), "universe": UNIVERSE, "prices_to": str(end), "signals": []}
+
+    print(f"\n{'signal':14} | {'IC 5d':>7} {'t':>5} | {'IC 20d':>7} {'t':>5} {'yrs':>5} | {'Q5-Q1 20d':>9} {'t':>5} | {'top quintile vs all, 20d':>10} {'t':>5}")
+    for sig, label in SIGNALS:
+        row = {"signal": sig, "label": label, "coverage": float(f[sig].notna().mean())}
+        for tgt in ("f5", "f20"):
+            ic = alpha.information_coefficient(f, sig, tgt)
+            qs = alpha.quantile_spread(f, sig, tgt)
+            yrs = list(ic.get("by_year", {}).values())
+            row[tgt] = {"ic": ic.get("ic"), "t": ic.get("t"), "n": ic.get("n_days"), "by_year": ic.get("by_year"),
+                        "years_same_sign": f"{sum(1 for v in yrs if np.sign(v) == np.sign(ic.get('ic') or 0))}/{len(yrs)}",
+                        "q5_minus_q1": qs["top_minus_bottom"], "spread_t": qs["t"], "top_excess": qs["top_excess"],
+                        "top_t": qs["top_t"], "buckets": qs["buckets"]}
+        res["signals"].append(row)
+        r5, r20 = row["f5"], row["f20"]
+        print(f"{sig:14} | {r5['ic']:+.4f} {r5['t']:+5.1f} | {r20['ic']:+.4f} {r20['t']:+5.1f} {r20['years_same_sign']:>5} | "
+              f"{r20['q5_minus_q1'] * 100:+8.2f}% {r20['spread_t']:+5.1f} | {r20['top_excess'] * 100:+9.2f}% {r20['top_t']:+5.1f}")
+
+    # ---- is it the month's own return, or the stock's liquidity, in another form?
+    print(f"\n== next to the month's own return and liquidity ({', '.join(CONTROLS)}) ==")
+    res["with_controls"] = []
+    for sig, _ in SIGNALS:
+        fm = fama_macbeth(f, [sig, *CONTROLS])
+        if fm is None:
+            continue
+        res["with_controls"].append({"signal": sig, "months": fm["months"], "coef": fm[sig]["coef"], "t": fm[sig]["t"],
+                                     "ret_1m_coef": fm["ret_1m"]["coef"], "ret_1m_t": fm["ret_1m"]["t"]})
+        print(f"{sig:14} {fm[sig]['coef'] * 100:+.2f}% (t {fm[sig]['t']:+.1f})   month's return {fm['ret_1m']['coef'] * 100:+.2f}% (t {fm['ret_1m']['t']:+.1f})   months {fm['months']}")
+
+    # ---- does it add anything to the price model? (the model scores the 200 most traded stocks)
+    scores = out_dir / "scores.parquet"
+    if scores.exists():
+        sc = pd.read_parquet(scores)
+        sc["date"] = pd.to_datetime(sc["date"])
+        m = f.merge(sc[["date", "symbol", "score_f20"]], on=["date", "symbol"], how="inner").dropna(subset=["score_f20", "x_f20"])
+        print(f"\n== next to the price model ({len(m):,} stock-months with a model score) ==")
+        res["with_model"] = []
+        for sig, _ in SIGNALS:
+            fm = fama_macbeth(m, ["score_f20", sig])
+            if fm is None:
+                continue
+            res["with_model"].append({"signal": sig, "months": fm["months"], "model_coef": fm["score_f20"]["coef"], "model_t": fm["score_f20"]["t"],
+                                      "akd_coef": fm[sig]["coef"], "akd_t": fm[sig]["t"]})
+            print(f"{sig:14} model {fm['score_f20']['coef'] * 100:+.2f}% (t {fm['score_f20']['t']:+.1f})   akd {fm[sig]['coef'] * 100:+.2f}% (t {fm[sig]['t']:+.1f})   months {fm['months']}")
+    (out_dir / "akd_study.json").write_text(json.dumps(res, indent=1, default=float), encoding="utf-8")
+    print(f"\nwrote {out_dir / 'akd_study.json'}")
+    if a.save:      # shown on the AKD page (GET /api/akd-study)
+        from finsent import mysql_sink
+        with mysql_sink.connect(s) as conn, conn.cursor() as cur:
+            cur.execute("REPLACE INTO research_results (rkey, payload) VALUES (%s, %s)",
+                        ("akd_study", json.dumps(res, ensure_ascii=False, default=float)))
+        print("saved to research_results['akd_study']")
+
+
+if __name__ == "__main__":
+    main()
