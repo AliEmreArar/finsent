@@ -34,8 +34,13 @@ which does balance, replaces that stock's rows.
 The figures are licensed market data, as custody is. Personal research is one thing; a product
 that redistributes them needs its own data licence. They are not part of the public snapshot.
 
+A month can be had the way a day is: asked as a range, a member's reply is the month's sum.
+``months`` keeps those sums in tables of their own (for the study in scripts/akd_study.py), with
+the same check, so years of history cost one request per member and month instead of twenty.
+
     finsent akd-backfill --start 2026-09-01 --end 2026-11-27
     finsent akd-update           # the recent sessions that are missing, then the serving tables
+    finsent akd-months --start 2021-01 --end 2026-10     # each month as one sum per member
 """
 from __future__ import annotations
 
@@ -78,6 +83,17 @@ CREATE TABLE IF NOT EXISTS day (              -- a session whose table was taken
 CREATE TABLE IF NOT EXISTS closed (date TEXT PRIMARY KEY, checked_at TEXT NOT NULL);   -- a weekday without trading
 CREATE INDEX IF NOT EXISTS idx_trade_symbol ON trade(symbol, date);
 CREATE INDEX IF NOT EXISTS idx_trade_broker ON trade(broker, date);
+-- The same three tables for calendar months taken as one sum ("date" holds the month, "2026-10").
+CREATE TABLE IF NOT EXISTS month_trade (
+    date TEXT NOT NULL, symbol TEXT NOT NULL, broker TEXT NOT NULL,
+    buy_lots REAL NOT NULL, sell_lots REAL NOT NULL, buy_value REAL NOT NULL, sell_value REAL NOT NULL,
+    PRIMARY KEY (date, symbol, broker)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS month_asked (
+    date TEXT NOT NULL, broker TEXT NOT NULL, rows INTEGER NOT NULL, fetched_at TEXT NOT NULL,
+    PRIMARY KEY (date, broker)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS month (
+    date TEXT PRIMARY KEY, brokers INTEGER NOT NULL, symbols INTEGER NOT NULL, lots REAL NOT NULL,
+    value REAL NOT NULL, unbalanced INTEGER NOT NULL, checked_at TEXT NOT NULL);
 """
 
 
@@ -134,32 +150,49 @@ def parse_stock(raw: str) -> dict[str, tuple[float, float, float, float]]:
     return out
 
 
-def _span(day: date) -> str:
-    return f"{day:%Y%m%d}/to/{day:%Y%m%d}"
+class _Span:
+    """What is asked in one go, and where it is kept: a session ("2026-11-27", the daily tables) or
+    a calendar month taken as one sum ("2026-10", the monthly tables). The source adds a range up
+    itself, so a month costs what a day costs."""
+
+    def __init__(self, key: str, start: date, end: date, monthly: bool = False):
+        self.key, self.start, self.end, self.monthly = key, start, end, monthly
+        self.trade, self.asked, self.whole = ("month_trade", "month_asked", "month") if monthly else ("trade", "asked", "day")
+        self.text = f"{start:%Y%m%d}/to/{end:%Y%m%d}"
+
+    @classmethod
+    def day(cls, day: date) -> "_Span":
+        return cls(day.isoformat(), day, day)
+
+    @classmethod
+    def month(cls, year: int, month: int) -> "_Span":
+        last = date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1)
+        return cls(f"{year}-{month:02d}", date(year, month, 1), last, monthly=True)
 
 
-# --------------------------------------------------------------------------- fetching a session
-def _members(conn: sqlite3.Connection, seen: set[str]) -> list[str]:
+# --------------------------------------------------------------------------- fetching a session (or a month as one sum)
+def _members(conn: sqlite3.Connection, span: _Span, seen: set[str]) -> list[str]:
     """Whom to ask: the brokerage houses of the broker list, every member that has ever traded
-    here, and the ones seen in today's liquid stocks. A member that showed no share trade in its
-    last sessions is not asked up front; if it did trade, a stock will not balance and it is found."""
+    here, and the ones seen in the span's liquid stocks. A member that showed no share trade in
+    its last spans of this kind is not asked up front; if it did trade, a stock will not balance
+    and it is found."""
     known = {code for code, info in takas.load_brokers().items() if info.get("kind", "broker") == "broker"}
-    traded = {b for (b,) in conn.execute("SELECT DISTINCT broker FROM trade")}
-    idle = {b for b, n, rows in conn.execute("SELECT broker, COUNT(*), SUM(rows) FROM asked GROUP BY broker")
+    traded = {b for (b,) in conn.execute("SELECT DISTINCT broker FROM trade UNION SELECT DISTINCT broker FROM month_trade")}
+    idle = {b for b, n, rows in conn.execute(f"SELECT broker, COUNT(*), SUM(rows) FROM {span.asked} GROUP BY broker")
             if n >= IDLE_AFTER and not rows}
     return sorted((known | traded | seen) - (idle - seen))
 
 
-def _store(conn: sqlite3.Connection, day: date, broker: str, rows: list[tuple]) -> None:
-    d = day.isoformat()
-    conn.execute("DELETE FROM trade WHERE date = ? AND broker = ?", (d, broker))
-    conn.executemany("INSERT INTO trade VALUES (?,?,?,?,?,?,?)", [(d, sym, broker, *rest) for sym, *rest in rows])
-    conn.execute("INSERT OR REPLACE INTO asked VALUES (?,?,?,?)", (d, broker, len(rows), datetime.now().isoformat(timespec="seconds")))
+def _store(conn: sqlite3.Connection, span: _Span, broker: str, rows: list[tuple]) -> None:
+    conn.execute(f"DELETE FROM {span.trade} WHERE date = ? AND broker = ?", (span.key, broker))
+    conn.executemany(f"INSERT INTO {span.trade} VALUES (?,?,?,?,?,?,?)", [(span.key, sym, broker, *rest) for sym, *rest in rows])
+    conn.execute(f"INSERT OR REPLACE INTO {span.asked} VALUES (?,?,?,?)",
+                 (span.key, broker, len(rows), datetime.now().isoformat(timespec="seconds")))
 
 
-def _ask(conn: sqlite3.Connection, feed, day: date, codes: list[str], stats: dict, workers: int,
+def _ask(conn: sqlite3.Connection, feed, span: _Span, codes: list[str], stats: dict, workers: int,
          max_consecutive_failures: int = 15) -> None:
-    """Ask the given members for a session, a few at a time; replies are stored as they come."""
+    """Ask the given members for a span, a few at a time; replies are stored as they come."""
     if not codes or stats["aborted"]:
         return
     streak = 0
@@ -169,7 +202,7 @@ def _ask(conn: sqlite3.Connection, feed, day: date, codes: list[str], stats: dic
         def submit_next() -> None:
             code = next(pending, None)
             if code is not None:
-                running[pool.submit(feed.ask, f"akdk,{code},{_span(day)}")] = code
+                running[pool.submit(feed.ask, f"akdk,{code},{span.text}")] = code
 
         for _ in range(workers):
             submit_next()
@@ -178,17 +211,17 @@ def _ask(conn: sqlite3.Connection, feed, day: date, codes: list[str], stats: dic
             code = running.pop(fut)
             try:
                 rows = parse_member(fut.result())
-                _store(conn, day, code, rows)
+                _store(conn, span, code, rows)
                 stats["asked"] += 1
                 stats["empty"] += not rows
                 streak = 0
             except LicenceNeeded:
                 stats["aborted"], stats["licence"] = True, True
-                log.error("akd %s: the source wants a licence for this session; stopping", day)
+                log.error("akd %s: the source wants a licence for this; stopping", span.key)
             except Exception as exc:  # noqa: BLE001 - one bad reply must not lose the run
                 stats["failed"] += 1
                 streak += 1
-                log.warning("akd %s %s failed: %s", day, code, str(exc)[:160])
+                log.warning("akd %s %s failed: %s", span.key, code, str(exc)[:160])
                 if streak >= max_consecutive_failures:
                     stats["aborted"] = True
                     log.error("akd: %d failures in a row, stopping", streak)
@@ -197,52 +230,56 @@ def _ask(conn: sqlite3.Connection, feed, day: date, codes: list[str], stats: dic
     conn.commit()
 
 
+def _gaps(conn: sqlite3.Connection, span: _Span) -> list[tuple[str, float]]:
+    return conn.execute(f"""SELECT symbol, SUM(buy_lots) - SUM(sell_lots) AS gap FROM {span.trade} WHERE date = ?
+                             GROUP BY symbol HAVING ABS(gap) > 0.5 ORDER BY ABS(gap) DESC""", (span.key,)).fetchall()
+
+
 def unbalanced(conn: sqlite3.Connection, day: date) -> list[tuple[str, float]]:
     """Stocks whose buy lots do not equal their sell lots that day, largest gap first."""
-    return conn.execute("""SELECT symbol, SUM(buy_lots) - SUM(sell_lots) AS gap FROM trade WHERE date = ?
-                            GROUP BY symbol HAVING ABS(gap) > 0.5 ORDER BY ABS(gap) DESC""", (day.isoformat(),)).fetchall()
+    return _gaps(conn, _Span.day(day))
 
 
-def fetch_day(settings: Settings, day: date, feed=None) -> dict:
-    """Take one session's table: every member's dealings, then the check that each stock balances.
+def _fetch(settings: Settings, span: _Span, feed=None) -> dict:
+    """Take one span's table: every member's dealings, then the check that each stock balances.
     Safe to stop and run again: members already answered are not asked twice."""
     feed = feed or takas.TakasFeed(settings)
     workers = max(1, min(settings.takas_workers, 2))
-    d = day.isoformat()
+    d = span.key
     stats: dict = {"date": d, "asked": 0, "empty": 0, "failed": 0, "aborted": False}
     conn = connect(settings)
     try:
-        done = {b for (b,) in conn.execute("SELECT broker FROM asked WHERE date = ?", (d,))}
+        done = {b for (b,) in conn.execute(f"SELECT broker FROM {span.asked} WHERE date = ?", (d,))}
         seen: set[str] = set()
-        if not done:                                    # a first visit: was there a session at all?
+        if not done:                                    # a first visit: was there trading at all?
             try:
                 for sym in takas.PROBE_SYMBOLS:
-                    seen = set(parse_stock(feed.ask(f"akdh,{sym},{_span(day)}")))
+                    seen = set(parse_stock(feed.ask(f"akdh,{sym},{span.text}")))
                     if seen:
                         break
             except LicenceNeeded:
-                log.error("akd %s: the source wants a licence for this session; stopping", day)
+                log.error("akd %s: the source wants a licence for this; stopping", d)
                 return {**stats, "aborted": True, "licence": True}
             if not seen:
-                if day < date.today() - timedelta(days=2):          # old enough: not "not published yet"
+                if not span.monthly and span.end < date.today() - timedelta(days=2):       # old enough: not "not published yet"
                     conn.execute("INSERT OR REPLACE INTO closed VALUES (?,?)", (d, datetime.now().isoformat(timespec="seconds")))
                     conn.commit()
                 return {**stats, "published": False}
-        _ask(conn, feed, day, [c for c in _members(conn, seen) if c not in done], stats, workers)
+        _ask(conn, feed, span, [c for c in _members(conn, span, seen) if c not in done], stats, workers)
         for _ in range(BALANCE_ROUNDS):                 # a stock that does not balance: a member is missing, or one miscounted it
-            gaps = unbalanced(conn, day)
+            gaps = _gaps(conn, span)
             if stats["aborted"] or not gaps:
                 break
-            done = {b for (b,) in conn.execute("SELECT broker FROM asked WHERE date = ?", (d,))}
+            done = {b for (b,) in conn.execute(f"SELECT broker FROM {span.asked} WHERE date = ?", (d,))}
             missing: set[str] = set()
             fixed = 0
             try:
                 for sym, _gap in gaps[:BALANCE_STOCKS]:
-                    table = parse_stock(feed.ask(f"akdh,{sym},{_span(day)}"))
+                    table = parse_stock(feed.ask(f"akdh,{sym},{span.text}"))
                     missing |= set(table) - done
                     if table and abs(sum(v[0] - v[1] for v in table.values())) <= 0.5:     # the stock's own table balances: it stands
-                        conn.execute("DELETE FROM trade WHERE date = ? AND symbol = ?", (d, sym))
-                        conn.executemany("INSERT INTO trade VALUES (?,?,?,?,?,?,?)",
+                        conn.execute(f"DELETE FROM {span.trade} WHERE date = ? AND symbol = ?", (d, sym))
+                        conn.executemany(f"INSERT INTO {span.trade} VALUES (?,?,?,?,?,?,?)",
                                          [(d, sym, member, *v) for member, v in table.items() if v[0] or v[1]])
                         fixed += 1
                 if fixed:
@@ -251,29 +288,39 @@ def fetch_day(settings: Settings, day: date, feed=None) -> dict:
             except LicenceNeeded:
                 stats["aborted"], stats["licence"] = True, True
                 break
-            except Exception as exc:  # noqa: BLE001 - the check could not be finished: the session stays marked as not balanced
-                log.warning("akd %s: the members of an unbalanced stock could not be asked: %s", day, str(exc)[:160])
+            except Exception as exc:  # noqa: BLE001 - the check could not be finished: the span stays marked as not balanced
+                log.warning("akd %s: the members of an unbalanced stock could not be asked: %s", d, str(exc)[:160])
                 break
             if missing:
-                log.info("akd %s: %d stocks do not balance, asking %d more members", day, len(gaps), len(missing))
-                _ask(conn, feed, day, sorted(missing), stats, workers)
+                log.info("akd %s: %d stocks do not balance, asking %d more members", d, len(gaps), len(missing))
+                _ask(conn, feed, span, sorted(missing), stats, workers)
             elif not fixed:
                 break
-        if stats["failed"] and not stats["aborted"]:    # a member could not be reached: the session is not whole, the next run asks again
+        if stats["failed"] and not stats["aborted"]:    # a member could not be reached: the span is not whole, the next run asks again
             stats.update(published=True, incomplete=True)
         elif not stats["aborted"]:
             brokers, symbols, lots, value = conn.execute(
-                "SELECT COUNT(DISTINCT broker), COUNT(DISTINCT symbol), SUM(buy_lots), SUM(buy_value) FROM trade WHERE date = ?", (d,)).fetchone()
-            gaps = unbalanced(conn, day)
-            conn.execute("INSERT OR REPLACE INTO day VALUES (?,?,?,?,?,?,?)",
+                f"SELECT COUNT(DISTINCT broker), COUNT(DISTINCT symbol), SUM(buy_lots), SUM(buy_value) FROM {span.trade} WHERE date = ?", (d,)).fetchone()
+            gaps = _gaps(conn, span)
+            conn.execute(f"INSERT OR REPLACE INTO {span.whole} VALUES (?,?,?,?,?,?,?)",
                          (d, brokers or 0, symbols or 0, lots or 0.0, value or 0.0, len(gaps), datetime.now().isoformat(timespec="seconds")))
             stats.update(published=True, brokers=brokers or 0, symbols=symbols or 0, unbalanced=len(gaps))
             if gaps:
-                log.warning("akd %s: %d stocks still do not balance (largest %s by %.0f lots)", day, len(gaps), gaps[0][0], gaps[0][1])
+                log.warning("akd %s: %d stocks still do not balance (largest %s by %.0f lots)", d, len(gaps), gaps[0][0], gaps[0][1])
         conn.commit()
     finally:
         conn.close()
     return stats
+
+
+def fetch_day(settings: Settings, day: date, feed=None) -> dict:
+    """One session's table (see ``_fetch``)."""
+    return _fetch(settings, _Span.day(day), feed)
+
+
+def fetch_month(settings: Settings, year: int, month: int, feed=None) -> dict:
+    """One calendar month as one sum per member, into the monthly tables (see ``_fetch``)."""
+    return _fetch(settings, _Span.month(year, month), feed)
 
 
 # --------------------------------------------------------------------------- which sessions
@@ -353,6 +400,65 @@ def backfill(settings: Settings, start: date, end: date, now: datetime | None = 
     finally:
         for lock in held:
             lock.unlink(missing_ok=True)
+
+
+def _month_keys(start: str, end: str) -> list[tuple[int, int]]:
+    (y, m), (y1, m1) = (int(x) for x in start.split("-")), (int(x) for x in end.split("-"))
+    out = []
+    while (y, m) <= (y1, m1):
+        out.append((y, m))
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+def months(settings: Settings, start: str, end: str, now: datetime | None = None, feed=None) -> dict:
+    """Every finished calendar month of a range ("2021-01" .. "2026-10") as one sum per member,
+    newest first. Resumable; like a backfill it holds the source while it runs."""
+    now = now or datetime.now(ISTANBUL)
+    spans = [_Span.month(y, m) for y, m in reversed(_month_keys(start, end))]
+    spans = [sp for sp in spans if sp.end < now.date()]              # the month is over: none of its sessions is live
+    if db_path(settings).exists():
+        with connect(settings) as conn:
+            have = {d for (d,) in conn.execute("SELECT date FROM month WHERE unbalanced = 0")}
+        spans = [sp for sp in spans if sp.key not in have]
+    log.info("akd months %s..%s: %d months to ask", start, end, len(spans))
+    out: dict = {"planned": len(spans), "months": [], "asked": 0, "failed": 0, "aborted": False}
+    if not spans:
+        return out
+    feed = feed or takas.TakasFeed(settings)
+    locks = [_lock_path(settings), takas._lock_path(settings)]      # one stream of requests to the source
+    held = []
+    for lock in locks:
+        if not lock.exists():
+            lock.parent.mkdir(parents=True, exist_ok=True)
+            lock.write_text(datetime.now().isoformat(timespec="seconds"))
+            held.append(lock)
+    t0 = time.time()
+    try:
+        for n, sp in enumerate(spans, 1):
+            res = _fetch(settings, sp, feed)
+            out["asked"] += res["asked"]
+            out["failed"] += res["failed"]
+            if res.get("published"):
+                out["months"].append(sp.key)
+            if res.get("aborted"):
+                out["aborted"], out["licence"] = True, bool(res.get("licence"))
+                break
+            log.info("akd months %d/%d (%.0f s each) %s: %s requests, %s members, %s stocks, %s unbalanced", n, len(spans),
+                     (time.time() - t0) / n, sp.key, res["asked"], res.get("brokers"), res.get("symbols"), res.get("unbalanced"))
+    finally:
+        for lock in held:
+            lock.unlink(missing_ok=True)
+    out["seconds"] = round(time.time() - t0, 1)
+    return out
+
+
+def month_flows(settings: Settings) -> pd.DataFrame:
+    """Every stored month: per stock and member the lots and value bought and sold in it."""
+    with connect(settings, readonly=True) as conn:
+        whole = {d for (d,) in conn.execute("SELECT date FROM month")}
+        f = pd.read_sql_query("SELECT date AS month, symbol, broker, buy_lots, sell_lots, buy_value, sell_value FROM month_trade", conn)
+    return f[f["month"].isin(whole)].reset_index(drop=True)
 
 
 # --------------------------------------------------------------------------- what the pages show
@@ -503,7 +609,13 @@ def status(settings: Settings) -> dict:
         rows, members, symbols = conn.execute("SELECT COUNT(*), COUNT(DISTINCT broker), COUNT(DISTINCT symbol) FROM trade").fetchone()
         asked = conn.execute("SELECT COUNT(*) FROM asked").fetchone()[0]
         closed = conn.execute("SELECT COUNT(*) FROM closed").fetchone()[0]
+        try:
+            mn, m0, m1, munbal = conn.execute("SELECT COUNT(*), MIN(date), MAX(date), SUM(unbalanced > 0) FROM month").fetchone()
+            mrows = conn.execute("SELECT COUNT(*) FROM month_trade").fetchone()[0]
+        except sqlite3.OperationalError:                # a store from before the monthly tables, opened read-only
+            mn, m0, m1, munbal, mrows = 0, None, None, 0, 0
     return {"exists": True, "sessions": n, "from": d0, "to": d1, "sessions_not_balanced": unbal or 0, "rows": rows,
+            "months": mn, "months_from": m0, "months_to": m1, "months_not_balanced": munbal or 0, "month_rows": mrows,
             "members": members, "symbols": symbols, "requests_answered": asked, "closed_days": closed,
             "size_mb": round(db_path(settings).stat().st_size / 1e6, 1)}
 

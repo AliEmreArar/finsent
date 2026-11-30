@@ -167,6 +167,9 @@ def main(argv: list[str] | None = None) -> None:
     au = sub.add_parser("akd-update", help="fetch the recent finished sessions that are missing and refresh the serving tables")
     au.add_argument("--end", type=_d)
     au.add_argument("--no-serving", action="store_true", help="only fetch into the local store")
+    am = sub.add_parser("akd-months", help="broker distribution of whole months, one sum per member and month (for the study); resumable")
+    am.add_argument("--start", required=True, help="first month, YYYY-MM")
+    am.add_argument("--end", required=True, help="last month, YYYY-MM")
     sub.add_parser("akd-status", help="what the local broker-distribution store holds")
     sub.add_parser("akd-load", help="(re)load the broker-distribution tables of the serving DB from the local store")
 
@@ -230,6 +233,8 @@ def main(argv: list[str] | None = None) -> None:
         from . import akd
         if args.cmd == "akd-backfill":
             out = akd.backfill(settings, args.start, args.end)
+        elif args.cmd == "akd-months":
+            out = akd.months(settings, args.start, args.end)
         elif args.cmd == "akd-update":
             out = akd.update(settings, args.end) if args.no_serving else akd.run(settings, args.end)
         elif args.cmd == "akd-load":

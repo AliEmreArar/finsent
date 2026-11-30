@@ -162,6 +162,30 @@ def test_a_session_with_a_member_that_could_not_be_reached_is_not_counted_as_who
     assert (out["asked"], out["failed"], out["unbalanced"]) == (1, 0, 0) and akd.status(settings)["sessions"] == 1
 
 
+def test_a_month_is_taken_as_one_sum_per_member_with_the_same_check(settings):
+    # asked as a range, a member's reply is the range's sum: a month costs what a day costs
+    october = {"20261001": book_for(date(2026, 10, 1))["20261001"]}
+    feed = Feed(october)
+    out = akd.fetch_month(settings, 2026, 10, feed)
+    assert (out["date"], out["published"], out["symbols"], out["brokers"], out["unbalanced"]) == ("2026-10", True, 2, 3, 0)
+    assert all(c.endswith(",20261001/to/20261031") for c in feed.calls)
+    flows = akd.month_flows(settings)
+    assert set(flows["month"]) == {"2026-10"} and len(flows) == 5
+    assert flows[(flows["symbol"] == "THYAO") & (flows["broker"] == "YKR")].iloc[0]["buy_lots"] == 700.0
+    with akd.connect(settings, readonly=True) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM trade").fetchone()[0] == 0          # the sessions' tables are not touched
+    st = akd.status(settings)
+    assert (st["months"], st["months_from"], st["months_to"], st["sessions"]) == (1, "2026-10", "2026-10", 0)
+    # the driver: finished months only, newest first, nothing twice
+    feed = Feed({**october, "20260901": book_for(date(2026, 9, 1))["20260901"], "20261101": book_for(date(2026, 11, 1))["20261101"]})
+    now = datetime(2026, 11, 30, 15, 0, tzinfo=akd.ISTANBUL)                       # November's last session is still open
+    out = akd.months(settings, "2026-09", "2026-11", now=now, feed=feed)
+    assert (out["planned"], out["months"]) == (1, ["2026-09"]) and not any(",20261101/" in c for c in feed.calls)
+    assert akd.months(settings, "2026-09", "2026-10", now=now, feed=feed)["planned"] == 0
+    assert akd._month_keys("2025-11", "2026-02") == [(2025, 11), (2025, 12), (2026, 1), (2026, 2)]
+    assert not akd.backfill_running(settings)                                      # the locks are let go
+
+
 def test_a_weekday_without_trading_is_remembered_once_it_is_old_enough(settings):
     feed = Feed({})
     out = akd.fetch_day(settings, date(2026, 10, 29), feed)                       # a public holiday
