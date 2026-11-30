@@ -170,7 +170,7 @@ def test_a_month_is_taken_as_one_sum_per_member_with_the_same_check(settings):
     assert (out["date"], out["published"], out["symbols"], out["brokers"], out["unbalanced"]) == ("2026-10", True, 2, 3, 0)
     assert all(c.endswith(",20261001/to/20261031") for c in feed.calls)
     flows = akd.month_flows(settings)
-    assert set(flows["month"]) == {"2026-10"} and len(flows) == 5
+    assert set(flows["month"]) == {"2026-10"} and len(flows) == 5 and akd.day_flows(settings).empty
     assert flows[(flows["symbol"] == "THYAO") & (flows["broker"] == "YKR")].iloc[0]["buy_lots"] == 700.0
     with akd.connect(settings, readonly=True) as conn:
         assert conn.execute("SELECT COUNT(*) FROM trade").fetchone()[0] == 0          # the sessions' tables are not touched
@@ -215,6 +215,11 @@ def test_month_features_measure_how_the_trading_was_spread_over_the_members():
     sep = f.loc[("2026-09", "AAA")]
     assert sep["turn_between"] == pytest.approx(300 / 800) and sep["breadth"] == pytest.approx((2 - 1) / 3)
     assert sep["buy_hhi"] == pytest.approx((200 ** 2 + 100 ** 2) / 300 ** 2) and pd.isna(sep["persist"])      # no month before it
+    # a month missing from the store is not "the month before"; with sessions it is the one stored before
+    gap = flows.assign(month=flows["month"].replace({"2026-09": "2026-08"}))
+    assert pd.isna(akd.month_features(gap).set_index(["month", "symbol"]).loc[("2026-10", "AAA"), "persist"])
+    days = flows.assign(month=flows["month"].replace({"2026-09": "2026-10-23", "2026-10": "2026-10-26"}))      # a Friday and the Monday after
+    assert akd.month_features(days).set_index(["month", "symbol"]).loc[("2026-10-26", "AAA"), "persist"] == pytest.approx(-300 / 800)
 
 
 def test_a_weekday_without_trading_is_remembered_once_it_is_old_enough(settings):

@@ -463,6 +463,14 @@ def month_flows(settings: Settings) -> pd.DataFrame:
     return f[f["month"].isin(whole)].reset_index(drop=True)
 
 
+def day_flows(settings: Settings) -> pd.DataFrame:
+    """Every stored session in the shape of ``month_flows``: the ``month`` column holds the day."""
+    with connect(settings, readonly=True) as conn:
+        whole = {d for (d,) in conn.execute("SELECT date FROM day")}
+        f = pd.read_sql_query("SELECT date AS month, symbol, broker, buy_lots, sell_lots, buy_value, sell_value FROM trade", conn)
+    return f[f["month"].isin(whole)].reset_index(drop=True)
+
+
 def month_features(flows: pd.DataFrame, top: int = 5) -> pd.DataFrame:
     """One row per (month, stock): how the month's trading was spread over the members.
 
@@ -480,7 +488,10 @@ def month_features(flows: pd.DataFrame, top: int = 5) -> pd.DataFrame:
     buy_price_gap    the five largest net buyers' average buying price against the month's average price - 1
     persist          the net, a month earlier, of this month's five largest net buyers / that month's vol
 
-    A stock whose buy lots do not equal its sell lots in a month is left out of that month."""
+    A stock whose buy lots do not equal its sell lots in a month is left out of that month.
+
+    The ``month`` column may hold sessions instead (``day_flows``): the measures are then a
+    session's, and "a month earlier" is the session stored before it."""
     f = flows[["month", "symbol", "broker", "buy_lots", "sell_lots", "buy_value", "sell_value"]].copy()
     f["net"] = f["buy_lots"] - f["sell_lots"]
     key = ["month", "symbol"]
@@ -517,7 +528,12 @@ def month_features(flows: pd.DataFrame, top: int = 5) -> pd.DataFrame:
         "buy_price_gap": (out["top_buy_value"] / out["top_buy_lots"]) / (out["value"] / vol) - 1,
     })
     # the month before: what this month's largest net buyers did then
-    ym = lambda col: col.str[:4].astype(int) * 12 + col.str[5:7].astype(int)  # noqa: E731
+    periods = sorted(f["month"].unique())
+    if all(len(k) == 7 for k in periods):       # calendar months: the month before, also when one is missing from the store
+        pos = {k: int(k[:4]) * 12 + int(k[5:7]) for k in periods}
+    else:                                       # sessions: the one stored before it
+        pos = {k: i for i, k in enumerate(periods)}
+    ym = lambda col: col.map(pos)  # noqa: E731
     f["ym"] = ym(f["month"])
     before = f[["ym", "symbol", "broker", "net"]].rename(columns={"net": "net_before"})
     lead = top_b[["month", "symbol", "broker"]].assign(ym=ym(top_b["month"]) - 1)

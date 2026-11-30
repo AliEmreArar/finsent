@@ -49,13 +49,11 @@ CONTROLS = ("ret_1m", "liq")          # the month's own return and the stock's l
 SPLIT = "2024-01-01"                  # the period's two halves: 2021-2023 and 2024-2026
 
 
-def build(settings, end: date) -> tuple[pd.DataFrame, dict, pd.DataFrame]:
+def build(settings, wide: dict, adj: dict) -> tuple[pd.DataFrame, dict, pd.DataFrame]:
     """One row per (month, stock) of the universe: the measures, the controls, the returns that followed."""
     flows = akd.month_flows(settings)
     f = akd.month_features(flows)
     info = {"months_stored": int(flows["month"].nunique()), "stock_months_stored": int(len(f))}
-    wide = alpha.load_wide(settings, date(2020, 6, 1), end)
-    adj = alpha.adjust(wide)
     sessions = wide["close"].index
     month_of = pd.Series(sessions.strftime("%Y-%m"), index=sessions)
     last = pd.Series(sessions, index=month_of.to_numpy()).groupby(level=0).max()      # each month's last session
@@ -123,6 +121,44 @@ def member_following(flows: pd.DataFrame, f: pd.DataFrame, min_stocks: int = 20,
     return out, record
 
 
+def daily_pilot(settings, wide: dict, adj: dict, min_sessions: int = 40) -> dict | None:
+    """The same measures on single sessions (finsent akd-update stores every finished one), against
+    the next session and the next five - from the close of the session after the table's day, as
+    above. A pilot: the store holds a few months of sessions, all from one stretch of the market.
+    What stands out here is a reason to fetch more history and test there, not a result."""
+    flows = akd.day_flows(settings)
+    if flows["month"].nunique() < min_sessions:
+        return None
+    f = akd.month_features(flows)
+    f["date"] = pd.to_datetime(f["month"])
+    idx = pd.MultiIndex.from_frame(f[["date", "symbol"]])
+    look = lambda w: w.stack().reindex(idx).to_numpy()  # noqa: E731
+    liq = wide["volume_try"].rolling(60, min_periods=20).median()
+    f["liq_rank"] = look(liq.rank(axis=1, ascending=False, method="first"))
+    for name, h in (("f1", 1), ("f5", 5)):
+        f[name] = look(alpha.forward_returns(adj, h, lag=1))
+    f = f[f["liq_rank"] <= UNIVERSE].copy()
+    for name in ("f1", "f5"):
+        f["x_" + name] = f[name] - f.groupby("date")[name].transform("mean")
+    days = f.groupby("date")["symbol"].size()
+    out = {"sessions": int(len(days)), "from": str(days.index.min().date()), "to": str(days.index.max().date()),
+           "stock_days": int(len(f)), "signals": []}
+    print(f"\n== a pilot on single sessions: {len(days)} sessions {out['from']}..{out['to']}, {len(f):,} stock-days ==")
+    print(f"{'signal':14} | {'IC next day':>11} {'t':>5} {'days':>5} | {'Q5-Q1 1d':>9} {'t':>5} | {'IC 5d':>7} {'t':>5} {'n':>3}  (5d: every fifth session)")
+    for sig, label in SIGNALS:
+        ic1, qs1 = alpha.information_coefficient(f, sig, "f1"), alpha.quantile_spread(f, sig, "f1")
+        ic5 = alpha.information_coefficient(f, sig, "f5", step=5)
+        row = {"signal": sig, "label": label,
+               "f1": {"ic": ic1.get("ic"), "t": ic1.get("t"), "n": ic1.get("n_days"), "positive_share": ic1.get("positive_share"),
+                      "q5_minus_q1": qs1["top_minus_bottom"], "spread_t": qs1["t"], "buckets": qs1["buckets"]},
+               "f5": {"ic": ic5.get("ic"), "t": ic5.get("t"), "n": ic5.get("n_days")}}
+        out["signals"].append(row)
+        if None not in (ic1.get("ic"), ic1.get("t"), qs1["t"], ic5.get("ic"), ic5.get("t")):
+            print(f"{sig:14} | {ic1['ic']:+11.4f} {ic1['t']:+5.1f} {ic1['n_days']:5d} | {qs1['top_minus_bottom'] * 100:+8.3f}% {qs1['t']:+5.1f} | "
+                  f"{ic5['ic']:+.4f} {ic5['t']:+5.1f} {ic5['n_days']:3d}")
+    return out
+
+
 def fama_macbeth(m: pd.DataFrame, cols: list[str], target: str = "x_f20", min_stocks: int = 40) -> dict | None:
     """Month by month: the target on the ranks of ``cols`` (each from -0.5 to +0.5), then the mean
     and t of the monthly coefficients. A coefficient is the return gap between the top and the bottom."""
@@ -152,7 +188,9 @@ def main() -> None:
     out_dir = Path(a.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     end = date.fromisoformat(a.end) if a.end else date.today()
-    f, info, flows = build(s, end)
+    wide = alpha.load_wide(s, date(2020, 6, 1), end)
+    adj = alpha.adjust(wide)
+    f, info, flows = build(s, wide, adj)
     months = f.groupby("date")["symbol"].size()
     print(f"stored: {info['months_stored']} months, {info['stock_months_stored']:,} stock-months; in the universe {info['stock_months_universe']:,} "
           f"({info['universe_coverage']:.1%} of it), {info['left_out_for_a_split']} left out for a split")
@@ -249,6 +287,9 @@ def main() -> None:
             res["with_model"].append({"signal": sig, "months": fm["months"], "model_coef": fm["score_f20"]["coef"], "model_t": fm["score_f20"]["t"],
                                       "akd_coef": fm[sig]["coef"], "akd_t": fm[sig]["t"]})
             print(f"{sig:14} model {fm['score_f20']['coef'] * 100:+.2f}% (t {fm['score_f20']['t']:+.1f})   akd {fm[sig]['coef'] * 100:+.2f}% (t {fm[sig]['t']:+.1f})   months {fm['months']}")
+    pilot = daily_pilot(s, wide, adj)
+    if pilot:
+        res["daily_pilot"] = pilot
     (out_dir / "akd_study.json").write_text(json.dumps(res, indent=1, default=float), encoding="utf-8")
     print(f"\nwrote {out_dir / 'akd_study.json'}")
     if a.save:      # shown on the AKD page (GET /api/akd-study)
