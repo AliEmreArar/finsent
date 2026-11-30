@@ -81,7 +81,7 @@ final class AgentTools
             $fn('get_paper_portfolio', 'The user\'s virtual (paper) portfolios: value, P&L, cash and positions.', []),
             $fn('market_overview', 'BIST 100 level and change, breadth, top movers and the latest AI market brief.', []),
             $fn('get_takas', 'Custody ("takas") holdings of a stock: which brokers / custodians hold it, their share of the lots in custody and how it changed over 1 day / week / month / 3 months, the foreign-custody share and its history, concentration. Use for "takas", "kim topluyor", "yabancı oranı", "kimde duruyor" questions; for who bought and sold on given days use get_akd. Custody reflects trades two days later (T+2) and includes transfers; "foreign" custody accounts may hold locals trading from abroad.', ['symbol' => $sym], ['symbol']),
-            $fn('get_akd', 'Broker distribution ("aracı kurum dağılımı", AKD) of a stock: which exchange members were the largest net buyers and net sellers over the last 1, 5, 21 or 63 sessions, their net lots and value, average buy / sell price, how much of the trading changed hands between members and how concentrated each side was, plus the leading buyer and seller of each recent session. Use for "kim alıyor", "kim satıyor", "aracı kurum dağılımı", "AKD", "hangi kurum topluyor" questions. A member\'s trades are the sum of all its clients: they do not say who the buyer is or why. Custody (get_takas) shows where the shares sit two days later.', [
+            $fn('get_akd', 'Broker distribution ("aracı kurum dağılımı", AKD) of a stock: which exchange members were the largest net buyers and net sellers over the last 1, 5, 21 or 63 sessions, their net lots and value, average buy / sell price, how much of the trading changed hands between members and how concentrated each side was, plus the leading buyer and seller of each recent session. Use for "kim alıyor", "kim satıyor", "aracı kurum dağılımı", "AKD", "hangi kurum topluyor" questions. A member\'s trades are the sum of all its clients: they do not say who the buyer is or why. The reply carries the evidence of the return study ("evidence": what a month\'s distribution has and has not predicted since 2021, and the band this stock sits in); use it for "bu sinyal mi", "alınır mı" questions instead of guessing. Custody (get_takas) shows where the shares sit two days later.', [
                 'symbol' => $sym, 'window' => ['type' => 'integer', 'description' => 'sessions: 1 (a day), 5 (a week, default), 21 (a month) or 63 (three months)'],
             ], ['symbol']),
             $fn('get_broker_trades', 'What one brokerage house (exchange member) bought and sold over the last 1, 5, 21 or 63 sessions: its total buys and sells and the stocks it bought and sold most on a net basis, with each net position as a share of the stock\'s trading. Use for "X kurumu ne alıyor / ne satıyor" questions.', [
@@ -193,6 +193,59 @@ final class AgentTools
         $row = fn(array $r) => ['member' => $r['name'], 'net_lots' => round($r['net_lots']), 'net_value_tl' => round($r['net_value']),
             'avg_buy' => self::r($r['avg_buy']), 'avg_sell' => self::r($r['avg_sell']),
             'share_of_lots_that_changed_hands_pct' => self::r($r['net_share_pct'], 1), 'share_of_trading_pct' => self::r($r['share_pct'], 1)];
+        // what a month's distribution has said about the following 20 sessions (scripts/akd_study.py): the evidence, not a forecast
+        $study = Db::one('SELECT payload FROM research_results WHERE rkey = ?', ['akd_study']);
+        $evidence = null;
+        if ($study) {
+            $p = json_decode((string) $study['payload'], true);
+            $controlled = array_column($p['with_controls'] ?? [], 't', 'signal');
+            $measures = array_map(fn($x) => ['measure' => $x['label'], 'ic_20d' => self::r($x['f20']['ic'] ?? null, 3), 't' => self::r($x['f20']['t'] ?? null, 1),
+                't_with_controls' => self::r($controlled[$x['signal']] ?? null, 1)], $p['signals'] ?? []);
+            $mf = $p['member_following'] ?? null;      // the walk-forward test: its own, shorter period
+            if ($mf && isset($mf['f20']['t'])) {
+                $measures[] = ['measure' => $mf['label'], 'months_tested' => $mf['months'] ?? null, 'ic_20d' => self::r($mf['f20']['ic'] ?? null, 3),
+                    't' => self::r($mf['f20']['t'], 1), 't_with_controls' => self::r($mf['with_controls']['t'] ?? null, 1)];
+            }
+            $evidence = ['months_tested' => $p['month_ends'] ?? null, 'from' => $p['from'] ?? null, 'to' => $p['to'] ?? null,
+                'instruction' => 'Did a month\'s broker distribution predict the next 20 sessions? Rank IC and t per measure, and t once the month\'s own return and liquidity are held fixed. '
+                    . count($measures) . ' measures were tested at once: |t| below 3 is not evidence. Say plainly when a measure showed nothing.',
+                'measures' => $measures];
+            // the follow-up on the one family that passed (scripts/akd_overlay_lab.py), and where this stock sits in its bands
+            $A = \FinSent\Controllers\AkdController::class;
+            $ov = $A::overlay();
+            if ($ov) {
+                $sig = (string) ($ov['signal'] ?? 'turn_between');
+                $reg = array_column($ov['regressions'] ?? [], 'result', 'key');
+                $slope = fn(string $k) => isset($reg[$k][$sig]) ? ['top_minus_bottom_pct' => self::r(100 * (float) $reg[$k][$sig]['coef'], 2), 't' => self::r((float) $reg[$k][$sig]['t'], 1)] : null;
+                $basket = [];
+                foreach ($ov['baskets']['rows'] ?? [] as $b) {
+                    if ((float) $b['cost_bps'] === 15.0) {
+                        $basket[$b['key']] = $b;
+                    }
+                }
+                $excess = fn(string $k) => isset($basket[$k]) ? ['vs_universe_per_year_pct' => self::r(100 * (float) $basket[$k]['excess'], 1), 't' => self::r((float) $basket[$k]['t'], 1),
+                    'years_ahead' => $basket[$k]['years_ahead']] : null;
+                $evidence['follow_up'] = [
+                    'instruction' => 'The measures that passed all say how much of the month\'s volume passed from one member to another (not who bought). This follows that one measure up; '
+                        . 'it was picked after seeing the results and is not confirmed on other data. It marks stocks to be wary of (volume churning inside the same members), it is not a buy signal.',
+                    'alone' => $slope('alone'), 'with_liquidity_volatility_momentum' => $slope('controls'), 'with_the_fund_share_of_custody_too' => $slope('controls_fund'),
+                    'basket_of_the_20_most_churned_stocks' => $excess('alone_bottom'), 'basket_of_the_20_least_churned_stocks' => $excess('alone'),
+                    'model_basket_without_the_lowest_fifth_change_per_year_pct' => isset($basket['drop_bottom_fifth']['vs_model']) ? self::r(100 * (float) $basket['drop_bottom_fifth']['vs_model']['excess'], 1) : null,
+                ];
+                try {
+                    $month = $d['window']['window_days'] === $A::MONTH ? $d : $A::show($symbol, $A::MONTH);
+                } catch (HttpError) {
+                    $month = null;
+                }
+                if ($month && !empty($month['band'])) {
+                    $b = $month['band'];
+                    $evidence['this_stock_over_the_last_month'] = [
+                        'changed_hands_between_members_pct' => self::r($month['totals']['net_pct'], 1), 'band' => $b['band'],
+                        'band_mean_vs_average_next_20_sessions_pct' => self::r(100 * (float) $b['mean'], 2), 't' => self::r((float) $b['t'], 1),
+                        'instruction' => 'How the stocks in the same band did in 2021-2026 (the 300 most traded). Only a band with |t| of 3 or more says anything; a description of the past, not a forecast and not advice.'];
+                }
+            }
+        }
         return [
             'symbol' => $symbol, 'sessions' => $d['window']['sessions'], 'from' => $d['window']['first_date'], 'to' => $d['window']['last_date'],
             'traded_value_tl' => round($t['value']), 'traded_lots' => round($t['lots']), 'members' => $t['members'],
@@ -205,8 +258,9 @@ final class AgentTools
                 'leading_buyer' => $h['top_buyer_name'], 'leading_buyer_net_tl' => $h['top_buyer_value'] !== null ? round((float) $h['top_buyer_value']) : null,
                 'leading_seller' => $h['top_seller_name'], 'leading_seller_net_tl' => $h['top_seller_value'] !== null ? round((float) $h['top_seller_value']) : null],
                 array_slice(array_reverse($d['history']), 0, 6)),
-            'note' => $d['note'] . ' Bir kurumun net alımı tek başına al/sat sinyali değildir; bu veriyle yapılmış bir getiri sınaması yok.',
-        ];
+            'note' => $d['note'] . ' Bir kurumun net alımı tek başına al/sat sinyali değildir'
+                . ($evidence ? '; geçmişte ne söylediği "evidence" altında.' : '; bu veriyle yapılmış bir getiri sınaması yok.'),
+        ] + ($evidence ? ['evidence' => $evidence] : []);
     }
 
     private static function brokerTrades(array $a): array

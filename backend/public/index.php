@@ -117,6 +117,7 @@ $router->get('/api/takas/broker/{code}', [TakasController::class, 'broker']);
 $router->get('/api/takas/{symbol}', [TakasController::class, 'show']);
 // broker distribution (AKD): who bought and sold
 $router->get('/api/akd', [AkdController::class, 'overview']);
+$router->get('/api/akd-study', [AkdController::class, 'study']);
 $router->get('/api/akd/broker/{code}', [AkdController::class, 'broker']);
 $router->get('/api/akd/{symbol}', [AkdController::class, 'show']);
 // investment funds: holdings from KAP's monthly portfolio reports, returns from the public TEFAS table

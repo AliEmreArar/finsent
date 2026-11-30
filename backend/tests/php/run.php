@@ -256,6 +256,22 @@ check('broker distribution: totals, lots that changed hands, net buyers and sell
     eq(in_array(21, $A::WINDOWS, true), true);
 });
 
+check('broker distribution: the study band of a stock by the share of its volume that changed members', function () {
+    $A = \FinSent\Controllers\AkdController::class;
+    $bands = [['band' => 'under 2%', 'upper' => 0.02, 'mean' => -0.019], ['band' => '2-3%', 'upper' => 0.03, 'mean' => -0.008],
+              ['band' => 'over 8%', 'upper' => null, 'mean' => 0.01]];
+    eq($A::band(1.4, $bands)['band'], 'under 2%');            // the share comes in percent, the bounds are fractions
+    eq($A::band(1.4, $bands)['index'], 0);
+    eq($A::band(2.0, $bands)['band'], 'under 2%');            // a bound belongs to the band below it, as the study cut them
+    eq($A::band(2.01, $bands)['band'], '2-3%');
+    eq($A::band(57.1, $bands)['index'], 2);
+    eq($A::band(57.1, $bands)['of'], 3);
+    eq($A::band(null, $bands), null);
+    eq($A::band(1.0, []), null);
+    eq($A::band(1.0, [['band' => 'stored without bounds']]), null);
+    eq(in_array($A::MONTH, $A::WINDOWS, true), true);          // the bands are read against the month window only
+});
+
 check('agent context from the Funds pages is checked before it reaches the prompt', function () {
     $A = \FinSent\Controllers\AgentController::class;
     eq($A::fundContext(['fund' => 'ak3', 'fund_company' => 'azimut', 'fund_basket' => [['code' => 'gsp', 'weight' => '2'], ['code' => 'tı2'], ['code' => 'ABC', 'weight' => -1], 'x']]),

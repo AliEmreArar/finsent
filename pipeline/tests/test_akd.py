@@ -162,6 +162,66 @@ def test_a_session_with_a_member_that_could_not_be_reached_is_not_counted_as_who
     assert (out["asked"], out["failed"], out["unbalanced"]) == (1, 0, 0) and akd.status(settings)["sessions"] == 1
 
 
+def test_a_month_is_taken_as_one_sum_per_member_with_the_same_check(settings):
+    # asked as a range, a member's reply is the range's sum: a month costs what a day costs
+    october = {"20261001": book_for(date(2026, 10, 1))["20261001"]}
+    feed = Feed(october)
+    out = akd.fetch_month(settings, 2026, 10, feed)
+    assert (out["date"], out["published"], out["symbols"], out["brokers"], out["unbalanced"]) == ("2026-10", True, 2, 3, 0)
+    assert all(c.endswith(",20261001/to/20261031") for c in feed.calls)
+    flows = akd.month_flows(settings)
+    assert set(flows["month"]) == {"2026-10"} and len(flows) == 5 and akd.day_flows(settings).empty
+    assert flows[(flows["symbol"] == "THYAO") & (flows["broker"] == "YKR")].iloc[0]["buy_lots"] == 700.0
+    with akd.connect(settings, readonly=True) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM trade").fetchone()[0] == 0          # the sessions' tables are not touched
+    st = akd.status(settings)
+    assert (st["months"], st["months_from"], st["months_to"], st["sessions"]) == (1, "2026-10", "2026-10", 0)
+    # the driver: finished months only, newest first, nothing twice
+    feed = Feed({**october, "20260901": book_for(date(2026, 9, 1))["20260901"], "20261101": book_for(date(2026, 11, 1))["20261101"]})
+    now = datetime(2026, 11, 30, 15, 0, tzinfo=akd.ISTANBUL)                       # November's last session is still open
+    out = akd.months(settings, "2026-09", "2026-11", now=now, feed=feed)
+    assert (out["planned"], out["months"]) == (1, ["2026-09"]) and not any(",20261101/" in c for c in feed.calls)
+    assert akd.months(settings, "2026-09", "2026-10", now=now, feed=feed)["planned"] == 0
+    assert akd._month_keys("2025-11", "2026-02") == [(2025, 11), (2025, 12), (2026, 1), (2026, 2)]
+    assert not akd.backfill_running(settings)                                      # the locks are let go
+
+
+def test_month_features_measure_how_the_trading_was_spread_over_the_members():
+    import pandas as pd
+    import pytest
+
+    def rows(month, symbol, book):          # {member: (bought, sold, average price bought, average price sold)}
+        return [(month, symbol, m, b, s, b * pb, s * ps) for m, (b, s, pb, ps) in book.items()]
+
+    cols = ["month", "symbol", "broker", "buy_lots", "sell_lots", "buy_value", "sell_value"]
+    flows = pd.DataFrame(
+        # September: MLB sold 300, three members bought
+        rows("2026-09", "AAA", {"MLB": (100, 400, 10, 10), "YKR": (500, 300, 10, 10), "MDS": (200, 100, 10, 10), "ZRY": (0, 0, 10, 10)})
+        # October: 1,000 lots traded; MLB bought 600 net at 11, YKR and MDS sold, AKM traded both ways for nothing
+        + rows("2026-10", "AAA", {"MLB": (700, 100, 11, 10), "YKR": (100, 500, 10, 10), "MDS": (0, 200, 10, 10), "AKM": (200, 200, 10, 10)})
+        + rows("2026-10", "BBB", {"MLB": (50, 0, 5, 5), "YKR": (0, 40, 5, 5)}),            # does not balance: left out
+        columns=cols)
+    f = akd.month_features(flows).set_index(["month", "symbol"])
+    assert ("2026-10", "BBB") not in f.index and len(f) == 2
+    o = f.loc[("2026-10", "AAA")]
+    assert (o["vol"], o["members"]) == (1000, 4)
+    assert o["turn_between"] == pytest.approx(0.6)                 # 600 of the 1,000 lots changed members
+    assert o["top5_buy"] == pytest.approx(0.6) and o["top1_buy"] == pytest.approx(0.6) and o["top5_sell"] == pytest.approx(0.6)
+    assert o["breadth"] == pytest.approx((1 - 2) / 3)              # one net buyer, two net sellers; AKM is neither
+    assert o["buy_hhi"] == pytest.approx(1.0) and o["conc_gap"] == pytest.approx(0.0)
+    assert o["bofa"] == pytest.approx(0.6) and o["foreign"] == pytest.approx(0.6) and o["retail"] == pytest.approx(-0.2)
+    assert o["buy_price_gap"] == pytest.approx(11 / (10700 / 1000) - 1)      # the buyer paid 11 against a month's average of 10.70
+    assert o["persist"] == pytest.approx(-300 / 800)               # October's buyer had sold 300 of September's 800 lots
+    sep = f.loc[("2026-09", "AAA")]
+    assert sep["turn_between"] == pytest.approx(300 / 800) and sep["breadth"] == pytest.approx((2 - 1) / 3)
+    assert sep["buy_hhi"] == pytest.approx((200 ** 2 + 100 ** 2) / 300 ** 2) and pd.isna(sep["persist"])      # no month before it
+    # a month missing from the store is not "the month before"; with sessions it is the one stored before
+    gap = flows.assign(month=flows["month"].replace({"2026-09": "2026-08"}))
+    assert pd.isna(akd.month_features(gap).set_index(["month", "symbol"]).loc[("2026-10", "AAA"), "persist"])
+    days = flows.assign(month=flows["month"].replace({"2026-09": "2026-10-23", "2026-10": "2026-10-26"}))      # a Friday and the Monday after
+    assert akd.month_features(days).set_index(["month", "symbol"]).loc[("2026-10-26", "AAA"), "persist"] == pytest.approx(-300 / 800)
+
+
 def test_a_weekday_without_trading_is_remembered_once_it_is_old_enough(settings):
     feed = Feed({})
     out = akd.fetch_day(settings, date(2026, 10, 29), feed)                       # a public holiday
