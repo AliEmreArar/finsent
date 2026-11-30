@@ -125,10 +125,47 @@
         <div class="tbl-wrap"><table class="tbl"><tr><th>Kurum</th><th title="Dönemde işlem gören tutarın (alış + satış) içindeki payı">İşlem payı</th><th>Alış</th><th>Satış</th><th title="Alış eksi satış">Net</th><th>Hisse</th></tr>
           ${d.brokers.map((x) => `<tr><td><b>${brokerLink(x.broker, x.name)}</b></td><td class="num">${share(Number(x.share_pct))}</td><td class="num">${money(Number(x.buy_value))}</td>
             <td class="num">${money(Number(x.sell_value))}</td><td class="num ${dirCls(Number(x.net_value))}">${money(Number(x.net_value))}</td><td class="num">${num(x.stocks, 0)}</td></tr>`).join('')}</table></div></div>
+      <div class="card reveal" style="margin-top:16px" id="akd-study"></div>
       <p class="note" style="margin:14px 2px 0">${esc(d.note)} "Tek kurumda toplanan" listeleri, dönemde günde ortalama ${floor} üzerinde işlem gören hisselerle sınırlıdır.
         Bir kurumun net alımı, o hisseyi kendi müşterileri arasında alıp satmasını içermez; yalnızca öteki kurumlardan aldığı fazlayı gösterir.</p>`;
     onSwitch('akdp-win', () => window.pageAkd(v));
+    renderStudy();
   };
+
+  // ------------------------------------------------------------------ the study: does a month's distribution say anything about the next one?
+  const MEASURES = { top5_buy: 'İlk 5 net alıcının alımı ÷ hacim', top1_buy: 'En büyük net alıcının alımı ÷ hacim', top5_sell: 'İlk 5 net satıcının satışı ÷ hacim',
+    turn_between: 'Kurumlar arasında el değiştiren lot ÷ hacim', breadth: 'Net alan − net satan kurum sayısı', buy_hhi: 'Net alımın yoğunlaşması',
+    conc_gap: 'Alımın yoğunlaşması − satışın yoğunlaşması', bofa: 'Bank of America’nın net alımı ÷ hacim', foreign: 'Yabancı sermayeli kurumların net alımı ÷ hacim',
+    retail: 'Midas’ın net alımı ÷ hacim', persist: 'Bu ayın ilk 5 alıcısının önceki aydaki neti', buy_price_gap: 'İlk 5 alıcının alış fiyatı ÷ ayın ortalama fiyatı' };
+  // raw: the measure against the next 20 sessions; held: the same with the month's own return and liquidity held fixed
+  const verdict = (raw, held) => {
+    const a = Math.abs(raw), c = none(held) ? a : Math.abs(held), same = none(held) || Math.sign(raw) === Math.sign(held);
+    if (a >= 3 && c >= 3 && same) return ['anlamlı', raw > 0 ? 'pos' : 'neg'];
+    if (a >= 3) return ['kontrolle zayıflıyor', 'acc'];
+    if (c >= 3) return ['yalnızca kontrolle', 'acc'];
+    return a >= 2 ? ['zayıf işaret', 'acc'] : ['etki yok', ''];
+  };
+  async function renderStudy() {
+    const box = $('#akd-study');
+    if (!box) return;
+    let st;
+    try { st = await api('/akd-study'); } catch { box.remove(); return; }
+    const sig = (st.signals || []).filter((x) => x.f20 && !none(x.f20.ic) && !none(x.f20.t));
+    if (!sig.length) { box.remove(); return; }
+    const held = Object.fromEntries((st.with_controls || []).map((x) => [x.signal, x.t]));
+    const rows = sig.map((x) => ({ ...x, held: held[x.signal], verdict: verdict(x.f20.t, held[x.signal]) }));
+    const solid = rows.filter((x) => x.verdict[0] === 'anlamlı').length;
+    box.innerHTML = `<div class="card-head"><h2>Aracı kurum dağılımı getiriyi öngörüyor mu?</h2><span class="hint">${num(st.month_ends, 0)} ay sonu · ${fdate(st.from)} – ${fdate(st.to)} · sonraki 20 işlem günü</span></div>
+      <div class="tbl-wrap"><table class="tbl"><tr><th>Ölçü (ayın toplamından)</th><th title="Ölçü ile sonraki getiri arasındaki sıra korelasyonu">İlişki</th><th>t</th><th>Aynı yönlü yıl</th>
+        <th title="En yüksek beşte bir − en düşük beşte bir, sonraki 20 işlem günü">Üst − alt dilim</th><th title="Ayın kendi getirisi ve hissenin likiditesi sabit tutulduğunda ölçünün t değeri">Kontrollü t</th><th>Yorum</th></tr>
+        ${rows.map((x) => `<tr><td>${esc(MEASURES[x.signal] || x.signal)}</td><td class="num">${num(x.f20.ic, 3)}</td><td class="num">${num(x.f20.t, 1)}</td>
+          <td class="num">${esc(x.f20.years_same_sign)}</td><td class="num ${dirCls(x.f20.q5_minus_q1)}">${pct(x.f20.q5_minus_q1, 1)}</td>
+          <td class="num">${none(x.held) ? '–' : num(x.held, 1)}</td><td><span class="pill ${x.verdict[1]}">${x.verdict[0]}</span></td></tr>`).join('')}</table></div>
+      <p class="note" style="margin:10px 0 0">Her ay sonunda o günün en çok işlem gören ${num(st.universe || 300, 0)} hissesi, ayın aracı kurum dağılımından çıkarılan ölçüye göre sıralandı;
+        getiri, ayın son işlem gününden sonraki günün kapanışından ölçüldü. Ölçüler sonuçlar görülmeden önce belirlendi.
+        ${rows.length} ölçü birden sınandığı için |t| 3'ün altındaki sonuçlar şansla açıklanabilir${solid ? `; ${solid} ölçü bu eşiği kontrollerle birlikte geçiyor` : '; bu eşiği kontrollerle birlikte geçen ölçü yok'}.
+        Geçmişin sınamasıdır, gelecek için güvence değildir.</p>`;
+  }
 
   async function pageMember(v, code) {
     v.innerHTML = `<div class="page-head"><div><div class="muted small"><a href="#/akd">← Aracı kurum dağılımı</a></div><h1 id="am-name">${esc(code)}</h1><div class="sub" id="am-sub"></div></div><div id="am-head"></div></div><div id="am">${skel(380)}</div>`;

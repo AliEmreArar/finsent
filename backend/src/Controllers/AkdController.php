@@ -34,6 +34,16 @@ final class AkdController
         }
     }
 
+    /** GET /api/akd-study: does a month's broker distribution predict returns? (scripts/akd_study.py --save) @return array<string,mixed> */
+    public static function study(): array
+    {
+        $row = Db::one('SELECT payload, updated_at FROM research_results WHERE rkey = ?', ['akd_study']);
+        if (!$row) {
+            throw new HttpError(404, 'aracı kurum dağılımı çalışması henüz yapılmadı');
+        }
+        return json_decode((string) $row['payload'], true) + ['updated_at' => $row['updated_at']];
+    }
+
     /**
      * The window asked for (?w=1|5|21|63, a week when none is given) with the sessions it covers.
      * The assistant's tools pass the window themselves.

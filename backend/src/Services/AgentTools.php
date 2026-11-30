@@ -193,6 +193,18 @@ final class AgentTools
         $row = fn(array $r) => ['member' => $r['name'], 'net_lots' => round($r['net_lots']), 'net_value_tl' => round($r['net_value']),
             'avg_buy' => self::r($r['avg_buy']), 'avg_sell' => self::r($r['avg_sell']),
             'share_of_lots_that_changed_hands_pct' => self::r($r['net_share_pct'], 1), 'share_of_trading_pct' => self::r($r['share_pct'], 1)];
+        // what a month's distribution has said about the following 20 sessions (scripts/akd_study.py): the evidence, not a forecast
+        $study = Db::one('SELECT payload FROM research_results WHERE rkey = ?', ['akd_study']);
+        $evidence = null;
+        if ($study) {
+            $p = json_decode((string) $study['payload'], true);
+            $controlled = array_column($p['with_controls'] ?? [], 't', 'signal');
+            $evidence = ['months_tested' => $p['month_ends'] ?? null, 'from' => $p['from'] ?? null, 'to' => $p['to'] ?? null,
+                'instruction' => 'Did a month\'s broker distribution predict the next 20 sessions? Rank IC and t per measure, and t once the month\'s own return and liquidity are held fixed. '
+                    . 'Twelve measures were tested at once: |t| below 3 is not evidence. Say plainly when a measure showed nothing.',
+                'measures' => array_map(fn($x) => ['measure' => $x['label'], 'ic_20d' => self::r($x['f20']['ic'] ?? null, 3), 't' => self::r($x['f20']['t'] ?? null, 1),
+                    't_with_controls' => self::r($controlled[$x['signal']] ?? null, 1)], $p['signals'] ?? [])];
+        }
         return [
             'symbol' => $symbol, 'sessions' => $d['window']['sessions'], 'from' => $d['window']['first_date'], 'to' => $d['window']['last_date'],
             'traded_value_tl' => round($t['value']), 'traded_lots' => round($t['lots']), 'members' => $t['members'],
@@ -205,8 +217,9 @@ final class AgentTools
                 'leading_buyer' => $h['top_buyer_name'], 'leading_buyer_net_tl' => $h['top_buyer_value'] !== null ? round((float) $h['top_buyer_value']) : null,
                 'leading_seller' => $h['top_seller_name'], 'leading_seller_net_tl' => $h['top_seller_value'] !== null ? round((float) $h['top_seller_value']) : null],
                 array_slice(array_reverse($d['history']), 0, 6)),
-            'note' => $d['note'] . ' Bir kurumun net alımı tek başına al/sat sinyali değildir; bu veriyle yapılmış bir getiri sınaması yok.',
-        ];
+            'note' => $d['note'] . ' Bir kurumun net alımı tek başına al/sat sinyali değildir'
+                . ($evidence ? '; geçmişte ne söylediği "evidence" altında.' : '; bu veriyle yapılmış bir getiri sınaması yok.'),
+        ] + ($evidence ? ['evidence' => $evidence] : []);
     }
 
     private static function brokerTrades(array $a): array

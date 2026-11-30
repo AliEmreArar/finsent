@@ -132,6 +132,9 @@ def main() -> None:
                         "top_t": qs["top_t"], "buckets": qs["buckets"]}
         res["signals"].append(row)
         r5, r20 = row["f5"], row["f20"]
+        if None in (r5["ic"], r5["t"], r20["ic"], r20["t"], r20["spread_t"]):      # too few months for this measure
+            print(f"{sig:14} | too few months")
+            continue
         print(f"{sig:14} | {r5['ic']:+.4f} {r5['t']:+5.1f} | {r20['ic']:+.4f} {r20['t']:+5.1f} {r20['years_same_sign']:>5} | "
               f"{r20['q5_minus_q1'] * 100:+8.2f}% {r20['spread_t']:+5.1f} | {r20['top_excess'] * 100:+9.2f}% {r20['top_t']:+5.1f}")
 
