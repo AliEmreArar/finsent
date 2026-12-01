@@ -4,6 +4,9 @@
 #   mlflow            http://localhost:5000
 #   mysql             localhost:3307          (finsent / finsent)
 #   s3 (SeaweedFS)    http://localhost:8333   (S3 API; finsent / finsent-dev-secret)
+# Sharing with invited people (profile "share", started by paylasim.bat / paylasim.sh; docs/paylasim.md):
+#   web-public        http://127.0.0.1:8090   (the published copy; answers only signed-in requests)
+#   tunnel            the outbound connection to Cloudflare that makes web-public reachable
 name: finsent
 
 x-common-env: &common-env
@@ -87,6 +90,49 @@ services:
       - ./backend/src:/var/www/html/src:ro
     depends_on:
       mysql: {condition: service_healthy}
+
+  # --- sharing with invited people (docs/paylasim.md) -------------------------------------------
+  # The published copy of the web app. It serves the code in the release folder (.release: a git
+  # worktree at the published commit, moved forward by "paylasim yayinla"), so half-finished work
+  # in this folder never reaches the people the app is shared with. It shares the database with
+  # `web`, but answers nothing without the token Cloudflare Access signs for an invited person
+  # (FINSENT_REQUIRE_LOGIN). Reachable from outside only through the tunnel; on this machine it
+  # listens on 127.0.0.1:8090 for the self-check of the start script.
+  web-public:
+    profiles: ["share"]
+    build: ./backend
+    environment:
+      <<: *common-env
+      FINSENT_RESOURCES: /var/www/resources
+      FINSENT_REQUIRE_LOGIN: "1"
+      FINSENT_ACCESS_TEAM: ${FINSENT_ACCESS_TEAM:-}
+      FINSENT_ACCESS_AUD: ${FINSENT_ACCESS_AUD:-}
+      FINSENT_OWNER_EMAILS: ${FINSENT_OWNER_EMAILS:-}
+      FINSENT_PUBLIC_URL: ${FINSENT_PUBLIC_URL:-}
+      FINSENT_GUEST_LLM_PER_DAY: ${FINSENT_GUEST_LLM_PER_DAY:-30}
+      FINSENT_GUEST_LLM_TOTAL_PER_DAY: ${FINSENT_GUEST_LLM_TOTAL_PER_DAY:-200}
+    ports: ["127.0.0.1:8090:80"]
+    volumes:
+      - ${FINSENT_RELEASE_DIR:-./.release}/pipeline/finsent/resources:/var/www/resources:ro
+      - ${FINSENT_RELEASE_DIR:-./.release}/backend/public:/var/www/html/public:ro
+      - ${FINSENT_RELEASE_DIR:-./.release}/backend/src:/var/www/html/src:ro
+    depends_on:
+      mysql: {condition: service_healthy}
+    restart: unless-stopped
+
+  # Cloudflare Tunnel: an outbound connection from this machine to Cloudflare, so no port is opened
+  # on the router. The tunnel's route (a hostname -> http://web-public:80) and the Access
+  # application that decides who may sign in live in the Cloudflare dashboard; the token that
+  # lets this container run the tunnel comes from .env and is never printed.
+  tunnel:
+    profiles: ["share"]
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      web-public: {condition: service_started}
+    restart: unless-stopped
 
   airflow:
     mem_limit: 5g          # a runaway job is OOM-killed inside the container instead of freezing the Docker VM
