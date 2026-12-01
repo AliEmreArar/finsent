@@ -36,7 +36,7 @@ Proje başlangıçta bir CV proje tanımından yola çıktı. Kullanıcı Türk�
 | TEFAS'ın **`/api/` yolu kullanılmaz** (`robots.txt` ile otomatik erişime kapalı). Fon getirileri yalnızca herkese açık `/tr/fon-getirileri` sayfasından, fon portföyleri KAP'taki portföy dağılım raporlarından okunur (KAP hızında: 3 sn aralık). | Kaynağın kendi kuralı; kullanıcı "istediğin kaynaktan çek" dedi, bu en düzgün yol (§25) |
 | Kişi ve kurumlar hakkındaki **suçlama içeren iddialar** (dolandırıcılık, manipülasyon) belgelere ya da arayüze ad vererek yazılmaz; asistan da yalnızca bulduğu haberi kaynağıyla ve "iddia" diyerek aktarır. | Doğrulanamayan bilgi; itibar ve hukuk riski |
 | Model sepeti ve benzeri sonuçlar **sınırlarıyla birlikte** gösterilir; "al/sat tavsiyesi" diye sunulmaz. Gerçek emir gönderen kod yazılmaz. | Dürüstlük kuralının devamı; kullanıcının aracı kurumunun (Midas) API'si de yok |
-| Paylaşılan kopya (**`FINSENT_REQUIRE_LOGIN=1`**) imzalı giriş belirteci olmadan **hiçbir şey** vermez; kişisel tablolar `owner` sütunuyla süzülür. Bu ikisine dokunan her değişiklikten sonra `python backend/tests/e2e/share_selftest.py` çalıştırılır. Tünel belirteci (`CLOUDFLARE_TUNNEL_TOKEN`) bir sırdır: yazdırılmaz, sohbete istenmez. | Kullanıcı uygulamayı yalnızca seçtiği kişilere açıyor (§29); bir sızıntı hem gizlilik hem veri lisansı sorunu |
+| Paylaşılan kopya (**`FINSENT_REQUIRE_LOGIN=1`**) giriş yapmamış birine giriş sayfasından başka **hiçbir şey** vermez (onaylı oturum ya da Access belirteci); kişisel tablolar `owner` sütunuyla süzülür. Bu ikisine dokunan her değişiklikten sonra `python backend/tests/e2e/share_selftest.py` çalıştırılır. Tünel belirteci (`CLOUDFLARE_TUNNEL_TOKEN`) bir sırdır: yazdırılmaz, sohbete istenmez. | Kullanıcı uygulamayı yalnızca seçtiği kişilere açıyor (§29); bir sızıntı hem gizlilik hem veri lisansı sorunu |
 
 ---
 
@@ -808,3 +808,30 @@ Kullanıcı: "sadece ben yakın arkadaşlarıma paylaşacağım bu uygulamayı, 
 **Bilinen sınırlar.** (1) Bilgisayar kapalı ya da uykudayken site açılmaz. (2) Ev kopyası giriş istemez ve Docker 8080'i yerel ağa açabilir. (3) Veri lisansı: giriş denetimi yeniden dağıtım hakkı vermez; kullanıcıya söylendi, karar onun. (4) İki kopya tek veritabanını paylaşır: sütun silen bir değişiklik önce yayınlanmalı. (5) Kotalar çağrı sayısıdır, para değil. (6) Davetlinin kaydettiği strateji bir portföye bağlanırsa `strategy-runner` kabında, her iş için yeni bir `vm` bağlamında çalışır. Node `vm`'i güvenlik sınırı saymaz; bağlamdan çıkmayı başaran bir kod ağsız ve sırsız kapta kalır, ama ortak iş klasörüne yazabilir: en kötü durumda başka bir sanal portföyün o günkü emirlerini etkiler (yalnız sanal para). (7) Bir davetlinin verisini silen bir araç yok.
 
 **Sonraki adımlar (yapılmadı).** Hep açık bir sunucu; davetlinin verisini silme / dışa aktarma; kotayı para cinsinden tutma (`cost_usd` yalnız X aramasında var); sayfa bazında kullanım sayımı; ev kopyasının portlarını `127.0.0.1`'e bağlama (kullanıcıya sorulacak: telefondan yerel ağla kullanıyor olabilir).
+
+### 29b. Onaylı giriş, alan adsız paylaşım, barındırma seçenekleri (2026-12-01, aynı gün, kullanıcı isteği)
+
+Kullanıcı ilk kurulumu görünce: "alan adına ücret ödemek istemiyorum … sürekli de açık kalsın istiyorum, Hugging Face'in sağladığı Space gibi bir şey … Cloudflare'e sürekli girip mailleri ekleyemem; linkini veririm, giriş yapmaya çalışan kişinin maili bana gelir, ben onay verebilirim mailden".
+
+**Giriş artık varsayılan olarak sahibin onayıyla** (`FINSENT_SIGNIN=approval`; Cloudflare Access `FINSENT_SIGNIN=access` olarak duruyor). `backend/src/SignIn.php`, `Mailer.php`, `Settings.php`, `Controllers/AccessController.php`, `public/giris.html`, `src/cli.php`.
+- Akış: davet kodlu bağlantı → ad + e-posta → `POST /api/giris/iste` → tarayıcıya cihaz belirteci (`fs_device` çerezi) ve 6 haneli kod → sahibe e-posta + uygulamada istek → onay → bekleyen tarayıcının `GET /api/giris/durum` sorgusu oturum çerezini (`fs_session`, 60 gün, kullanıldıkça yenilenir) alır.
+- **Yazılan adres kanıt değildir** (yalnız sahibe e-posta gidiyor): onaylanan şey cihazdır, kod bunun içindir. Zaten içeride olan bir adres adına gelen istek e-postada ve arayüzde işaretlenir. Daha güçlüsü (yapılmadı): içerideki kişinin yeni cihazını kendi açık oturumundan onaylaması.
+- **Sahip onayla girilmez:** sahip adresi yazılırsa `kind = 'owner'` istek oluşur, e-postaya `/gir/{id}.{belirteç}` bağlantısı gider (30 dk, tek kullanım), oturum bağlantıyı açan tarayıcıda açılır. Evdeki kopyadan `POST /api/access/owner-link` ile de üretilir.
+- E-postadaki `/onay/{id}.{belirteç}` sayfası GET ile hiçbir şey değiştirmez; karar POST düğmesiyle. Bağlantılar tek kullanımlık; taban adres `FINSENT_PUBLIC_URL` → `app_settings.public_url` (betik yazar) → en son istek Host'u. Sayfalar `Referrer-Policy: no-referrer`.
+- Sınırlar: hatalı davet kodu adres başına 10/saat, toplam 300/saat (kod ~50 bit); geçerli istek 20/saat; e-posta 40/gün, kişi başına 10 dakikada bir; kişi başına en çok 3 bekleyen istek. Engelli adres normal yanıt alır, sessizce bekler (`status = 'ignored'`).
+- Tablolar: `access_people`, `access_requests`, `access_sessions`, `app_settings`. Belirteçlerin yalnızca SHA-256 özeti saklanır. Hepsi `snapshot.PERSONAL` içinde.
+- Giriş yapmadan erişilen uçlar yalnızca `index.php` başındaki blok: `/api/giris/iste`, `/api/giris/durum`, `/onay/…`, `/gir/…` ve (401'de) giriş sayfası. Oraya ekleme yapmak güvenlik kararıdır.
+- **E-posta Resend HTTPS API'si ile** (`RESEND_API_KEY`): ücretsiz barındırıcılar SMTP kapılarını kapatıyor; alan adsız Resend yalnızca hesabın kendi adresine gönderir (403 `validation_error` aksi halde), bu uygulamanın tek alıcısı o. Resend `User-Agent` başlığı ister. Anahtar yoksa istekler yalnızca uygulamada görünür.
+- **PHP uyarıları artık yanıta yazılmıyor** (`display_errors=0`, `index.php` başı): bir uyarı başlıkları (çerez, JSON) bozuyor ve dosya yolu gösteriyordu.
+
+**Tünel.** `CLOUDFLARE_TUNNEL_TOKEN` yoksa `paylasim baslat` bir **Quick Tunnel** açar (`tunnel-quick` servisi, profil `share-quick`): hesap ve alan adı yok, adres `*.trycloudflare.com`, **her başlatmada değişir**, Cloudflare "test ve geliştirme için" diyor (200 eşzamanlı istek, SSE yok, süre garantisi yok). Betik adresi günlükten okur (`cli.php tunnel-url`), `app_settings.public_url`'e yazar, davet bağlantısını basar. Adres değişince çerezler de boşa düşer: herkes yeniden onay ister. **Gerçek bir Quick Tunnel bu makinede açılmadı** (kullanıcıdan izin beklendi); adres okuma günlük benzetimiyle sınandı.
+
+**Barındırma araştırması (servislerin kendi sayfalarından, 2026-12-01).**
+- Hugging Face: "Static Spaces are free for everyone. Gradio and Docker Spaces run on compute and require a paid plan to create: PRO" (9 $/ay). Ayrıca disk kalıcı değil, dışarıya yalnızca 80/443/8080.
+- Render ücretsiz web servisi: 512 MB / 0,1 CPU, 15 dk boşta uyur (~1 dk açılış), ayda 750 saat, kalıcı disk yok, SMTP kapalı. Aiven'da ücretsiz MySQL kalmadı. Koyeb'de ücretsiz web katmanı yok. TiDB Cloud Starter: 5 GiB + ayda 50 M RU ücretsiz, MySQL uyumlu.
+- Oracle Always Free: 2 AMD mikro + Arm (2 OCPU / 12 GB eşdeğeri) + 200 GB; kayıtta kart doğrulaması (ön ödemeli / sanal kart kabul etmiyor); 7 gün boşta kalan ücretsiz sunucuyu geri alabiliyor (CPU, ağ ve bellek %20 altı).
+- Tailscale Funnel: bütün planlarda, kalıcı `*.ts.net` adresi (bilgisayardan kalıcı ücretsiz adres için; yazılmadı).
+- Serving veritabanı ~1,45 GB (`market_daily` 937 MB).
+- **Karar kullanıcıda, soruldu:** Oracle (kart gerekir; compose değişmeden, veri hattı dahil) ya da Render + TiDB (kartsız; TiDB uyarlaması ve bilgisayardan veri gönderimi yazılmalı).
+
+**Denendi.** Öz-test 142 / 142 (onaylı giriş 66 + Access 76), PHP 27, Python 145, JS 55. Tarayıcıda: giriş sayfası → istek → evdeki Sistem sayfasında kodla görünme → Onayla → bekleyen sekmenin kendiliğinden açılması. Betikler (bat ve sh): yayın, durum, adres kaydı (benzetim), durdur.

@@ -90,7 +90,7 @@ if errorlevel 1 goto :compose_failed
 :started
 echo.
 echo Paylaşım açık.
-call :link
+call :link copy
 call :version
 if not defined NAMED echo Bu adres geçicidir: paylaşım her yeniden başladığında değişir ve içeridekilerin yeniden onay alması gerekir.
 goto :done
@@ -312,13 +312,19 @@ echo Geçici bağlantı kurulamadı (internet bağlantısı ya da Cloudflare). G
 docker compose --profile share-quick stop tunnel-quick >nul 2>&1
 exit /b 1
 
-rem The link to hand out (the address with the invite code); also put on the clipboard.
+rem The link to hand out (the address with the invite code). "call :link copy" also puts it on the clipboard.
 :link
 set "LINK="
 for /f "delims=" %%u in ('%CLI% invite-link 2^>nul') do set "LINK=%%u"
 if not defined LINK exit /b 0
+if /i not "%LINK:~0,4%"=="http" (
+  echo %LINK% - adres henüz bilinmiyor
+  exit /b 0
+)
 echo Arkadaşlarına vereceğin bağlantı:
 echo   %LINK%
+rem on the clipboard only when sharing was just started: a status check must not replace what the user copied
+if not "%~1"=="copy" exit /b 0
 echo %LINK%| clip >nul 2>&1
 if not errorlevel 1 echo (panoya kopyalandı)
 exit /b 0

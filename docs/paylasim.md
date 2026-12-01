@@ -1,136 +1,88 @@
 # Uygulamayı davet ettiğin kişilerle paylaşmak
 
-FinSent herkese açık bir site olmadan, yalnızca seçtiğin kişilerin girebileceği biçimde paylaşılabilir.
-Sen geliştirmeye devam edersin; hazır olan sürümü tek adımda yayınlarsın, arkadaşların aynı adreste
-yenisini görür; gördüklerini uygulamanın içinden sana yazarlar.
+FinSent herkese açık bir site olmadan, yalnızca senin onayladığın kişilerin girebileceği biçimde
+paylaşılabilir. Bir bağlantı verirsin; giren kişi adını ve e-postasını yazar; istek sana e-postayla
+gelir; onaylarsın. Sen geliştirmeye devam edersin, hazır olan sürümü tek adımda yayınlarsın;
+gördüklerini uygulamanın içinden sana yazarlar. Alan adı ve ücretli hizmet gerekmez.
 
-İçindekiler: [nasıl çalışır](#nasıl-çalışır) · [bir kerelik kurulum](#bir-kerelik-kurulum) ·
-[günlük kullanım](#günlük-kullanım) · [kişi eklemek ve çıkarmak](#kişi-eklemek-ve-çıkarmak) ·
-[arkadaşların ne görür](#arkadaşların-ne-görür) · [geri bildirim](#geri-bildirim) ·
+İçindekiler: [nasıl çalışır](#nasıl-çalışır) · [hemen denemek](#hemen-denemek) ·
+[onay e-postası](#onay-e-postası) · [günlük kullanım](#günlük-kullanım) ·
+[kişileri yönetmek](#kişileri-yönetmek) · [arkadaşların ne görür](#arkadaşların-ne-görür) ·
+[geri bildirim](#geri-bildirim) · [hep açık kalması için](#hep-açık-kalması-için-nerede-barınır) ·
+[kendi alan adınla](#kendi-alan-adınla-kalıcı-adres-ve-cloudflare-access) ·
 [maliyet ve sınırlar](#maliyet-ve-sınırlar) · [güvenlik](#güvenlik-neye-dayanıyor) ·
 [sorun giderme](#sorun-giderme) · [geliştirirken](#geliştirirken)
 
 ## Nasıl çalışır
 
 ```
-arkadaşının tarayıcısı
-        │  https://finsent.alanadin.com
-        ▼
-Cloudflare Access ── e-postasına gelen tek kullanımlık kodla giriş; listede yoksa içeri alınmaz
-        │
-Cloudflare Tunnel ── senin bilgisayarından Cloudflare'e giden bağlantı (modemde port açılmaz)
-        │
-        ▼
-senin bilgisayarın (Docker)
-  ├─ web-public   yayın kopyası: yalnızca yayınladığın sürümü sunar, imzalı giriş olmadan yanıt vermez
-  ├─ web          ev kopyası: http://localhost:8080, giriş yok, üzerinde çalıştığın sürüm
-  └─ mysql, veri hattı …   ikisi aynı veriyi kullanır
+arkadaşın ── bağlantı (içinde davet kodu) ──> giriş sayfası: ad + e-posta ── "Erişim iste"
+                                                   │  ekranında 6 haneli doğrulama kodu, bekler
+                                                   ▼
+sen ── e-posta: "Ayşe erişim istiyor (kod 040 760)" ── bağlantıyı aç ── Onayla / Reddet / Engelle
+       (aynı istek uygulamada, Sistem sayfasında da durur)
+                                                   │
+                                                   ▼
+arkadaşının bekleyen sayfası kendiliğinden açılır; o cihaz iki ay boyunca içeridedir
 ```
 
-- **İki kopya, tek veri.** Ev kopyası (`web`) çalışma klasöründeki kodu sunar: yarım kalmış işler
-  yalnızca sana görünür. Yayın kopyası (`web-public`) `.release` klasöründeki kodu sunar; orası
-  deponun yayınlanmış sürümüdür ve yalnızca `paylasim yayinla` deyince ilerler.
-- **Kimin gireceğine Cloudflare'deki liste karar verir.** Arkadaşın adresi açar, e-postasını yazar,
-  gelen altı haneli kodu girer. Şifre, hesap, uygulama kurulumu yok.
-- **Uygulama Cloudflare'e körü körüne güvenmez.** Yayın kopyası her istekte Cloudflare'in imzaladığı
-  giriş belirtecini kendisi doğrular; belirteç yoksa ya da geçersizse ne sayfa ne veri verir.
-  Cloudflare tarafında bir ayar yanlış yapılsa bile kopya açık kalmaz.
+- **Davet kodu bağlantının içindedir.** Kodu bilmeyen biri istek bile gönderemez; adresi bulan bir
+  yabancı gelen kutunu dolduramaz. Kodu Sistem sayfasından yenileyebilirsin.
+- **Onay bir cihazı içeri alır.** Arkadaşın telefonundan girdiyse bilgisayarı için yeniden ister.
+  Oturum iki ay sürer, kullanıldıkça kendini yeniler.
+- **Yazılan e-posta bir etikettir, kanıt değil.** Uygulama yalnızca sana e-posta gönderir;
+  ziyaretçinin o adresin sahibi olduğunu sınayamaz. Onayladığın şey bekleyen cihazdır. Emin
+  olmak için arkadaşına ekranındaki kodu sor: e-postandaki kodla aynıysa bekleyen odur. Zaten
+  içeride olan bir adres adına yeni istek gelirse uygulama bunu ayrıca belirtir.
+- **Senin girişin farklıdır.** Kimse onayla "sahip" olamaz. Kendi adresini yazarsan sana bir
+  giriş bağlantısı gelir (30 dakika, tek kullanım); oturum bağlantıyı açtığın tarayıcıda açılır.
+- **İki kopya, tek veri.** Evdeki kopya (`http://localhost:8080`) üzerinde çalıştığın sürümdür ve
+  giriş istemez. Arkadaşların ayrı bir "yayın kopyası" görür; o yalnızca `paylasim yayinla`
+  deyince güncellenir.
 - **Herkesin kendi alanı var.** Sanal portföyler, stratejiler, alarmlar ve grafik çizimleri kişiye
-  özeldir. Piyasa verisi, analizler, takas, AKD, fon sayfaları herkes için aynıdır.
+  özeldir. Piyasa verisi ve analiz sayfaları herkes için aynıdır.
 
-## Bir kerelik kurulum
+## Hemen denemek
 
-Yarım saat kadar sürer. Adımlardaki menü adları Cloudflare'in Aralık 2026'daki belgelerinden
-alındı; Cloudflare menüleri zaman zaman yeniden adlandırıyor, bir ad bulunamazsa aynı işi yapan
-komşu menüye bak.
+Hesap, alan adı ve ayar gerekmez; paylaşım değişikliklerinin `main` dalında olması yeterli.
 
-**Gerekenler**
+1. `paylasim.bat` dosyasına çift tıkla, **1**'i seç (Git Bash / Linux / macOS: `./paylasim.sh baslat`).
+2. Betik uygulamayı açar, yayın kopyasını hazırlar, kopyanın giriş yapmamış isteklere kapalı
+   olduğunu dener, sonra bir **geçici bağlantı** açar ve sana verilecek bağlantıyı yazar
+   (Windows'ta panoya da kopyalar).
+3. Bağlantıyı telefonundan aç, adını ve bir e-posta yaz. İstek bilgisayarındaki uygulamada,
+   **Sistem** sayfasının **Paylaşım** bölümünde görünür; **Onayla**'ya bas. Telefondaki sayfa
+   kendiliğinden açılır.
 
-- Bir Cloudflare hesabı (ücretsiz). Cloudflare hesapta iki adımlı doğrulamayı açmanı ister.
-- **Cloudflare'e eklenmiş bir alan adı.** Adresin (`finsent.alanadin.com`) bunun altında olur.
-  Alan adı yıllık ücretlidir; fiyatı satın alırken görürsün. Cloudflare'in kendi kayıt hizmetinden
-  alınırsa ayrıca eklemek gerekmez.
-- Cloudflare **Zero Trust** (ücretsiz plan). İlk açılışta bir plan seçtirir ve ödeme bilgisi
-  ister; Cloudflare'in belgesine göre ücretsiz planda bu adım yine vardır ama ücret alınmaz.
-- Paylaşım değişikliklerinin `main` dalında olması (yayın kopyası `main`'i sunar).
+Geçici bağlantı Cloudflare'in hesap istemeyen "Quick Tunnel" özelliğidir ve Cloudflare bunu
+deneme için sunar: **adres her başlatmada değişir**, çalışma süresi garantisi yoktur. Adres
+değişince eski bağlantı ölür ve içeridekilerin yeniden onay alması gerekir. Kalıcı kullanım için
+[hep açık bir yer](#hep-açık-kalması-için-nerede-barınır) ya da
+[kendi alan adın](#kendi-alan-adınla-kalıcı-adres-ve-cloudflare-access) gerekir.
 
-**1. Zero Trust'ı aç.** Cloudflare panelinde **Zero Trust**'ı seç, bir **ekip adı** (team name)
-belirle. Giriş ekranının adresi `https://<ekip-adı>.cloudflareaccess.com` olur; ekip adını sonra
-**Zero Trust > Settings** altında bulursun. Not et: `.env`'ye yazılacak.
+## Onay e-postası
 
-**2. Tek kullanımlık kodla girişi ekle.** **Zero Trust > Integrations > Identity providers >
-Add new identity provider > One-time PIN.** Yeni hesaplarda bu yöntem kendiliğinden gelmiyor;
-eklemezsen arkadaşların Cloudflare hesabı olmadan giremez.
-
-**3. Davet listesini oluştur.** **Zero Trust > Access controls > Policies > Add a policy.**
-
-- Policy name: `FinSent davetliler`
-- Action: **Allow**
-- Rules: **Include** → seçici **Emails** → kendi adresin ve davet edeceğin kişilerin adresleri
-- **Save**
-
-Listeye "herkes" ya da bir alan adının tamamı gibi geniş kurallar koyma: buraya adı yazılmayan
-kimse içeri alınmaz, ve öyle kalmalı.
-
-**4. Access uygulamasını oluştur (tünel rotasından önce).** **Zero Trust > Access controls >
-Applications > Create new application > Self-hosted and private > Add public hostname.**
-
-- Alan adını seç, alt alan adı olarak örneğin `finsent` yaz (adres: `finsent.alanadin.com`).
-- Access policies: 3. adımdaki politikayı ekle.
-- Giriş yöntemi olarak yalnızca **One-time PIN** seçili olsun; tek yöntem varken
-  **Apply instant authentication** açılırsa arkadaşların yöntem seçme ekranını görmez.
-- Session Duration: oturumun ne kadar süreceği (varsayılan 24 saat).
-- **Create.**
-
-Sonra uygulamayı **Edit** ile aç, **Additional settings** altındaki **Application Audience (AUD)
-Tag** değerini kopyala: `.env`'ye yazılacak.
-
-Sıra önemli: Cloudflare'in belgesi Access uygulamasının rotadan önce kurulmasını ister, çünkü
-önce rota kurulursa adres o an herkese açık olur. (FinSent o durumda da kapalı kalır, çünkü
-belirteci kendisi doğrular; yine de sırayı bozma.)
-
-**5. Tüneli oluştur.** **Networking > Tunnels > Create a tunnel**, ad olarak `finsent` yaz,
-**Create Tunnel.** Açılan kurulum ekranında bir komut gösterilir. **Komutu çalıştırma**; içindeki
-`eyJ` ile başlayan uzun dizi tünel belirtecidir, yalnızca onu kopyala. (Sonradan yeniden görmek
-için: **Networking > Tunnels > tünel > Overview > Add a replica**.)
-
-Bu belirteç bir sırdır: elinde olan herkes tüneli çalıştırabilir. `.env` dışında hiçbir yere
-yazma, sohbete yapıştırma, kimseye gönderme. Sızdığını düşünürsen aynı sayfadaki **Refresh
-token** ile yenile ve `.env`'yi güncelle.
-
-**6. Değerleri `.env`'ye yaz** (depo klasöründeki `.env`; yoksa `finsent.bat` bir kez çalışınca
-oluşur). Satırların sonuna açıklama ekleme:
+İstekler ayar yapmadan da uygulamada görünür. E-postayla da gelmesi için iki satır yeter
+(`.env`; satır sonuna açıklama ekleme):
 
 ```
-CLOUDFLARE_TUNNEL_TOKEN=eyJ...
-FINSENT_ACCESS_TEAM=ekip-adın
-FINSENT_ACCESS_AUD=4. adımda kopyaladığın AUD değeri
-FINSENT_PUBLIC_URL=https://finsent.alanadin.com
 FINSENT_OWNER_EMAILS=senin-adresin@ornek.com
+RESEND_API_KEY=re_...
 ```
 
-`FINSENT_OWNER_EMAILS` senin giriş adresindir (birden çoksa virgülle). Paylaşılan adresten bu
-adresle girdiğinde misafir değil sahip sayılırsın: evdeki portföylerini, stratejilerini ve Sistem
-sayfasındaki Paylaşım kartını görürsün.
+- `FINSENT_OWNER_EMAILS` senin adresindir (birden çoksa virgülle). İstekler buraya gelir;
+  paylaşılan adreste bu adresle girdiğinde misafir değil sahip sayılırsın.
+- `RESEND_API_KEY`: [resend.com](https://resend.com) ücretsiz bir e-posta gönderme servisidir
+  (günde 100, ayda 3.000 e-posta). **Hesabı `FINSENT_OWNER_EMAILS`'teki adresle aç**, API
+  anahtarları bölümünden bir anahtar oluştur (yalnızca gönderme yetkisi yeterli) ve buraya yaz.
+  Alan adın olmadan Resend yalnızca hesabın kendi adresine gönderir; bu uygulamanın tek alıcısı
+  da odur. Anahtar sızsa bile yapabileceği şey sana e-posta göndermektir.
+- E-postalar `onboarding@resend.dev` adresinden gelir; ilk seferde gereksiz klasörüne düşerse
+  "gereksiz değil" de.
+- Neden Gmail'den doğrudan değil: ücretsiz barındırma servisleri e-posta (SMTP) kapılarını
+  kapatıyor, ve Gmail uygulama şifresi sızarsa bütün posta kutunu açar.
 
-**7. Paylaşımı başlat.** `paylasim.bat` dosyasına çift tıkla, **1**'i seç. Betik uygulamayı
-açar, yayın kopyasını hazırlar, kopyanın girişsiz isteklere kapalı olduğunu dener ve ancak ondan
-sonra tüneli başlatır. Cloudflare'deki tünel ekranı birkaç saniye içinde bağlantıyı görür.
-
-**8. Rotayı ekle.** **Networking > Tunnels > tünel > Routes > Add route > Published
-application.**
-
-- Alt alan adı ve **Domain**: 4. adımdaki adresin aynısı (`finsent` + alan adın)
-- **Service URL**: `http://web-public:80`
-- **Add route**
-
-İstersen rotanın **Additional application settings** bölümündeki **Protect with Access**
-seçeneğini de aç: tünel de belirteci denetler, üçüncü bir kat olur.
-
-**9. Dene.** Adresi tarayıcının gizli penceresinde aç: Cloudflare'in giriş ekranı gelmeli. Kendi
-adresini yaz, gelen kodu gir; uygulama açılmalı. Sonra listede olmayan bir adresle dene: kod
-gelmemeli. `paylasim.bat` içindeki **4 (Durum)** tünelin bağlı olduğunu ve yayındaki sürümü
-gösterir.
+Ayarı değiştirdikten sonra `paylasim.bat baslat` (kaplar ayarı başlarken okur).
 
 ## Günlük kullanım
 
@@ -141,60 +93,59 @@ gösterir.
 | Paylaşımı durdur | `paylasim.bat` → 3, ya da `paylasim.bat durdur` | `./paylasim.sh durdur` |
 | Durum | `paylasim.bat` → 4, ya da `paylasim.bat durum` | `./paylasim.sh durum` |
 
+*Durum* neyin çalıştığını, verilecek bağlantıyı, kaç kişinin onay beklediğini, yayındaki sürümü
+ve `main`'de yayınlanmamış değişiklik sayısını gösterir.
+
 **Geliştirmek ve yayınlamak.** Çalışma klasöründe ne yaparsan yap arkadaşların görmez: onlar
 `.release` klasöründeki sürümü kullanır. Bir iş bitince `main`'e birleştir, sonra *yayınla*.
-Yayın anında olur (PHP derleme istemez); açık sayfalarda birkaç dakika içinde "Uygulamanın yeni
-sürümü yayınlandı · Yenile" bildirimi çıkar, sayfayı yeni açanlar doğrudan yeni sürümü görür.
+Yayın anında olur; açık sayfalarda birkaç dakika içinde "Uygulamanın yeni sürümü yayınlandı ·
+Yenile" bildirimi çıkar.
 
 - Başka bir sürümü yayınlamak ya da geri almak: `paylasim.bat yayinla <commit ya da dal>`.
 - Giriş katmanı olmayan eski bir sürüm yayınlanamaz: betik bunu yayından önce denetler.
-- `backend/composer.json` değiştiyse (yeni PHP kütüphanesi) yayından sonra bir kez:
+- `backend/composer.json` değiştiyse yayından sonra bir kez:
   `docker compose --profile share up -d --build web-public`.
-- Veritabanı iki kopyanın ortağıdır. Bir sürüm tabloya sütun ekliyorsa sorun olmaz; sütun silen
-  ya da anlamını değiştiren bir sürümü önce yayınla, sonra ev kopyasında kullan.
+- Veritabanı iki kopyanın ortağıdır. Sütun ekleyen bir sürüm sorun çıkarmaz; sütun silen ya da
+  anlamını değiştiren bir sürümü önce yayınla, sonra ev kopyasında kullan.
 
-**Bilgisayar açık olmalı.** Site senin bilgisayarında çalışır: bilgisayar kapalıyken ya da
-uykudayken adres açılmaz, arkadaşların Cloudflare'in hata sayfasını görür. Paylaşım açıkken
-Windows'un uyku ayarını buna göre seç. Docker yeniden başladığında yayın kopyası, tünel ve
-veritabanı kendiliğinden kalkar (Docker Desktop'ın "oturum açılınca başlat" ayarı açıksa
-bilgisayar yeniden başladıktan sonra da); veri hattı için yine `finsent.bat` gerekir.
+## Kişileri yönetmek
 
-**Tüneli güncel tutmak.** Arada bir: `docker compose --profile share pull tunnel`, sonra
-`paylasim.bat baslat`.
+Hepsi uygulamada, **Sistem → Paylaşım** bölümünde (evdeki kopyada ya da paylaşılan adreste sahip
+olarak girdiğinde). Bekleyen biri varken menüdeki Sistem satırında sayı görünür.
 
-## Kişi eklemek ve çıkarmak
-
-**Eklemek.** **Zero Trust > Access controls > Policies > FinSent davetliler > Edit**, **Emails**
-kuralına adresi ekle, **Save**. Kişiye adresi gönder; başka bir şey yapması gerekmez.
-
-**Çıkarmak.** Aynı yerden adresi sil. E-posta kuralı yalnızca girişte denetlenir, bu yüzden açık
-bir oturum süresi dolana kadar (varsayılan 24 saat) sürer. Hemen kesmek için:
-**Zero Trust > Team & Resources > Users**, kişiyi seç, **Action > Revoke**.
-
-Kişinin portföyleri, stratejileri ve yazdıkları veritabanında kalır; yeniden eklenirse bıraktığı
-yerden devam eder.
-
-**Kim girmiş?** Evdeki ya da paylaşılan kopyada **Sistem** sayfasının altındaki **Paylaşım**
-kartı: giriş yapan her adres, ilk ve son girişi, yapay zekâ kullanımı, portföy, strateji ve mesaj
-sayısı. Tanımadığın bir adres görürsen politikadaki listeyi gözden geçir.
+- **Bağlantıyı vermek.** *Bağlantıyı kopyala*; arkadaşına gönder.
+- **Onaylamak.** E-postadaki *İsteği aç* → **Onayla**, ya da Paylaşım bölümündeki **Onayla**.
+  İstek yedi gün bekler. E-postadaki bağlantı bir kez çalışır ve açmak tek başına bir şey yapmaz
+  (posta programları bağlantıları kendiliğinden açıp tarar); karar düğmeyle verilir.
+- **Yeni cihaz.** Aynı kişi başka bir cihazdan girmek isterse yeniden istek gelir ve uygulama
+  "bu adres zaten içeride" diye belirtir. Kodu sormadan onaylama: adresi başka biri yazmış olabilir.
+- **Reddetmek / engellemek.** *Reddet* o isteği kapatır, kişi yeniden isteyebilir. *Engelle* o
+  adresten gelen istekleri bir daha göstermez.
+- **Erişimi geri almak.** Kişiler tablosunda **Erişimi kaldır**: oturumları o an sonlanır.
+  **Engeli kaldır** yeniden istemesine izin verir (yine onay bekler). Portföyleri ve yazdıkları
+  veritabanında kalır.
+- **Davet kodunu yenilemek.** Bağlantı yanlış ellere geçtiyse *Kodu yenile*: eski bağlantıyla
+  yeni istek yapılamaz, içeride olanlar etkilenmez.
+- **Kendi girişin.** Paylaşılan adreste kendi adresini yaz; giriş bağlantısı e-postana gelir.
+  E-posta ayarlı değilse evdeki kopyada *Kendi giriş bağlantım* düğmesi tek kullanımlık bir
+  bağlantı üretir (30 dakika).
+- **Kim, ne kadar?** Aynı tablo: durum, cihaz sayısı, son giriş, yapay zekâ kullanımı, portföy,
+  strateji ve mesaj sayısı.
 
 ## Arkadaşların ne görür
 
-- **Giriş.** Adresi açınca Cloudflare'in ekranı: e-posta → **Send login code** → kod. Kod 10
-  dakika geçerlidir ve `noreply@notify.cloudflare.com` adresinden gelir (gereksiz klasörüne
-  düşebilir). Listede olmayan bir adrese kod gönderilmez, ama ekran yine "kod gönderildi" der:
-  "kod gelmedi" diyen birinin adresini önce listede ara.
+- **Giriş sayfası.** Ad, e-posta, *Erişim iste*. Sonra altı haneli kod ve "onay bekleniyor";
+  onaylayınca sayfa kendiliğinden açılır. Sekmeyi kapatırlarsa aynı cihazdan bağlantıyı yeniden
+  açmaları yeterli.
 - **İlk giriş notu.** Yatırım tavsiyesi olmadığını, verinin kişisel kullanım için olduğunu ve
   başkasıyla paylaşılmayacağını, kendi alanının kendine özel olduğunu, yapay zekâ kotasını ve
   geri bildirim düğmesini anlatır.
 - **Kendi alanı.** İlk ziyarette boş bir sanal portföy açılır. Portföyleri, stratejileri,
-  alarmları ve çizimleri yalnızca ona görünür; senin ve diğer davetlilerin olanlarını göremez.
-  Bir stratejiyi portföyüne bağlarsa günlük veri hattı onu da izler.
+  alarmları ve çizimleri yalnızca ona görünür.
 - **Yapay zekâ.** Asistan, strateji üretimi, metin analizi ve canlı X araması günde 30 kullanımla
   sınırlıdır (kenar çubuğunda "Yapay zekâ: bugün 3/30"). Kota dolunca ücretsiz yedeği olan
-  özellikler ona düşer (kural tabanlı strateji çevirici, sözlük, çevrimdışı değerlendirme),
-  diğerleri nedenini söyler.
-- **Çıkış.** Üstteki ad düğmesi → **Çıkış yap.**
+  özellikler ona düşer, diğerleri nedenini söyler.
+- **Çıkış.** Üstteki ad düğmesi → **Çıkış yap** (o cihazın oturumu biter).
 - **Telefon.** Menü ekranın altında yana kaydırılan tek satırdır.
 
 ## Geri bildirim
@@ -205,53 +156,107 @@ Her sayfanın üst çubuğunda konuşma balonu düğmesi var.
   boyutu ve tarayıcısı mesaja eklenir. Altında daha önce yazdıklarını ve senin yanıtını görür.
 - **Sen:** aynı düğme gelen kutusunu açar; yeni mesaj sayısı düğmenin üstünde durur. Her mesajı
   **Okundu** ya da **Tamamlandı** diye işaretleyebilir, **Yanıtla** ile yanıt yazabilirsin; yanıt
-  yalnızca yazan kişiye görünür ve düğmesinde bir işaret çıkar.
+  yalnızca yazan kişiye görünür.
 
-Mesajlar `feedback` tablosunda durur.
+## Hep açık kalması için: nerede barınır
+
+Uygulama bilgisayarında çalıştığı sürece bilgisayar kapalıyken ya da uykudayken site açılmaz.
+Hep açık olması için uygulamanın (PHP + yaklaşık 1,5 GB'lık MySQL veritabanı) bir sunucuda
+çalışması gerekir. Aralık 2026'da servislerin kendi sayfalarından doğrulanan durum:
+
+| Seçenek | Ücret | Durum |
+|---|---|---|
+| **Hugging Face Spaces** | Docker Space açmak artık ücretli plana bağlı (PRO, ayda 9 $); ücretsiz olan yalnızca durağan sayfalar | Ücretsiz değil. Ayrıca disk kalıcı değil, dışarıya yalnızca web kapıları açık. |
+| **Oracle Cloud "Always Free" sunucu** | Ücretsiz; kayıtta kart doğrulaması ister (ön ödemeli ve sanal kartları kabul etmez) | Bugünkü kurulumun tamamı (veri hattı dahil) değişmeden çalışır: bilgisayarına hiç gerek kalmaz. Kaydı kabul etmeyebiliyor; uzun süre boşta kalan ücretsiz sunucuları geri alabiliyor. |
+| **Render (uygulama) + TiDB Cloud (veritabanı)** | İkisi de ücretsiz, kartsız | Uygulama 15 dakika kullanılmayınca uyur, ilk açılış yaklaşık bir dakika sürer; işlemci çok küçük (0,1 çekirdek). Veritabanı MySQL uyumlu ama MySQL değil: uyarlama ve deneme gerekir. Veri hattı bilgisayarında kalır ve yeni veriyi oraya gönderir. **Henüz yazılmadı.** |
+| **Bilgisayarın + kendi alan adın** | Alan adı yıllık ücretli | Kalıcı adres, ama bilgisayar açık olmalı. Aşağıdaki bölüm. |
+| **Bilgisayarın + geçici bağlantı** | Ücretsiz | Deneme için. Adres her başlatmada değişir. |
+
+Giriş, kişisel veriler, kota ve geri bildirim bu seçeneklerin hepsinde aynı kodla çalışır;
+değişen yalnızca uygulamanın nerede durduğudur.
+
+Veriyi başka bir şirketin sunucusuna koymak ayrı bir karardır: fiyat, takas ve aracı kurum
+verileri lisanslı kaynaklardan gelir. Giriş denetimi veriyi gizli tutar, ama veri artık senin
+bilgisayarında değil o şirketin diskindedir.
+
+## Kendi alan adınla: kalıcı adres ve Cloudflare Access
+
+Alan adın varsa (ya da alırsan) bilgisayarından kalıcı bir adresle yayın yapabilirsin; istersen
+girişi de Cloudflare'e bırakabilirsin. Menü adları Cloudflare'in Aralık 2026 belgelerinden.
+
+**Kalıcı tünel (giriş yine senin onayınla).**
+
+1. Cloudflare'de alan adını ekle. **Networking > Tunnels > Create a tunnel**, ad `finsent`,
+   **Create Tunnel**. Açılan kurulum ekranındaki komutu çalıştırma; içindeki `eyJ` ile başlayan
+   uzun dizi tünel belirtecidir (sonradan: tünel > **Overview > Add a replica**).
+2. `.env`: `CLOUDFLARE_TUNNEL_TOKEN=eyJ...` ve `FINSENT_PUBLIC_URL=https://finsent.alanadin.com`.
+   Belirteç bir sırdır: elinde olan tüneli çalıştırabilir; `.env` dışında hiçbir yere yazma.
+3. `paylasim.bat baslat`.
+4. Tünelde **Routes > Add route > Published application**: alt alan adı `finsent`, alan adın,
+   **Service URL** `http://web-public:80`, **Add route**.
+
+**Girişi Cloudflare Access'e bırakmak** (e-posta listesi Cloudflare'de durur, arkadaşların
+Cloudflare'in gönderdiği kodla girer; onay akışı kullanılmaz). `.env`'ye `FINSENT_SIGNIN=access`
+ve aşağıdaki iki değer:
+
+1. Cloudflare panelinde **Zero Trust**'ı aç, bir ekip adı seç (`FINSENT_ACCESS_TEAM`). İlk
+   açılışta plan seçtirir ve ödeme bilgisi ister; Cloudflare'in belgesine göre ücretsiz planda
+   ücret alınmaz.
+2. **Zero Trust > Integrations > Identity providers > Add new identity provider > One-time PIN.**
+3. **Zero Trust > Access controls > Policies > Add a policy**: Action **Allow**, Rules
+   **Include → Emails** → adresler. Geniş kural ("herkes", bir alan adının tamamı) koyma.
+4. Tünel rotasından **önce**: **Zero Trust > Access controls > Applications > Create new
+   application > Self-hosted and private > Add public hostname** (adres: `finsent` + alan adın),
+   politikayı ekle, giriş yöntemi yalnızca One-time PIN, **Create**. Sonra **Edit > Additional
+   settings > Application Audience (AUD) Tag** değerini kopyala (`FINSENT_ACCESS_AUD`).
+5. Kişi eklemek ve çıkarmak politikadaki listeden yapılır. E-posta kuralı yalnızca girişte
+   denetlenir; birini hemen çıkarmak için ayrıca **Zero Trust > Team & Resources > Users >
+   Action > Revoke**.
+
+Bu kipte yayın kopyası Cloudflare'in imzaladığı belirteci her istekte kendisi doğrular (imza,
+ekip adresi, AUD, süre, e-posta); belirteç yoksa yanıt vermez.
 
 ## Maliyet ve sınırlar
 
 - **Grok.** Davetlilerin her yapay zekâ kullanımı senin anahtarından gider. Kişi başı günlük
   sınır `FINSENT_GUEST_LLM_PER_DAY` (varsayılan 30), bütün davetlilerin toplamı
-  `FINSENT_GUEST_LLM_TOTAL_PER_DAY` (varsayılan 200). `0` yazarsan yapay zekâ davetlilere
-  kapanır. Sınırlar çağrı sayısıdır, para değil: bir asistan mesajı birkaç adım ve web araması
-  içerebilir. İlk haftalarda xAI panelinden gerçek harcamaya bak, sınırı ona göre ayarla.
-  Davetli canlı X aramasını zorlayamaz: o gün yapılmış arama varsa onu görür.
-- **Fiyat kaynakları.** Gecikmeli canlı fiyatlar Yahoo ve Binance'ten senin bilgisayarının
-  adresiyle istenir (sembol başına önbellekli). Kişi sayısı arttıkça istek de artar.
+  `FINSENT_GUEST_LLM_TOTAL_PER_DAY` (varsayılan 200); `0` yapay zekâyı davetlilere kapatır.
+  Sınırlar çağrı sayısıdır, para değil. İlk haftalarda xAI panelinden gerçek harcamaya bak.
+- **Fiyat kaynakları.** Gecikmeli canlı fiyatlar Yahoo ve Binance'ten, uygulamanın çalıştığı
+  yerin adresiyle istenir (sembol başına önbellekli).
 - **Veri lisansı.** Giriş denetimi siteyi kapalı tutar, veriyi paylaşma hakkı vermez. Fiyat,
-  takas ve aracı kurum verileri lisanslı kaynaklardan gelir ve hiçbiri yeniden dağıtım için
-  lisanslı değil. Küçük, kapalı bir arkadaş çevresi ile ticari bir ürün aynı şey değildir; ücret
-  almak ya da çevreyi büyütmek veri lisansı gerektirir. Karar senin.
-- **Gizlilik.** Kimin ne zaman girdiğini ve ne yazdığını görürsün; e-posta adresleri
-  veritabanında (`app_users`, `feedback` ve kişisel tabloların `owner` sütunu) durur.
-  Davetlilerine bunu söylemek iyi olur; ilk giriş notu geri bildirimlerin adresle birlikte sana
+  takas ve aracı kurum verilerinin hiçbiri yeniden dağıtım için lisanslı değil. Küçük, kapalı bir
+  arkadaş çevresi ile ticari bir ürün aynı şey değildir. Karar senin.
+- **Gizlilik.** Kimin ne zaman girdiğini, hangi cihazdan istediğini ve ne yazdığını görürsün;
+  e-posta adresleri veritabanında durur. İlk giriş notu geri bildirimlerin adresle birlikte sana
   gittiğini yazıyor.
 - **Yatırım tavsiyesi değildir.** Uygulama bunu söyler; sen de söyle.
 
 ## Güvenlik: neye dayanıyor
 
-1. **Cloudflare Access** listede olmayanı kenarda durdurur; listede olan e-postasına gelen kodla
-   girer.
-2. **Uygulamanın kendi doğrulaması** (`FinSent\Auth`, `FinSent\AccessToken`): yayın kopyası
-   Cloudflare'in imzaladığı belirteci her istekte doğrular: imza (ekibinin anahtarlarıyla), ekip
-   adresi, uygulamanın AUD değeri, süre ve e-posta. Biri eksikse yanıt 401'dir.
-3. **Betiğin denemesi:** her başlatmada ve her yayında yayın kopyasına girişsiz bir istek atılır;
-   yanıt 401 değilse paylaşım o an durdurulur.
-4. **Yayın kopyası dışarıya port açmaz:** yalnızca tünelden ve bu bilgisayarın içinden
+1. **Giriş yapmamış birine yalnızca giriş sayfası verilir.** Yayın kopyası her istekte oturumu
+   (ya da Cloudflare Access kipinde imzalı belirteci) kendisi denetler; yoksa ne sayfa ne veri.
+2. **Betiğin denemesi.** Her başlatmada ve her yayında yayın kopyasına girişsiz bir istek atılır;
+   yanıt "giriş gerekli" değilse paylaşım o an durdurulur. Giriş katmanı olmayan bir sürüm
+   yayınlanamaz.
+3. **Yayın kopyası dışarıya kapı açmaz:** yalnızca tünelden ve bu bilgisayarın içinden
    (`127.0.0.1:8090`) erişilir.
-5. **Başka sitelerden gelen yazma istekleri** reddedilir (bir sayfa, ziyaretçinin oturumuyla emir
-   veremez).
+4. **Belirteçlerin yalnızca özeti saklanır;** veritabanının bir kopyası oturum açmaz. Çerezleri
+   sayfadaki betikler okuyamaz.
+5. **Başka sitelerden gelen yazma istekleri** reddedilir.
+6. **Davet kodu tahmini** adres başına 10, toplamda 300 hatalı denemeden sonra bir saat durur.
 
 Bilinmesi gerekenler:
 
+- **E-posta sahipliği sınanmaz** (yukarıda anlatıldı). Koruma, senin isteği tanıman ve gerekirse
+  kodu sormandır. Tanımadığın bir ad görürsen reddet; bağlantı elden ele geçmişse kodu yenile.
+- **Bir onay e-postası bağlantısı, onu açabilen herkes için geçerlidir.** Posta kutunu koru;
+  e-postayı iletme.
 - **Ev kopyası giriş istemez.** `http://localhost:8080` bu bilgisayarda sahibindir. Docker bu
-  portu ağdaki diğer cihazlara da açabilir (Windows güvenlik duvarına bağlı); ortak bir ağdaysan
-  bunu aklında tut.
+  kapıyı ağdaki diğer cihazlara da açabilir (Windows güvenlik duvarına bağlı).
 - **Davetlilerin yazdığı strateji kodu** kendi tarayıcılarında, ağ erişimi olmayan bir kum
   havuzunda çalışır. Bir portföye bağlanan strateji veri hattında, ağı ve sırları olmayan ayrı
   bir kapta çalışır; orada yalnızca sanal emir üretebilir.
-- **Tünel belirteci** `.env`'dedir; `.env` depoya girmez.
 
 **Öz-test.** Giriş ve veri ayrımı kuralları değiştiğinde:
 
@@ -259,53 +264,46 @@ Bilinmesi gerekenler:
 python backend/tests/e2e/share_selftest.py
 ```
 
-Çalışan sistemin yanında geçici bir yayın kopyası açar, kendi ürettiği anahtarla imzaladığı
-belirteçlerle üç uydurma ziyaretçi olarak girer ve 76 şeyi dener: belirteçsiz hiçbir şeyin
-açılmadığını, geçersiz belirteçlerin reddedildiğini, davetlilerin birbirinin ve sahibin verisini
-göremediğini, sahibin görebildiğini, geri bildirimi, başka siteden gelen yazmayı ve kotayı. Dış
-servise gitmez, yazdığı satırları siler.
+Çalışan sistemin yanında geçici bir yayın kopyası açar (iki giriş kipi için birer kez) ve 142
+şeyi dener: yabancıya yalnızca giriş sayfası verildiğini, davet kodsuz istek yapılamadığını,
+istemenin içeri almadığını, e-postadaki bağlantının bir kez ve yalnızca düğmeyle çalıştığını,
+onayın yalnızca isteyen tarayıcıyı içeri aldığını, sahip girişini, reddi, engeli, kod tahmininin
+kesildiğini; davetlilerin birbirinin ve sahibin verisini göremediğini, kotayı, geri bildirimi.
+Dış servise gitmez, yazdığı satırları siler.
 
 ## Sorun giderme
 
 | Belirti | Neden ve çözüm |
 |---|---|
-| Adres açılmıyor, Cloudflare hata sayfası | Tünel bağlı değil: bilgisayar kapalı ya da uykuda, Docker kapalı, ya da paylaşım durdurulmuş. `paylasim.bat durum`, gerekirse `baslat`. |
-| Giriş ekranı gelmeden uygulama "Giriş gerekli" diyor | Adres için Access uygulaması yok ya da başka bir adrese kurulmuş (4. adım). Uygulama kapalı kalır; Access uygulamasını düzelt. |
-| "Giriş doğrulanamadı: belirteç başka bir uygulama için düzenlenmiş" | `.env`'deki `FINSENT_ACCESS_AUD` bu Access uygulamasının değeri değil. |
-| "Giriş doğrulanamadı: belirteç başka bir kuruluş için düzenlenmiş" | `FINSENT_ACCESS_TEAM` ekip adınla aynı değil. |
-| Betik "ayarlarını kabul etmedi" diyor | `FINSENT_ACCESS_TEAM` ya da `FINSENT_ACCESS_AUD` boş ya da biçimi yanlış (satır sonunda açıklama kalmış olabilir). |
-| Kod e-postası gelmiyor | Adres politikada yok (Cloudflare o durumda e-posta göndermez), ya da e-posta gereksiz klasöründe. |
-| Düğmeler "Bu istek uygulamanın kendi sayfasından gelmiyor" diyor | `FINSENT_PUBLIC_URL` adresle aynı değil; düzeltip `paylasim.bat baslat`. |
-| "Bağlantı kesildi ya da oturumun sona erdi" | Oturum süresi dolmuş: **Yeniden giriş yap**. Sık oluyorsa Access uygulamasındaki Session Duration'ı uzat. |
-| Yeni sürüm görünmüyor | `paylasim.bat durum` yayındaki sürümü ve `main`'de bekleyen değişiklik sayısını gösterir; `yayinla` unutulmuş olabilir. |
-| `.env`'yi değiştirdim, etkisi yok | Kaplar ayarı başlarken okur: `paylasim.bat baslat`. |
+| Bağlantı açılmıyor | Paylaşım kapalı, bilgisayar kapalı ya da uykuda, ya da geçici adres değişti. `paylasim.bat durum`; gerekirse `baslat` ve yeni bağlantıyı gönder. |
+| "Davet kodu geçersiz" | Bağlantı eksik kopyalanmış ya da kod yenilenmiş. Güncel bağlantıyı Sistem → Paylaşım'dan kopyala. |
+| İstek e-postası gelmiyor | `.env`'de `RESEND_API_KEY` ya da `FINSENT_OWNER_EMAILS` boş; Resend hesabı başka bir adresle açılmış (alan adsız yalnızca kendi adresine gönderir); e-posta gereksiz klasöründe; aynı kişi için 10 dakikada birden çok e-posta gönderilmez. İstek her durumda Sistem sayfasında durur. |
+| Arkadaşım "onay bekleniyor"da kaldı | İsteği onaylamamışsın, yanlış isteği onaylamışsın (kodlara bak) ya da adresi engelli. |
+| "Çok fazla hatalı deneme" | Davet kodu art arda yanlış girilmiş; bir saat sonra açılır. |
+| Düğmeler "Bu istek uygulamanın kendi sayfasından gelmiyor" diyor | Kendi alan adınla: `FINSENT_PUBLIC_URL` adresle aynı değil. |
+| "Bağlantı kesildi ya da oturumun sona erdi" | Oturum bitmiş ya da erişim kaldırılmış: sayfayı yenileyince giriş sayfası gelir. |
+| Yeni sürüm görünmüyor | `paylasim.bat durum` yayındaki sürümü ve `main`'de bekleyen değişiklik sayısını gösterir. |
+| Cloudflare Access kipinde "belirteç başka bir uygulama / kuruluş için düzenlenmiş" | `FINSENT_ACCESS_AUD` ya da `FINSENT_ACCESS_TEAM` yanlış. |
 
 ## Geliştirirken
 
-**Misafir gözüyle bakmak.** Cloudflare olmadan, ev kopyasının yanında geçici bir kopya:
+**Misafir gözüyle bakmak.** Ev kopyasının yanında geçici bir kopya, giriş sayfası olmadan:
 
 ```
 docker compose run -d --no-deps --name finsent-misafir -p 127.0.0.1:8092:80 -e FINSENT_ACT_AS=deneme@ornek.com web
 ```
 
-`http://localhost:8092` o adresle giriş yapmış bir davetlinin gördüğünü gösterir (çalışma
+`http://localhost:8092` o adresle içeride olan bir davetlinin gördüğünü gösterir (çalışma
 klasöründeki kodla). İş bitince `docker rm -f finsent-misafir`. `FINSENT_ACT_AS` yalnızca giriş
-istemeyen kopyada okunur; yayın kopyası onu hiç dikkate almaz.
+istemeyen kopyada okunur. Giriş sayfasını ve onay akışını görmek için aynı komutta
+`-e FINSENT_REQUIRE_LOGIN=1` kullan; istek evdeki kopyanın Sistem sayfasına düşer.
 
 **Kişisel tablolar.** `paper_accounts`, `strategies`, `alerts`, `drawings` ve `feedback`
 tablolarında `owner` sütunu vardır: sahibin satırlarında boş, davetlinin satırlarında e-postası.
-Yeni bir kişisel tablo eklersen aynı sütunu koy, sorgularını `Auth::owner()` ile süz ve öz-teste
-"öbür davetli göremiyor" denemesini ekle.
+Yeni bir kişisel tablo eklersen aynı sütunu koy, sorgularını `Auth::owner()` ile süz, tabloyu
+`snapshot.PERSONAL` listesine ekle ve öz-teste "öbür davetli göremiyor" denemesini yaz.
 
 **Ücretli bir çağrı eklersen** önce `Usage::charge('tür')` ya da ücretsiz yedeği varsa
-`Usage::allow('tür')` çağır.
-
-**Yalnızca sahibe açık bir uç** `Auth::requireOwner()` ile başlar.
-
-## Sonraki adım: hep açık bir adres
-
-Bilgisayarın kapalıyken de açık kalsın istersen aynı kurulum küçük bir Linux sunucuda ya da hep
-açık duran bir cihazda çalışır: depo ve `.env` oraya kopyalanır, `./paylasim.sh baslat`
-çalıştırılır; Cloudflare tarafında hiçbir şey değişmez (tünel belirteci aynıdır). Veri hattının
-da orada çalışması gerekir; 16 GB'lık bu bilgisayarda tek seferde bir ağır iş kuralı orada da
-geçerlidir. Bu, ayrı bir iş olarak planlanmalı.
+`Usage::allow('tür')` çağır. **Yalnızca sahibe açık bir uç** `Auth::requireOwner()` ile başlar.
+**Giriş yapmadan erişilen** uçlar yalnızca `index.php`'nin başındaki kısa listedir; oraya bir şey
+eklemek güvenlik kararıdır.

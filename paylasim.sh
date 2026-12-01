@@ -117,7 +117,10 @@ quick_address() {
 # The link to hand out: the address with the invite code.
 link() {
   l="$(cli invite-link 2>/dev/null | tr -d '\r')"
-  [ -n "$l" ] && printf 'Arkadaşlarına vereceğin bağlantı:\n  %s\n' "$l"
+  case "$l" in
+    http*) printf 'Arkadaşlarına vereceğin bağlantı:\n  %s\n' "$l" ;;
+    ?*) echo "$l (adres henüz bilinmiyor)" ;;
+  esac
   return 0
 }
 
