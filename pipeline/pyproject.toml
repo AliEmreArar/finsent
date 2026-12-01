@@ -13,6 +13,7 @@ dependencies = [
     "pyarrow>=14",
     "boto3>=1.34",
     "pymysql>=1.1",
+    "certifi",                # the certificate authorities for TLS to the cloud database (finsent.cloud)
     "pydantic>=2.6",
     "anthropic>=0.75",
     "requests>=2.31",

@@ -188,6 +188,12 @@ services:
       FINSENT_FUNDS_DB: /opt/finsent/data/market/funds.db
       FINSENT_AKD_DB: /opt/finsent/data/market/akd.db
       FINSENT_WORLD_DB: /opt/finsent/data/market/world.db    # crypto and US bars (finsent world-update)
+      # the always-on copy's database (finsent cloud-push; empty = no cloud copy)
+      FINSENT_CLOUD_DB_HOST: ${FINSENT_CLOUD_DB_HOST:-}
+      FINSENT_CLOUD_DB_PORT: ${FINSENT_CLOUD_DB_PORT:-4000}
+      FINSENT_CLOUD_DB_USER: ${FINSENT_CLOUD_DB_USER:-}
+      FINSENT_CLOUD_DB_PASSWORD: ${FINSENT_CLOUD_DB_PASSWORD:-}
+      FINSENT_CLOUD_DB_NAME: ${FINSENT_CLOUD_DB_NAME:-finsent}
       FINSENT_TAKAS_INTERVAL_S: ${FINSENT_TAKAS_INTERVAL_S:-0.5}
       FINSENT_KAP_MODE: ${FINSENT_KAP_MODE:-live}
       FINSENT_KAP_SAMPLE: /opt/finsent/data/samples/kap_disclosures_sample.jsonl

@@ -9,6 +9,7 @@ gördüklerini uygulamanın içinden sana yazarlar. Alan adı ve ücretli hizmet
 [onay e-postası](#onay-e-postası) · [günlük kullanım](#günlük-kullanım) ·
 [kişileri yönetmek](#kişileri-yönetmek) · [arkadaşların ne görür](#arkadaşların-ne-görür) ·
 [geri bildirim](#geri-bildirim) · [hep açık kalması için](#hep-açık-kalması-için-nerede-barınır) ·
+[Render + TiDB kurulumu](#hep-açık-kopya-render--tidb-cloud) ·
 [kendi alan adınla](#kendi-alan-adınla-kalıcı-adres-ve-cloudflare-access) ·
 [maliyet ve sınırlar](#maliyet-ve-sınırlar) · [güvenlik](#güvenlik-neye-dayanıyor) ·
 [sorun giderme](#sorun-giderme) · [geliştirirken](#geliştirirken)
@@ -168,7 +169,7 @@ Hep açık olması için uygulamanın (PHP + yaklaşık 1,5 GB'lık MySQL verita
 |---|---|---|
 | **Hugging Face Spaces** | Docker Space açmak artık ücretli plana bağlı (PRO, ayda 9 $); ücretsiz olan yalnızca durağan sayfalar | Ücretsiz değil. Ayrıca disk kalıcı değil, dışarıya yalnızca web kapıları açık. |
 | **Oracle Cloud "Always Free" sunucu** | Ücretsiz; kayıtta kart doğrulaması ister (ön ödemeli ve sanal kartları kabul etmez) | Bugünkü kurulumun tamamı (veri hattı dahil) değişmeden çalışır: bilgisayarına hiç gerek kalmaz. Kaydı kabul etmeyebiliyor; uzun süre boşta kalan ücretsiz sunucuları geri alabiliyor. |
-| **Render (uygulama) + TiDB Cloud (veritabanı)** | İkisi de ücretsiz, kartsız | Uygulama 15 dakika kullanılmayınca uyur, ilk açılış yaklaşık bir dakika sürer; işlemci çok küçük (0,1 çekirdek). Veritabanı MySQL uyumlu ama MySQL değil: uyarlama ve deneme gerekir. Veri hattı bilgisayarında kalır ve yeni veriyi oraya gönderir. **Henüz yazılmadı.** |
+| **Render (uygulama) + TiDB Cloud (veritabanı)** | İkisi de ücretsiz, kartsız | Uygulama 15 dakika kullanılmayınca uyur, ilk açılış yaklaşık bir dakika sürer; işlemci çok küçük (0,1 çekirdek). Veri hattı bilgisayarında kalır ve her akşam yeni veriyi oraya gönderir. **Seçilen yol; kurulumu aşağıda.** |
 | **Bilgisayarın + kendi alan adın** | Alan adı yıllık ücretli | Kalıcı adres, ama bilgisayar açık olmalı. Aşağıdaki bölüm. |
 | **Bilgisayarın + geçici bağlantı** | Ücretsiz | Deneme için. Adres her başlatmada değişir. |
 
@@ -178,6 +179,84 @@ değişen yalnızca uygulamanın nerede durduğudur.
 Veriyi başka bir şirketin sunucusuna koymak ayrı bir karardır: fiyat, takas ve aracı kurum
 verileri lisanslı kaynaklardan gelir. Giriş denetimi veriyi gizli tutar, ama veri artık senin
 bilgisayarında değil o şirketin diskindedir.
+
+## Hep açık kopya: Render + TiDB Cloud
+
+Bilgisayarın kapalıyken de açılan kopya. Uygulama Render'da (ücretsiz web servisi), verisi TiDB
+Cloud'da (ücretsiz, MySQL uyumlu veritabanı) durur. Veri hattı bilgisayarında çalışmaya devam eder
+ve her akşam değişeni oraya gönderir. İkisi de kart istemez.
+
+```
+bilgisayarın: veri hattı ──(her akşam: finsent cloud-push)──> TiDB Cloud  <── Render'daki uygulama <── arkadaşların
+GitHub main ──(her birleştirmede kendiliğinden)──> Render yeniden kurar ve yayınlar
+```
+
+**1. Veritabanı (TiDB Cloud).** [tidbcloud.com](https://tidbcloud.com)'da hesap aç, ücretsiz
+(**Starter**) bir küme oluştur; bölge olarak Frankfurt'u seç (Render'daki uygulamayla aynı şehir).
+**Connect** penceresinden üç değeri al ve `.env`'ye yaz (şifreyi orada üretirsin; sohbete yazma):
+
+```
+FINSENT_CLOUD_DB_HOST=gateway01.eu-central-1.prod.aws.tidbcloud.com
+FINSENT_CLOUD_DB_USER=xxxxxxxx.root
+FINSENT_CLOUD_DB_PASSWORD=...
+```
+
+**2. Tabloları kur ve veriyi gönder** (bilgisayarında; `docker compose up -d airflow` ayarı okur):
+
+```
+docker compose exec airflow finsent cloud-init
+docker compose exec airflow finsent cloud-push --since 2025-01
+docker compose exec airflow finsent cloud-push
+```
+
+İkinci komut son iki yılı birkaç dakikada gönderir, site o noktada kullanılabilir; üçüncüsü geri
+kalanını tamamlar (ilk seferde uzun sürer; yarıda kesilirse kaldığı yerden devam eder). Sonraki
+günlerde bir şey yapman gerekmez: günlük akışın son adımı (`cloud_push`) yalnızca değişeni gönderir.
+`finsent cloud-status` neyin bekleyeceğini ve veritabanının ne kadar dolduğunu gösterir.
+
+**3. Uygulama (Render).** [render.com](https://render.com)'da GitHub hesabınla giriş yap,
+**New → Blueprint**, `finsent` deposunu seç. Render depodaki `render.yaml` dosyasını okur ve şu
+değerleri sorar:
+
+| Değer | Ne yazılır |
+|---|---|
+| `MYSQL_HOST`, `MYSQL_USER`, `MYSQL_PASSWORD` | 1. adımdaki üç değer |
+| `FINSENT_OWNER_EMAILS` | senin e-posta adresin |
+| `FINSENT_INVITE_CODE` | kendi seçeceğin bir davet kodu (en az 10 harf ve rakam); bağlantının içinde gider |
+| `RESEND_API_KEY` | onay e-postaları için ([onay e-postası](#onay-e-postası)); boş bırakılabilir |
+| `XAI_API_KEY` | asistan ve yapay zekâ özellikleri için; boş bırakılırsa kapalı kalır |
+| `FINSENT_PUBLIC_URL` | servisin adresi: `https://<servis-adı>.onrender.com` |
+
+İlk kurulum birkaç dakika sürer. Adres: `https://<servis-adı>.onrender.com/?davet=<kod>`.
+
+**4. Kendin gir.** Adresi aç, kendi e-postanı yaz: giriş bağlantısı e-postana gelir (Resend
+ayarlıysa). İçeride Sistem → Paylaşım bölümü bekleyenleri ve kişileri gösterir; arkadaşlarına
+verilecek bağlantı da oradadır.
+
+**Güncellemeler.** `main`'e birleştirilen her değişiklik Render'da kendiliğinden kurulur ve
+yayınlanır (birkaç dakika). Açık sayfalarda "yeni sürüm" bildirimi çıkar. `paylasim yayinla` bu
+kopya için gerekmez.
+
+**Bu kopyanın sınırları**
+
+- **Uyur.** 15 dakika kimse girmezse durur; ilk giren yaklaşık bir dakika bekler. İşlemcisi
+  küçüktür (0,1 çekirdek): sayfalar bilgisayarındakinden yavaş açılır.
+- **Veri, bilgisayarın veri hattını çalıştırdıkça tazelenir.** Bilgisayar günlerce kapalı
+  kalırsa site açık kalır ama son gönderilen günde durur.
+- **Kişisel veriler ayrıdır.** Bu kopyadaki portföyler, stratejiler, alarmlar, geri bildirimler ve
+  giriş kayıtları bulut veritabanında yaşar; evdeki kopyadakilerle karışmaz ve aralarında taşınmaz.
+  Geri bildirimleri okumak için bu kopyaya sahip olarak gir.
+- **Stratejiye bağlı portföyler burada günlük izlenmez** (izleyen görev bilgisayarındaki kopyaya
+  bakar). Elle emir ve strateji testi çalışır.
+- **Ücretsiz kotalar.** Veritabanı 5 GiB ve ayda 50 milyon istek birimi; kota dolarsa ay sonuna
+  kadar bağlantı kabul etmez. Bugünkü veri yaklaşık 1,5 GB. Render ayda 750 saat verir (tek servis
+  için yeter).
+- **Canlı fiyatlar** Render'ın adresinden istenir; kaynak o adresi kısıtlarsa son kapanış gösterilir.
+- **Veri başka şirketlerin sunucusundadır** (yukarıdaki lisans notu).
+
+**Bu kopyayı denemek** (hesap açmadan, bilgisayarında): aynı imaj ve yerel bir TiDB ile uçtan uca
+testler `SELFTEST_IMAGE=... SELFTEST_DB_HOST=... python backend/tests/e2e/share_selftest.py` ile
+koşar; ayrıntı testin başında.
 
 ## Kendi alan adınla: kalıcı adres ve Cloudflare Access
 

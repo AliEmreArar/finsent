@@ -23,6 +23,9 @@ services:
         value: approval
       - key: FINSENT_OWNER_EMAILS
         sync: false
+      # the code in the link the owner hands out (letters and digits, ten or more); without it nobody can ask
+      - key: FINSENT_INVITE_CODE
+        sync: false
       - key: RESEND_API_KEY
         sync: false
       # the address of this service, https://<name>.onrender.com: the links in the owner's mail use it
