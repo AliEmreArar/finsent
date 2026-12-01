@@ -18,13 +18,17 @@ command -v docker >/dev/null 2>&1 || fail "Docker bulunamadı. Önce Docker Desk
 
 if ! docker info >/dev/null 2>&1; then
   echo "Docker çalışmıyor, başlatılıyor. Bir iki dakika sürebilir..."
-  if ! docker desktop start >/dev/null 2>&1; then
-    case "$OS" in
-      Darwin) open -a Docker ;;
-      MINGW* | MSYS* | CYGWIN*) cmd //c start "" "C:\Program Files\Docker\Docker\Docker Desktop.exe" ;;
-      *) fail "Docker çalışmıyor. Başlatıp yeniden deneyin (ör. sudo systemctl start docker)." ;;
-    esac
-  fi
+  case "$OS" in
+    MINGW* | MSYS* | CYGWIN*)
+      # Through the desktop shell, the way a double-click starts it, never as a child of this
+      # shell: started as a child from a tool that keeps its processes in a container of its own,
+      # Docker's backend cannot open the socket files of its last session and shows its error
+      # window instead of starting (see finsent.bat). explorer.exe always exits with 1.
+      explorer.exe 'C:\Program Files\Docker\Docker\Docker Desktop.exe' || true
+      ;;
+    Darwin) docker desktop start >/dev/null 2>&1 || open -a Docker ;;
+    *) docker desktop start >/dev/null 2>&1 || fail "Docker çalışmıyor. Başlatıp yeniden deneyin (ör. sudo systemctl start docker)." ;;
+  esac
   tries=0
   until docker info >/dev/null 2>&1; do
     tries=$((tries + 1))

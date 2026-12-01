@@ -19,8 +19,20 @@ if errorlevel 1 (
 docker info >nul 2>&1
 if not errorlevel 1 goto :docker_ready
 echo Docker çalışmıyor, başlatılıyor. Bir iki dakika sürebilir...
-docker desktop start >nul 2>&1
-if errorlevel 1 if exist "%ProgramFiles%\Docker\Docker\Docker Desktop.exe" start "" "%ProgramFiles%\Docker\Docker\Docker Desktop.exe"
+rem Docker Desktop is started through the desktop shell (explorer), the way a double-click on its
+rem icon starts it, and never as a child of this window. Started as a child ("docker desktop
+rem start", or "start" on the exe) it inherits whatever this window runs in. Run from a tool
+rem that keeps its processes in a container of its own (Claude's desktop app does), Docker's
+rem backend then cannot open the socket files its last session left behind, stops with "The file
+rem cannot be accessed by the system" and shows its error window instead of starting.
+set "DD=%ProgramFiles%\Docker\Docker\Docker Desktop.exe"
+if not exist "%DD%" set "DD=%LOCALAPPDATA%\Programs\Docker\Docker\Docker Desktop.exe"
+if exist "%DD%" goto :start_docker
+echo Docker Desktop bulunamadı. Elle açıp yeniden deneyin.
+goto :fail
+
+:start_docker
+explorer.exe "%DD%"
 set /a tries=0
 
 :wait_docker
