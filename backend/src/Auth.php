@@ -187,8 +187,12 @@ final class Auth
         $file = sys_get_temp_dir() . '/finsent-access-' . md5($issuer) . '.json';
         $cache = is_file($file) ? json_decode((string) @file_get_contents($file), true) : null;
         $age = is_array($cache) ? time() - (int) ($cache['fetched_at'] ?? 0) : PHP_INT_MAX;
-        if (is_array($cache) && is_array($cache['certs'] ?? null) && $age < ($refresh ? self::CERTS_RETRY : self::CERTS_TTL)) {
+        if (is_array($cache) && !empty($cache['certs']) && $age < ($refresh ? self::CERTS_RETRY : self::CERTS_TTL)) {
             return $cache['certs'];
+        }
+        // nothing to fall back on and the last attempt just failed: do not make every request wait for another one
+        if (is_array($cache) && empty($cache['certs']) && time() - (int) ($cache['failed_at'] ?? 0) < self::CERTS_RETRY / 2) {
+            throw new HttpError(503, 'Giriş doğrulama servisine ulaşılamıyor. Biraz sonra yeniden deneyin.');
         }
         try {
             $res = (new Client(['timeout' => 6, 'connect_timeout' => 4]))->get($issuer . '/cdn-cgi/access/certs');
@@ -205,6 +209,7 @@ final class Auth
             if (is_array($cache) && !empty($cache['certs'])) {
                 return $cache['certs'];
             }
+            @file_put_contents($file, json_encode(['fetched_at' => 0, 'certs' => [], 'failed_at' => time()]));
             throw new HttpError(503, 'Giriş doğrulama servisine ulaşılamıyor. Biraz sonra yeniden deneyin.');
         }
     }

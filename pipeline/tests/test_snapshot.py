@@ -83,3 +83,15 @@ def test_seed_from_local_folder_rejects_incomplete_copy(tmp_path, settings):
     with mock.patch.object(snapshot, "load_tables") as load, pytest.raises(RuntimeError, match="checksum"):
         snapshot.seed(settings, lake=False, from_dir=tmp_path / "release")
     load.assert_not_called()
+
+
+def test_nothing_personal_is_published():
+    """The public data package is an allow-list; no table that holds a person's data is on it.
+
+    Since the app is shared with invited people, portfolios, strategies and messages carry their
+    e-mail addresses: exporting one of these tables would publish them.
+    """
+    from finsent import snapshot
+
+    assert not snapshot.PERSONAL & set(snapshot.TABLES)
+    assert {"paper_accounts", "strategies", "feedback", "app_users", "llm_usage", "alerts", "drawings"} <= snapshot.PERSONAL
