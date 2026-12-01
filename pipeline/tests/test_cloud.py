@@ -46,10 +46,9 @@ def test_a_part_is_a_month_a_value_or_the_whole_table():
     assert cloud.part_where("market_daily", "null") == ("`trade_date` IS NULL", [])
     assert cloud.part_where("akd_flows", "20") == ("`window_days` = %s", ["20"])
     assert cloud.part_sql("companies") == "'all'" and cloud.part_where("companies", "all") == ("1 = 1", [])
-    expr = cloud.PARTS["disclosure_sentiment"][0]
-    assert cloud.part_where("disclosure_sentiment", "kap:123") == (f"{expr} = %s", ["kap:123"])       # a block of disclosure numbers
-    assert "CAST" not in expr                                                                          # ids that are not numbers must not break it
-    assert cloud.part_where("disclosure_sentiment", "null") == (f"{expr} IS NULL", [])
+    assert cloud.part_sql("disclosure_sentiment") == "LEFT(`disclosure_id`, 7)"
+    assert cloud.part_where("disclosure_sentiment", "kap:170") == ("`disclosure_id` LIKE %s", ["kap:170%"])       # a range on the key
+    assert cloud.part_where("disclosure_sentiment", "a_b%c")[1] == ["a\\_b\\%c%"]                                  # wildcards in a key are text
 
 
 def test_what_changed_is_sent_what_is_gone_is_removed():

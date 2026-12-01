@@ -39,8 +39,9 @@ log = logging.getLogger(__name__)
 STATE = "cloud_sync"
 SKIP = snapshot.PERSONAL | {STATE}
 BATCH = 500
-# How a table is cut into parts: (column, "month"), (column, "value") or (SQL expression, "expr").
-# Tables not named here are one part.
+# How a table is cut into parts: (column, "month"), (column, "value") or (column, "prefixN": the first N
+# characters of a key). Tables not named here are one part. A part's rows must be cheap to find on both
+# sides: a range on an indexed column, not an expression that reads the whole table once per part.
 PARTS: dict[str, tuple[str, str]] = {
     "market_daily": ("trade_date", "month"),
     "patterns": ("trade_date", "month"),
@@ -48,9 +49,9 @@ PARTS: dict[str, tuple[str, str]] = {
     "takas_daily": ("trade_date", "month"),
     "akd_daily": ("trade_date", "month"),
     "disclosures": ("published_at", "month"),
-    # scored in a few bulk runs, so its own date says nothing: cut by the leading part of the disclosure's id
-    # (kap:1234567 -> kap:123, ten thousand numbers a part; the numbers grow with time). No cast: other ids are text.
-    "disclosure_sentiment": ("LEFT(`disclosure_id`, GREATEST(CHAR_LENGTH(`disclosure_id`) - 4, 1))", "expr"),
+    # scored in a few bulk runs, so its own date says nothing: cut by the start of the disclosure's id
+    # (kap:1703993 -> "kap:170": the numbers grow with time, so new scores land in the newest part or two)
+    "disclosure_sentiment": ("disclosure_id", "prefix7"),
     "event_returns": ("event_date", "month"),
     "forecasts": ("as_of", "month"),
     "akd_flows": ("window_days", "value"),
@@ -120,8 +121,8 @@ def part_sql(table: str) -> str:
         return f"COALESCE(DATE_FORMAT(`{col}`, '%Y-%m'), 'null')"
     if kind == "value":
         return f"COALESCE(CAST(`{col}` AS CHAR), 'null')"
-    if kind == "expr":
-        return f"COALESCE(CAST({col} AS CHAR), 'null')"
+    if kind.startswith("prefix"):
+        return f"LEFT(`{col}`, {int(kind[6:])})"
     return "'all'"
 
 
@@ -131,8 +132,9 @@ def part_where(table: str, part: str) -> tuple[str, list]:
     col, kind = PARTS.get(table, ("", "all"))
     if kind == "all":
         return "1 = 1", []
-    if kind == "expr":
-        return (f"{col} IS NULL", []) if part == "null" else (f"{col} = %s", [part])
+    if kind.startswith("prefix"):
+        like = part.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        return f"`{col}` LIKE %s", [like]
     if part == "null":
         return f"`{col}` IS NULL", []
     if kind == "month":

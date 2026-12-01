@@ -19,12 +19,24 @@ final class Db
                 Config::get('MYSQL_PORT', '3306'),
                 Config::get('MYSQL_DATABASE', 'finsent')
             );
-            self::$pdo = new PDO($dsn, Config::get('MYSQL_USER', 'finsent'), Config::get('MYSQL_PASSWORD', 'finsent'), [
+            $options = [
                 PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
                 PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
                 PDO::ATTR_EMULATE_PREPARES => false,
                 PDO::ATTR_STRINGIFY_FETCHES => false,
-            ]);
+            ];
+            // A database across the internet (the always-on copy's): TLS, with the server's certificate checked.
+            $ca = Config::get('MYSQL_SSL_CA');
+            if ($ca !== null) {
+                $options[PDO::MYSQL_ATTR_SSL_CA] = $ca;
+                $options[PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT] = true;
+            }
+            // ... and one that keeps its own clock: NOW() and stored times are read in the app's zone (+03:00)
+            $zone = Config::get('MYSQL_TIME_ZONE');
+            if ($zone !== null && preg_match('/^[+-]\d\d:\d\d$/', $zone)) {
+                $options[PDO::MYSQL_ATTR_INIT_COMMAND] = "SET time_zone = '$zone'";
+            }
+            self::$pdo = new PDO($dsn, Config::get('MYSQL_USER', 'finsent'), Config::get('MYSQL_PASSWORD', 'finsent'), $options);
         }
         return self::$pdo;
     }

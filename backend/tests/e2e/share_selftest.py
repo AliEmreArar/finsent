@@ -50,6 +50,12 @@ NAME = "finsent-share-selftest"
 PORT = int(os.environ.get("SELFTEST_PORT", "8099"))
 BASE = f"http://127.0.0.1:{PORT}"
 AUD = "5e1f7e57" * 8
+# To run the same checks on the always-on copy's image and on another database (docs/paylasim.md):
+#   SELFTEST_IMAGE=finsent-render-test SELFTEST_DB_HOST=finsent-tidb-test SELFTEST_DB_PORT=4000 python share_selftest.py
+IMAGE = os.environ.get("SELFTEST_IMAGE", "")
+DATABASE: dict[str, str] = {}
+if os.environ.get("SELFTEST_DB_HOST"):      # a test database on the stack's network: no TLS there
+    DATABASE = {"MYSQL_HOST": os.environ["SELFTEST_DB_HOST"], "MYSQL_PORT": os.environ.get("SELFTEST_DB_PORT", "3306"), "MYSQL_SSL_CA": ""}
 PUBLISHED = "https://finsent.selftest.example"
 INVITE = "SELFTEST23"
 COMMON = {
@@ -120,8 +126,12 @@ def run_copy(title: str, env: dict[str, str], checks) -> None:
     """One throwaway shared copy: start it, run the checks against it, remove what they wrote."""
     print(f"\n== {title}")
     docker("rm", "-f", NAME, check=False, quiet=True)
+    env = env | DATABASE
     args = [x for k, v in env.items() for x in ("-e", f"{k}={v}")]
-    docker("compose", "run", "-d", "--no-deps", "--name", NAME, "-p", f"127.0.0.1:{PORT}:80", *args, "web", quiet=True)
+    if IMAGE:       # another image of the app (the always-on copy's), on the stack's network, listening on its own port
+        docker("run", "-d", "--name", NAME, "--network", "finsent_default", "-p", f"127.0.0.1:{PORT}:10000", *args, IMAGE, quiet=True)
+    else:
+        docker("compose", "run", "-d", "--no-deps", "--name", NAME, "-p", f"127.0.0.1:{PORT}:80", *args, "web", quiet=True)
     try:
         for _ in range(60):
             try:

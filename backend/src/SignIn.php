@@ -265,7 +265,7 @@ final class SignIn
                 Db::exec('UPDATE access_people SET name = ? WHERE email = ?', [$name, $email]);
             }
             // a person waits with a few devices at most: the oldest request gives way
-            $open = Db::all("SELECT id FROM access_requests WHERE email = ? AND kind = 'guest' AND status = 'pending' ORDER BY id DESC", [$email]);
+            $open = Db::all("SELECT id FROM access_requests WHERE email = ? AND kind = 'guest' AND status = 'pending' ORDER BY created_at DESC, id DESC", [$email]);
             foreach (array_slice($open, self::MAX_PENDING_PER_EMAIL - 1) as $old) {
                 Db::exec("UPDATE access_requests SET status = 'expired', device_hash = NULL, link_hash = NULL WHERE id = ?", [$old['id']]);
             }

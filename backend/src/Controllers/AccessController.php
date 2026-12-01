@@ -195,6 +195,11 @@ final class AccessController
     {
         // behind Cloudflare the visitor's address comes in this header; elsewhere it is the proxy's, and the limits count per door
         $ip = (string) ($_SERVER['HTTP_CF_CONNECTING_IP'] ?? '');
+        if (filter_var($ip, FILTER_VALIDATE_IP) === false && Config::get('FINSENT_TRUST_PROXY') === '1') {
+            // a host's proxy in front (Render): the first address of X-Forwarded-For. A visitor can forge it, which lets them
+            // dodge the per-address limit on wrong invite codes but not the limit for everyone together.
+            $ip = trim(explode(',', (string) ($_SERVER['HTTP_X_FORWARDED_FOR'] ?? ''))[0]);
+        }
         if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
             $ip = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
         }
