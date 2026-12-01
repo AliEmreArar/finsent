@@ -57,15 +57,18 @@ final class SocialController
         }
         $today = (new \DateTimeImmutable('now', new \DateTimeZone('Europe/Istanbul')))->format('Y-m-d');
         $cached = Db::one('SELECT * FROM social_sentiment WHERE symbol = ? AND as_of = ?', [$symbol, $today]);
-        $force = ($_GET['force'] ?? '') === '1';
+        // a live X search is the dearest call in the app: a guest gets today's stored one when it exists and cannot force a new one
+        $guest = !\FinSent\Auth::isOwner();
+        $force = !$guest && ($_GET['force'] ?? '') === '1';
         if ($cached && !$force) {
             return ['cached' => true] + self::decode($cached);
         }
-        $days = max(1, min(14, (int) ($_GET['days'] ?? 3)));
+        \FinSent\Usage::charge('sosyal');
+        $days = $guest ? 3 : max(1, min(14, (int) ($_GET['days'] ?? 3)));
         $from = (new \DateTimeImmutable($today))->modify("-$days days")->format('Y-m-d');
         $company = Db::one('SELECT title FROM companies WHERE symbol = ?', [$symbol])['title'] ?? null;
         $r = (new GrokClient(Config::xaiModel(), Config::xaiModel()))
-            ->social($symbol, $company, $from, $today, ($_GET['web'] ?? '') === '1');
+            ->social($symbol, $company, $from, $today, !$guest && ($_GET['web'] ?? '') === '1');
         Db::exec(
             'REPLACE INTO social_sentiment (symbol, as_of, window_start, window_end, label, score, bullish_share,
                  bearish_share, post_volume, summary, themes, notable_posts, citations, provider, model, posts_fetched, cost_usd)

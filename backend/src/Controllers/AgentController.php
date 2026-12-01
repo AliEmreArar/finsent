@@ -101,6 +101,7 @@ TXT;
         if (!Config::grokEnabled()) {
             throw new HttpError(503, 'XAI_API_KEY tanımlı değil');
         }
+        \FinSent\Usage::charge('asistan');        // one message, whatever number of steps it takes; refused when a guest's day is used up
         // stream: no buffering anywhere between PHP and the browser
         @ini_set('zlib.output_compression', '0');
         @ini_set('output_buffering', '0');

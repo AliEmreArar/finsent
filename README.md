@@ -50,6 +50,8 @@ On a **Linux** host, Airflow must be able to write the bind-mounted `data/` fold
 
 Open http://localhost:8080. Everything except the live LLM features works without an API key: the agent panel, rescoring, X search and the market brief need `XAI_API_KEY`.
 
+**Sharing it with invited people:** `paylasim.bat` (or `./paylasim.sh`) opens the app to the people you choose and to nobody else, while you keep developing. See [Sharing with invited people](#sharing-with-invited-people-paylasimbat-finsentauth).
+
 ### Data snapshot
 
 The data is published as versioned **GitHub Releases** tagged `data-YYYY-MM-DD`; the first one is [data-2026-11-08](https://github.com/AliEmreArar/finsent/releases/tag/data-2026-11-08). Each release has one zstd Parquet file per serving table, the gzipped SQLite price files, the trained models and a `manifest.json` with row counts and sha256 checksums.
@@ -314,6 +316,41 @@ finsent world-status
 python scripts/world_scan.py --save  # rerun the scan and store it for the page
 ```
 
+## Sharing with invited people (`paylasim.bat`, `FinSent\Auth`)
+
+The app can be opened to a handful of chosen people without becoming a public site, without a domain and without a list kept at some provider. Full guide in Turkish: [docs/paylasim.md](docs/paylasim.md).
+
+```
+visitor ── the link (it carries the invite code) ──> sign-in page: name + e-mail ── "ask to be let in"
+                                                        │  a six-digit code on their screen; they wait
+owner ── mail: "Ayşe asks to be let in (code 040 760)" ── approve / refuse / block   (also in the app)
+                                                        │
+the waiting browser opens the app by itself; that device is in for two months
+```
+
+- **Sign-in by the owner's approval** (`FinSent\SignIn`, the default). The typed address is a name tag, not proof (only the owner is mailed), so what is approved is the waiting device, and the code on its screen is how the owner makes sure whose it is. The owner's own addresses are never approved into: they get a one-time sign-in link, and the session opens in the browser that opens it. Links in mails decide nothing when merely opened, work once, and point at the published address whatever Host a request named. Only hashes of tokens are stored. Mail goes through Resend's HTTPS API (free hosts close the SMTP ports; without a domain Resend still delivers to the account's own address, which is the only recipient). Without a key the requests wait in the app.
+- **Or Cloudflare Access** (`FINSENT_SIGNIN=access`, with a domain of your own): the allow-list lives at Cloudflare, and the app verifies the token Access signs on every request (RS256 against the team's certificates, issuer, audience tag, expiry, an e-mail).
+- **Two copies, one database.** `web` serves the working folder and is the owner's. `web-public` serves `.release`, a git worktree at the published commit, so work in progress never reaches the people the app is shared with. `paylasim yayinla` moves the worktree to the newest `main`; open pages offer a reload within minutes.
+- **A stranger gets the sign-in page and nothing else**, page or data, and the start script tests that: before a tunnel starts and after every publish it asks the published copy for data without a sign-in and expects a refusal; any other answer stops sharing. A commit without the sign-in layer cannot be published. A request that changes something must come from the app's own pages.
+- **Personal data.** Paper portfolios, strategies, alarms and chart drawings carry an `owner` ('' for the app's owner, the e-mail for a guest). Guests see only their own. The daily followers act on everyone's linked portfolios.
+- **Cost.** Paid model calls are counted per person and day; a guest has an allowance (`FINSENT_GUEST_LLM_PER_DAY`, 30) under a ceiling for all guests (200).
+- **Feedback.** A button on every page; the owner reads, marks and answers in the same place. The Sistem page shows who waits, who is in and on how many devices, and what they use.
+
+| Command | What it does |
+|---|---|
+| `paylasim.bat baslat` | Starts the app if needed, prepares `.release`, starts the published copy, checks it is closed, opens a tunnel and prints the link to hand out |
+| `paylasim.bat yayinla [ref]` | Publishes the newest `main` (or another commit) |
+| `paylasim.bat durdur` | Stops sharing; the home copy keeps running |
+| `paylasim.bat durum` | What runs, the link, who waits, the published version, unpublished commits on `main` |
+
+Without `CLOUDFLARE_TUNNEL_TOKEN` the tunnel is a Cloudflare Quick Tunnel: no account, no domain, but a temporary address that changes on every start (Cloudflare offers it for trying things out). With the token it is a tunnel on your own domain.
+
+**Where it can live, checked on 2026-12-01.** On this machine the site is unreachable while the machine is off or asleep. Hugging Face no longer offers Docker Spaces on free accounts (PRO, $9 a month). Free and always on are: an Oracle Cloud "Always Free" VM, which runs this compose file unchanged but asks for a card at sign-up; or Render (the app; sleeps after 15 minutes without visitors) with TiDB Cloud (MySQL-compatible, not MySQL), which needs a port that is not written yet. The guide has the table.
+
+Limits, stated plainly: access control keeps the site private; it does not license the data for redistribution (prices, custody and broker data come from licensed sources). The home copy asks for no sign-in and Docker may publish its port to the local network.
+
+`python backend/tests/e2e/share_selftest.py` starts a throwaway shared copy next to the stack, once for each way of signing in, and checks 142 things end to end (a stranger gets the sign-in page and nothing else, asking lets nobody in, the mailed link, one browser per approval, the owner's link, refusal, blocking, guessing the code; bad tokens refused, guests apart from each other and from the owner, feedback, cross-site writes, the allowance). It reaches no outside service and removes its rows.
+
 ## Funds: what each fund holds (`#/fonlar`, `finsent.funds`)
 
 The custody file shows "investment funds" as one line per stock. The Funds pages open that line up: which fund holds what, how big the position is against the stock's trading and custody, what funds bought and sold between two reports, and how the fund has done.
@@ -546,6 +583,11 @@ python -m venv .venv && .venv/Scripts/pip install -e "pipeline[test]"
 | Method & path | Description |
 |---|---|
 | `GET /api/health` | DB status and active LLM |
+| `GET /api/me` | Who the page is talking to (a shared copy: the signed-in address), owner or guest, today's model calls and the allowance, the version being served |
+| `GET /api/users` | Owner: everyone who signed in to the shared copy, first and last visit, what they use |
+| `GET /api/feedback`, `POST /api/feedback`, `POST /api/feedback/{id}`, `POST /api/feedback/seen` | Feedback: write (anyone), read (the owner: all; a guest: their own), mark or answer (owner), mark answers as read |
+| `POST /api/giris/iste`, `GET /api/giris/durum`, `POST /api/giris/cik` | Sign-in by approval: ask to be let in (needs the invite code), what a waiting browser polls, sign out |
+| `GET /api/access`, `POST /api/access/requests/{id}`, `POST /api/access/people`, `POST /api/access/invite`, `POST /api/access/owner-link` | Owner: who waits and who is in, answer a request, take access back, a new invite code, a one-time sign-in link for the owner |
 | `GET /api/overview` | KPIs, label distribution, recent directional disclosures |
 | `GET /api/symbols?q=&market=bist\|crypto\|us` | Symbols of a market with last close (BIST: with disclosure sentiment) |
 | `GET /api/markets` | The three markets: benchmark, currency, newest day, number of symbols |

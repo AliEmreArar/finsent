@@ -4,20 +4,24 @@ declare(strict_types=1);
 
 namespace FinSent\Controllers;
 
+use FinSent\Auth;
 use FinSent\Config;
 use FinSent\Db;
 use FinSent\Http;
 use FinSent\HttpError;
 use FinSent\Markets;
 use FinSent\Services\StrategyAi;
+use FinSent\Usage;
 
 /**
  * Strategy lab: market data for the in-browser backtester, Grok code generation / fixing /
  * review, and saved strategies. The backtest itself runs in the browser (Web Worker).
+ * A saved strategy belongs to whoever saved it; Grok calls count against a guest's daily allowance.
  */
 final class StrategyController
 {
     public const MAX_SYMBOLS = 40;
+    private const MAX_SAVED = 200;
     private const WARMUP_DAYS = 420;   // calendar days of extra history for indicator warm-up (≈ 290 bars)
 
     // ------------------------------------------------------------------ data
@@ -231,6 +235,9 @@ final class StrategyController
         if (!StrategyAi::enabled()) {
             return ['fallback' => true, 'reason' => 'XAI_API_KEY tanımlı değil: tarayıcıdaki kural tabanlı çevirici kullanılacak.'];
         }
+        if (!Usage::allow('strateji')) {
+            return ['fallback' => true, 'reason' => Usage::blocked() . ' Kural tabanlı çevirici kullanılacak.'];
+        }
         $symbols = [];
         foreach ((array) ($b['symbols'] ?? []) as $s) {
             if (is_string($s) && preg_match('/^[A-Z0-9]{2,12}$/', strtoupper($s))) {
@@ -261,6 +268,7 @@ final class StrategyController
         if (!StrategyAi::enabled()) {
             throw new HttpError(503, 'Otomatik düzeltme için XAI_API_KEY gerekli');
         }
+        Usage::charge('strateji');
         $ai = new StrategyAi();
         try {
             return $ai->fix($code, $error) + ['model' => $ai->model()];
@@ -280,7 +288,7 @@ final class StrategyController
         if (isset($report['code'])) {
             $report['code'] = mb_substr((string) $report['code'], 0, 12000);
         }
-        if (StrategyAi::enabled() && Http::query('offline') !== '1') {
+        if (StrategyAi::enabled() && Http::query('offline') !== '1' && Usage::allow('strateji')) {
             try {
                 return (new StrategyAi())->review($report);
             } catch (\Throwable $e) {
@@ -317,14 +325,16 @@ final class StrategyController
             created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
         ) ENGINE=InnoDB");
+        Auth::ownerColumn('strategies');
         self::$ensured = true;
     }
 
-    /** @return array<string,mixed> */
+    /** The visitor's own strategies. @return array<string,mixed> */
     public static function list(): array
     {
         self::ensureTable();
-        $rows = Db::all('SELECT id, name, description, config, last_result, created_at, updated_at FROM strategies ORDER BY updated_at DESC LIMIT 200');
+        $rows = Db::all('SELECT id, name, description, config, last_result, created_at, updated_at FROM strategies
+                          WHERE owner = ? ORDER BY updated_at DESC LIMIT ' . self::MAX_SAVED, [Auth::owner()]);
         foreach ($rows as &$r) {
             $r['config'] = json_decode((string) $r['config'], true);
             $r['last_result'] = $r['last_result'] !== null ? json_decode((string) $r['last_result'], true) : null;
@@ -337,9 +347,10 @@ final class StrategyController
     {
         self::ensureTable();
         $row = Db::one('SELECT * FROM strategies WHERE id = ?', [(int) $id]);
-        if (!$row) {
+        if (!$row || !Auth::canAccess($row['owner'])) {
             throw new HttpError(404, 'strateji bulunamadı');
         }
+        unset($row['owner']);
         $row['config'] = json_decode((string) $row['config'], true);
         $row['last_result'] = $row['last_result'] !== null ? json_decode((string) $row['last_result'], true) : null;
         return $row;
@@ -363,15 +374,20 @@ final class StrategyController
         $json = fn($v) => $v === null ? null : json_encode($v, JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
         $args = [mb_substr($name, 0, 120), isset($b['description']) ? mb_substr((string) $b['description'], 0, 2000) : null,
                  isset($b['prompt']) ? mb_substr((string) $b['prompt'], 0, 8000) : null, $code, $json($config), $json($result)];
+        $owner = Auth::owner();
         if (!empty($b['id'])) {
-            $n = Db::exec('UPDATE strategies SET name = ?, description = ?, prompt = ?, code = ?, config = ?, last_result = ? WHERE id = ?',
-                [...$args, (int) $b['id']]);
-            if ($n === 0 && !Db::one('SELECT 1 FROM strategies WHERE id = ?', [(int) $b['id']])) {
+            // only one's own: nobody rewrites the code another person's portfolio follows
+            $n = Db::exec('UPDATE strategies SET name = ?, description = ?, prompt = ?, code = ?, config = ?, last_result = ? WHERE id = ? AND owner = ?',
+                [...$args, (int) $b['id'], $owner]);
+            if ($n === 0 && !Db::one('SELECT 1 FROM strategies WHERE id = ? AND owner = ?', [(int) $b['id'], $owner])) {
                 throw new HttpError(404, 'strateji bulunamadı');
             }
             return ['id' => (int) $b['id'], 'saved' => true];
         }
-        Db::exec('INSERT INTO strategies (name, description, prompt, code, config, last_result) VALUES (?, ?, ?, ?, ?, ?)', $args);
+        if ((int) Db::one('SELECT COUNT(*) AS n FROM strategies WHERE owner = ?', [$owner])['n'] >= self::MAX_SAVED) {
+            throw new HttpError(400, 'En çok ' . self::MAX_SAVED . ' strateji kaydedilebilir; önce birkaçını silin.');
+        }
+        Db::exec('INSERT INTO strategies (owner, name, description, prompt, code, config, last_result) VALUES (?, ?, ?, ?, ?, ?, ?)', [$owner, ...$args]);
         return ['id' => (int) Db::pdo()->lastInsertId(), 'saved' => true];
     }
 
@@ -379,6 +395,6 @@ final class StrategyController
     public static function delete(string $id): array
     {
         self::ensureTable();
-        return ['deleted' => Db::exec('DELETE FROM strategies WHERE id = ?', [(int) $id]) > 0];
+        return ['deleted' => Db::exec('DELETE FROM strategies WHERE id = ? AND owner = ?', [(int) $id, Auth::owner()]) > 0];
     }
 }

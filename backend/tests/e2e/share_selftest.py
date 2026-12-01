@@ -1,0 +1,521 @@
+"""End-to-end self-test of the shared copy: python backend/tests/e2e/share_selftest.py
+
+Starts a throwaway copy of the web app in "shared" mode next to the running stack (the stack must
+be up: docker compose up -d), once for each way of signing in, and checks the promises sharing
+rests on. With Cloudflare Access (three made-up visitors, tokens signed by a key made for the run):
+
+  * without a valid sign-in token nothing answers: no page, no data;
+  * a token that is expired, made for another application or team, signed by another key,
+    unsigned, or altered after signing is refused;
+  * a guest sees and changes only their own portfolios, strategies, alarms and drawings, and
+    nothing of the owner's;
+  * the owner sees who came by and what they wrote, a guest does not;
+  * a write coming from another site is refused;
+  * a guest's daily allowance of paid model calls holds.
+
+With the owner's approval (the default; visitors are browsers with a cookie jar, the owner's mail
+is written to a folder in the container and read from there):
+
+  * a stranger gets the sign-in page and nothing else; without the invite code nobody can even ask;
+  * asking lets nobody in: the request waits until the owner answers it;
+  * the link in the owner's mail points at the published address whatever Host the request named,
+    opening it decides nothing, pressing the button does, and it works once;
+  * approval lets in the one browser that asked, with a session of its own;
+  * the owner's own address is never approved into: it gets a sign-in link, and the session opens
+    in the browser that opens the link, not in the one that asked;
+  * a refusal is said, a blocked address waits in silence and its sessions end at once;
+  * guessing the invite code is cut short.
+
+It reaches no outside service: the copy gets no real API key and a model address nobody listens
+on, quotes are asked from the database only, and Cloudflare is never contacted (the certificate is
+planted, see mint.php). Rows it writes belong to …@selftest.example and are deleted at the end.
+"""
+from __future__ import annotations
+
+import http.cookiejar
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+HERE = Path(__file__).resolve().parent
+NAME = "finsent-share-selftest"
+PORT = int(os.environ.get("SELFTEST_PORT", "8099"))
+BASE = f"http://127.0.0.1:{PORT}"
+AUD = "5e1f7e57" * 8
+PUBLISHED = "https://finsent.selftest.example"
+INVITE = "SELFTEST23"
+COMMON = {
+    "FINSENT_SELFTEST": "1",
+    "FINSENT_REQUIRE_LOGIN": "1",
+    "FINSENT_OWNER_EMAILS": "owner@selftest.example",
+    # no real key and an address nobody listens on: a "paid call" here fails at once and costs nothing
+    "XAI_API_KEY": "selftest",
+    "XAI_BASE_URL": "http://127.0.0.1:9/v1",
+    "ANTHROPIC_API_KEY": "",
+    "FINSENT_LLM_PROVIDER": "xai",
+}
+APPROVAL = COMMON | {
+    "FINSENT_SIGNIN": "approval",
+    "FINSENT_INVITE_CODE": INVITE,
+    "FINSENT_PUBLIC_URL": PUBLISHED,
+    "FINSENT_MAIL_SINK": "/tmp/finsent-mail",       # the owner's mail lands here instead of being sent
+}
+ENV = COMMON | {
+    "FINSENT_SIGNIN": "access",
+    "FINSENT_ACCESS_TEAM": "finsent-selftest",
+    "FINSENT_ACCESS_AUD": AUD,
+    "FINSENT_GUEST_LLM_PER_DAY": "2",
+    "FINSENT_GUEST_LLM_TOTAL_PER_DAY": "50",
+}
+
+passed = 0
+failed: list[str] = []
+
+
+def docker(*args: str, check: bool = True, quiet: bool = False) -> str:
+    r = subprocess.run(["docker", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if check and r.returncode != 0:
+        raise RuntimeError(f"docker {' '.join(args[:3])}… failed: {r.stderr.strip()[-400:]}")
+    return "" if quiet else r.stdout.strip()
+
+
+def call(method: str, path: str, token: str | None = None, body: dict | None = None, headers: dict | None = None) -> tuple[int, object]:
+    data = json.dumps(body).encode() if body is not None else (b"{}" if method == "POST" else None)
+    req = urllib.request.Request(BASE + path, data=data, method=method)
+    req.add_header("Content-Type", "application/json")
+    if token:
+        req.add_header("Cf-Access-Jwt-Assertion", token)
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as res:
+            raw, status = res.read(), res.status
+    except urllib.error.HTTPError as e:
+        raw, status = e.read(), e.code
+    try:
+        return status, json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return status, raw.decode("utf-8", "replace")
+
+
+def check(name: str, ok: bool, detail: object = "") -> None:
+    global passed
+    if ok:
+        passed += 1
+        print(f"ok   {name}")
+    else:
+        failed.append(name)
+        print(f"FAIL {name}  {str(detail)[:300]}")
+
+
+def run_copy(title: str, env: dict[str, str], checks) -> None:
+    """One throwaway shared copy: start it, run the checks against it, remove what they wrote."""
+    print(f"\n== {title}")
+    docker("rm", "-f", NAME, check=False, quiet=True)
+    args = [x for k, v in env.items() for x in ("-e", f"{k}={v}")]
+    docker("compose", "run", "-d", "--no-deps", "--name", NAME, "-p", f"127.0.0.1:{PORT}:80", *args, "web", quiet=True)
+    try:
+        for _ in range(60):
+            try:
+                call("GET", "/api/health")
+                break
+            except OSError:
+                time.sleep(0.5)
+        else:
+            raise RuntimeError("the self-test copy did not start")
+        docker("cp", str(HERE / "mint.php"), f"{NAME}:/tmp/mint.php", quiet=True)
+        docker("cp", str(HERE / "cleanup.php"), f"{NAME}:/tmp/cleanup.php", quiet=True)
+        docker("exec", NAME, "php", "/tmp/cleanup.php", quiet=True)          # leftovers of a run that was interrupted
+        checks()
+    finally:
+        try:
+            left = docker("exec", NAME, "php", "/tmp/cleanup.php")
+            again = docker("exec", NAME, "php", "/tmp/cleanup.php")
+            check(f"the test's rows are removed ({left} rows, then {again})", again == "0")
+        except Exception as e:  # noqa: BLE001 - report, then still remove the container
+            check("the test's rows are removed", False, e)
+        docker("rm", "-f", NAME, check=False, quiet=True)
+
+
+def access_checks() -> None:
+    tokens = json.loads(docker("exec", NAME, "php", "/tmp/mint.php"))
+    run_checks(tokens["ayse"], tokens["mehmet"], tokens["owner"], tokens["bad"])
+
+
+def main() -> int:
+    run_copy("sign-in by the owner's approval", APPROVAL, approval_checks)
+    run_copy("sign-in through Cloudflare Access", ENV, access_checks)
+    print(f"\n{passed} passed, {len(failed)} failed")
+    return 1 if failed else 0
+
+
+class Browser:
+    """A visitor's browser: keeps its cookies, follows redirects, speaks JSON or posts a form."""
+
+    def __init__(self) -> None:
+        self.jar = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
+
+    def call(self, method: str, path: str, body: dict | None = None, form: dict | None = None, headers: dict | None = None) -> tuple[int, object]:
+        if form is not None:
+            data, kind = urllib.parse.urlencode(form).encode(), "application/x-www-form-urlencoded"
+        else:
+            data, kind = (json.dumps(body).encode() if body is not None else (b"{}" if method == "POST" else None)), "application/json"
+        req = urllib.request.Request(BASE + path, data=data, method=method)
+        req.add_header("Content-Type", kind)
+        for k, v in (headers or {}).items():
+            req.add_header(k, v)
+        try:
+            with self.opener.open(req, timeout=60) as res:
+                raw, status = res.read(), res.status
+        except urllib.error.HTTPError as e:
+            raw, status = e.read(), e.code
+        try:
+            return status, json.loads(raw.decode("utf-8"))
+        except ValueError:
+            return status, raw.decode("utf-8", "replace")
+
+    def cookie(self, name: str):
+        return next((c for c in self.jar if c.name == name), None)
+
+
+def mails() -> list[dict]:
+    """What the copy "sent" so far, oldest first."""
+    out = docker("exec", NAME, "sh", "-c", "for f in /tmp/finsent-mail/*.json; do [ -f \"$f\" ] && cat \"$f\" && echo; done; true")
+    return [json.loads(line) for line in out.splitlines() if line.strip()]
+
+
+def link_in(mail: dict, kind: str) -> str:
+    """The path of the owner's link in a mail (after checking it points at the published address)."""
+    m = re.search(re.escape(PUBLISHED) + r"(/" + kind + r"/\d+\.[a-f0-9]{64})", mail["text"])
+    return m.group(1) if m else ""
+
+
+def approval_checks() -> None:
+    stranger, ayse, mehmet, boss, thief = Browser(), Browser(), Browser(), Browser(), Browser()
+
+    # --- a stranger gets the door and nothing else
+    for path in ("/api/health", "/api/me", "/api/overview", "/api/paper", "/api/access", "/api/users"):
+        s, _ = stranger.call("GET", path)
+        check(f"stranger: GET {path} is refused", s == 401, s)
+    for path in ("/", "/app.html", "/herhangi/bir/yol"):
+        s, page = stranger.call("GET", path)
+        check(f"stranger: {path} is the sign-in page, not the app", s == 200 and "Erişim iste" in str(page) and "/assets/app.js" not in str(page), s)
+    s, r = stranger.call("GET", "/api/giris/durum")
+    check("stranger: nothing is waiting for them", s == 200 and r == {"status": "none"}, r)
+    s, r = stranger.call("POST", "/api/giris/iste", {"email": "x@selftest.example", "name": "X", "invite": ""})
+    check("no invite code: cannot even ask", s == 403, (s, r))
+    s, r = stranger.call("POST", "/api/giris/iste", {"email": "x@selftest.example", "name": "X", "invite": "YANLISKOD1"})
+    check("a wrong invite code: cannot ask", s == 403, (s, r))
+    s, r = stranger.call("POST", "/api/giris/iste", {"email": "adres degil", "name": "X", "invite": INVITE})
+    check("not an e-mail address: refused", s == 400, (s, r))
+    s, r = stranger.call("POST", "/api/giris/iste", {"email": "x@selftest.example", "name": "  ", "invite": INVITE})
+    check("no name: refused", s == 400, (s, r))
+    s, r = stranger.call("POST", "/api/giris/iste", {"email": "x@selftest.example", "name": "X", "invite": INVITE}, headers={"Origin": "https://evil.example"})
+    check("asking from another site's page: refused", s == 403, (s, r))
+    check("none of this reached the owner's inbox", mails() == [], mails())
+
+    # --- a friend asks; asking lets nobody in
+    s, r = ayse.call("POST", "/api/giris/iste", {"email": "Ayse@SelfTest.example", "name": "Ayşe <b>Yılmaz</b>", "invite": " selftest-23 "},
+                     headers={"Host": "evil.example", "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"})
+    code = r.get("code", "") if isinstance(r, dict) else ""
+    check("a friend asks: the request waits, the screen shows a code", s == 200 and r.get("status") == "pending" and re.fullmatch(r"\d{3} \d{3}", code) is not None, (s, r))
+    dev = ayse.cookie("fs_device")
+    check("the waiting browser holds a token no script can read", dev is not None and dev.has_nonstandard_attr("HttpOnly"), dev)
+    s, r = ayse.call("GET", "/api/giris/durum")
+    check("waiting: still pending, same code", s == 200 and r == {"status": "pending", "code": code, "kind": "guest"}, r)
+    s, _ = ayse.call("GET", "/api/me")
+    check("waiting is not being in", s == 401 and ayse.cookie("fs_session") is None, s)
+    box = mails()
+    check("the owner gets one mail: who, which device, the code",
+          len(box) == 1 and box[0]["to"] == "owner@selftest.example" and "Ayşe" in box[0]["subject"] and code in box[0]["subject"]
+          and "ayse@selftest.example" in box[0]["text"] and "Chrome · Android" in box[0]["text"], box)
+    check("a name is text, never markup, in the mail", "<b>" not in box[0]["html"] and "<b>" not in box[0]["subject"], box[0]["subject"])
+    onay = link_in(box[0], "onay")
+    check("the link in the mail points at the published address, not at the Host the request named", bool(onay) and "evil.example" not in json.dumps(box[0]), box[0]["text"][-200:])
+
+    # --- the owner's page: looking decides nothing, the button does, once
+    s, page = stranger.call("GET", onay[:-1] + ("0" if onay[-1] != "0" else "1"))
+    check("an altered link opens nothing", s == 404, s)
+    s, page = stranger.call("GET", onay)
+    check("opening the link shows the request", s == 200 and "ayse@selftest.example" in str(page) and code in str(page) and "Onayla" in str(page), s)
+    s, r = ayse.call("GET", "/api/giris/durum")
+    check("opening the link decided nothing (mail programs open links by themselves)", r.get("status") == "pending", r)
+    s, page = stranger.call("POST", onay, form={"action": "approve"}, headers={"Origin": "https://evil.example"})
+    check("the button pressed from another site's page: refused", s == 403, s)
+    s, page = stranger.call("POST", onay, form={"action": "approve"})
+    check("the owner approves", s == 200 and "içeri alındı" in str(page), (s, str(page)[-300:]))
+    s, page = stranger.call("POST", onay, form={"action": "approve"})
+    check("the link works once", s == 404, s)
+
+    # --- approval lets in the browser that asked, and only that one
+    s, r = thief.call("GET", "/api/giris/durum")
+    check("another browser gains nothing from the approval", r == {"status": "none"} and thief.cookie("fs_session") is None, r)
+    s, r = ayse.call("GET", "/api/giris/durum")
+    ses = ayse.cookie("fs_session")
+    check("the waiting browser is let in", s == 200 and r == {"status": "approved"} and ses is not None and ses.has_nonstandard_attr("HttpOnly"), (r, ses))
+    s, r = ayse.call("GET", "/api/giris/durum")
+    check("the device token is spent", r == {"status": "none"}, r)
+    s, me = ayse.call("GET", "/api/me")
+    check("she is in, as a guest", s == 200 and me["email"] == "ayse@selftest.example" and me["owner"] is False and me["signin"] == "approval" and me["access"] is None, me)
+    s, page = ayse.call("GET", "/")
+    check("she gets the app", s == 200 and "/assets/app.js?v=" in str(page), s)
+    s, r = ayse.call("POST", "/api/paper", {"name": "Ayşe", "market": "bist"})
+    a1 = r.get("id") if isinstance(r, dict) else None
+    check("she opens a portfolio of her own", s == 200 and a1, r)
+    s, r = ayse.call("GET", "/api/access")
+    check("a guest does not see who waits and who is in", s == 403, (s, r))
+    s, r = ayse.call("POST", "/api/access/owner-link")
+    check("a guest cannot make an owner's sign-in link", s == 403, (s, r))
+
+    # --- the owner signs in: a link, opened by whoever holds the owner's mailbox
+    s, r = thief.call("POST", "/api/giris/iste", {"email": "owner@selftest.example", "name": "", "invite": INVITE})
+    check("someone types the owner's address: answered like any request", s == 200 and r.get("kind") == "owner", (s, r))
+    box = mails()
+    gir = link_in(box[-1], "gir") if len(box) == 2 else ""
+    check("the owner gets a sign-in link, nobody is asked to approve anything", len(box) == 2 and bool(gir) and box[-1]["to"] == "owner@selftest.example", box[-1:])
+    s, page = boss.call("GET", gir)
+    check("opening the sign-in link signs nobody in yet", s == 200 and "Giriş yap" in str(page) and boss.cookie("fs_session") is None, s)
+    s, page = boss.call("POST", gir, form={})
+    s2, me = boss.call("GET", "/api/me")
+    check("pressing the button signs in the browser that opened the link, as the owner", s == 200 and s2 == 200 and me["owner"] is True and me["email"] == "owner@selftest.example", (s, me))
+    s, r = thief.call("GET", "/api/giris/durum")
+    check("the browser that typed the owner's address is still outside", r.get("status") in ("pending", "none") and thief.cookie("fs_session") is None, r)
+    s, _ = thief.call("GET", "/api/me")
+    check("... and stays outside", s == 401, s)
+    s, page = thief.call("POST", gir, form={})
+    check("the sign-in link works once", s == 404, s)
+
+    # --- the owner's list; a second friend is refused, then let in
+    s, r = mehmet.call("POST", "/api/giris/iste", {"email": "mehmet@selftest.example", "name": "Mehmet", "invite": INVITE})
+    mcode = r.get("code", "")
+    s, r = mehmet.call("POST", "/api/giris/iste", {"email": "mehmet@selftest.example", "name": "Mehmet", "invite": INVITE})
+    check("asking twice in a row sends the owner one mail, not two", len(mails()) == 3, len(mails()))
+    mcode2 = r.get("code", "")
+    s, acc = boss.call("GET", "/api/access")
+    waiting = [x for x in acc["pending"] if x["email"] == "mehmet@selftest.example"] if s == 200 else []
+    check("owner: sees who waits, with the codes on their screens", s == 200 and {x["code"] for x in waiting} == {mcode, mcode2}, acc.get("pending") if s == 200 else acc)
+    people = {x["email"]: x for x in acc["people"]} if s == 200 else {}
+    check("owner: sees who is in", people.get("ayse@selftest.example", {}).get("status") == "approved" and people["ayse@selftest.example"]["devices"] == 1, people)
+    check("owner: the invite link is ready to hand out", acc.get("invite", {}).get("link") == f"{PUBLISHED}/?davet={INVITE}" and acc["signin"] == "approval", acc.get("invite"))
+    newest = max(waiting, key=lambda x: x["id"]) if waiting else {"id": 0}
+    s, r = boss.call("POST", f"/api/access/requests/{newest['id']}", {"action": "deny"})
+    check("owner: refuses a request from the app", s == 200 and r.get("status") == "denied", (s, r))
+    s, r = mehmet.call("GET", "/api/giris/durum")
+    check("the refused browser is told so", r == {"status": "denied"}, r)
+    s, r = boss.call("POST", f"/api/access/requests/{newest['id']}", {"action": "approve"})
+    check("an answered request cannot be answered again", s == 409, (s, r))
+    s, r = mehmet.call("POST", "/api/giris/iste", {"email": "mehmet@selftest.example", "name": "Mehmet", "invite": INVITE})
+    s, acc = boss.call("GET", "/api/access")
+    again = max((x for x in acc["pending"] if x["email"] == "mehmet@selftest.example"), key=lambda x: x["id"])
+    s, r = boss.call("POST", f"/api/access/requests/{again['id']}", {"action": "approve"})
+    s, r = mehmet.call("GET", "/api/giris/durum")
+    check("he asks again, the owner approves from the app, he is in", r == {"status": "approved"}, r)
+    s, r = mehmet.call("GET", "/api/paper")
+    check("each guest has their own things", s == 200 and r["accounts"] == [], r)
+    s, r = mehmet.call("GET", f"/api/paper/{a1}")
+    check("... and not each other's", s == 404, (s, r))
+
+    # --- taking access back
+    s, r = boss.call("POST", "/api/access/people", {"email": "ayse@selftest.example", "action": "block"})
+    check("owner: takes a person's access back", s == 200, (s, r))
+    s, _ = ayse.call("GET", "/api/me")
+    check("her session ends at once", s == 401, s)
+    s, page = ayse.call("GET", "/")
+    check("she is back at the sign-in page", s == 200 and "Erişim iste" in str(page), s)
+    before = len(mails())
+    s, r = ayse.call("POST", "/api/giris/iste", {"email": "ayse@selftest.example", "name": "Ayşe", "invite": INVITE})
+    s2, st = ayse.call("GET", "/api/giris/durum")
+    s3, acc = boss.call("GET", "/api/access")
+    check("a blocked address is answered like anyone else, and waits in silence",
+          s == 200 and st.get("status") == "pending" and len(mails()) == before and not [x for x in acc["pending"] if x["email"] == "ayse@selftest.example"], (r, st))
+    s, r = boss.call("POST", "/api/access/people", {"email": "ayse@selftest.example", "action": "unblock"})
+    s, r = ayse.call("POST", "/api/giris/iste", {"email": "ayse@selftest.example", "name": "Ayşe", "invite": INVITE})
+    s, acc = boss.call("GET", "/api/access")
+    check("unblocked: she may ask again, and waits for approval like the first time",
+          bool([x for x in acc["pending"] if x["email"] == "ayse@selftest.example"]) and ayse.call("GET", "/api/me")[0] == 401, acc.get("pending"))
+
+    # --- the owner's own link from the app, signing out
+    s, r = boss.call("POST", "/api/access/owner-link")
+    path = r.get("url", "")[len(PUBLISHED):] if isinstance(r, dict) and r.get("url", "").startswith(PUBLISHED + "/gir/") else ""
+    phone = Browser()
+    s, page = phone.call("POST", path, form={}) if path else (0, "")
+    check("owner: makes a one-time sign-in link for another device", bool(path) and s == 200 and phone.call("GET", "/api/me")[1].get("owner") is True, (r, s))
+    s, r = boss.call("POST", "/api/access/invite")
+    check("an invite code fixed in the settings is not changed from the app", s == 400, (s, r))
+    s, r = boss.call("POST", "/api/giris/cik")
+    check("signing out ends the session", s == 200 and boss.call("GET", "/api/me")[0] == 401, (s, r))
+    s, r = phone.call("GET", "/api/me")
+    check("... of that browser only", s == 200, s)
+
+    # --- guessing the invite code
+    codes = [stranger.call("POST", "/api/giris/iste", {"email": "x@selftest.example", "name": "X", "invite": f"TAHMIN{i:04d}"})[0] for i in range(9)]
+    check("wrong codes are refused one by one, then the address is made to wait", codes[:8] == [403] * 8 and codes[8] == 429, codes)
+    s, r = stranger.call("POST", "/api/giris/iste", {"email": "x@selftest.example", "name": "X", "invite": INVITE})
+    check("... and while it waits even the right code is not looked at", s == 429, (s, r))
+
+
+def run_checks(ayse: str, mehmet: str, owner: str, bad: dict[str, str]) -> None:
+    # --- nothing without a valid token
+    for path in ("/api/health", "/api/me", "/api/overview", "/api/paper", "/api/takas", "/api/strategies"):
+        s, _ = call("GET", path)
+        check(f"no token: GET {path} is refused", s == 401, s)
+    s, _ = call("POST", "/api/agent", body={"message": "merhaba"})
+    check("no token: the assistant is refused", s == 401, s)
+    for path in ("/", "/app.html"):
+        s, page = call("GET", path)
+        check(f"no token: the page itself ({path}) is refused", s == 401 and "davet" in str(page), s)
+    for why, token in bad.items():
+        s, r = call("GET", "/api/me", token)
+        check(f"refused token: {why}", s == 401, (s, r))
+
+    # --- who am I
+    s, me = call("GET", "/api/me", ayse)
+    check("guest: signed in, not the owner", s == 200 and me["email"] == "ayse@selftest.example" and me["owner"] is False and me["shared"] is True, me)
+    check("guest: the daily allowance is shown", s == 200 and me["llm"] == {"used": 0, "limit": 2}, me)
+    s, me = call("GET", "/api/me", mehmet)
+    check("an address is compared without regard to case", s == 200 and me["email"] == "mehmet@selftest.example", me)
+    s, me = call("GET", "/api/me", owner)
+    check("owner: recognised by address", s == 200 and me["owner"] is True and me["llm"]["limit"] is None, me)
+    s, _ = call("GET", "/api/health", ayse)
+    check("guest: the app answers", s == 200, s)
+    s, page = call("GET", "/app.html", ayse)
+    check("guest: the page arrives, its scripts stamped with their version", s == 200 and "/assets/app.js?v=" in str(page) and "/assets/share.js?v=" in str(page), s)
+
+    # --- a guest's own things
+    s, r = call("POST", "/api/paper", ayse, {"name": "Ayşe'nin portföyü", "market": "bist"})
+    check("guest: opens a paper portfolio", s == 200 and r.get("id"), r)
+    a1 = r.get("id")
+    s, r = call("POST", "/api/strategies", ayse, {"name": "Ayşe'nin stratejisi", "code": "function init() {}", "config": {"symbols": ["THYAO"]}})
+    check("guest: saves a strategy", s == 200 and r.get("id"), r)
+    s1 = r.get("id")
+    s, r = call("POST", "/api/alerts", ayse, {"symbol": "THYAO", "kind": "rsi_above", "value": 1000, "note": "<b>not</b>"})
+    check("guest: sets an alarm", s == 200 and r.get("id"), r)
+    al = r.get("id")
+    s, r = call("POST", "/api/drawings/THYAO", ayse, {"drawings": [{"type": "hline", "pts": [{"t": 1700000000000, "p": 300}]}]})
+    check("guest: saves a drawing", s == 200 and r.get("saved") == 1, r)
+    s, r = call("POST", f"/api/paper/{a1}/order?live=0", ayse, {"symbol": "THYAO", "side": "buy", "amount": 20000})
+    check("guest: places a paper order in their own portfolio", s == 200 and r.get("shares", 0) > 0, r)
+    s, r = call("POST", f"/api/paper/{a1}/link", ayse, {"strategy_id": s1})
+    check("guest: their portfolio follows their own strategy", s == 200 and r.get("strategy_id") == s1, r)
+    s, r = call("POST", "/api/alerts/check", ayse)
+    check("guest: alarms are checked (none fires)", s == 200 and r.get("checked") == 1 and r.get("fired") == [], r)
+
+    # --- another guest sees none of it and cannot touch it
+    s, r = call("GET", "/api/paper", mehmet)
+    check("other guest: no portfolios of anyone else", s == 200 and r["accounts"] == [], r)
+    s, r = call("GET", "/api/paper?all=1", mehmet)
+    check("other guest: ?all=1 is the owner's only", s == 200 and r["accounts"] == [], r)
+    for method, path, body in (("GET", f"/api/paper/{a1}", None), ("POST", f"/api/paper/{a1}/order?live=0", {"symbol": "THYAO", "side": "buy", "amount": 1000}),
+                               ("POST", f"/api/paper/{a1}/reset", None), ("POST", f"/api/paper/{a1}/link", {"strategy_id": None}),
+                               ("GET", f"/api/strategies/{s1}", None), ("POST", "/api/strategies", {"id": s1, "name": "ele geçirildi", "code": "x"})):
+        s, r = call(method, path, mehmet, body)
+        check(f"other guest: {method} {path.split('?')[0]} is not found", s == 404, (s, r))
+    s, r = call("POST", f"/api/paper/{a1}/delete", mehmet)
+    check("other guest: cannot delete the portfolio", s == 200 and r.get("deleted") is False, r)
+    s, r = call("POST", f"/api/strategies/{s1}/delete", mehmet)
+    check("other guest: cannot delete the strategy", s == 200 and r.get("deleted") is False, r)
+    call("POST", f"/api/alerts/{al}/delete", mehmet)
+    s, r = call("GET", "/api/alerts", ayse)
+    check("other guest: cannot delete the alarm", s == 200 and [x["id"] for x in r["alerts"]] == [al], r)
+    s, r = call("GET", "/api/alerts", mehmet)
+    check("other guest: sees no alarms", s == 200 and r["alerts"] == [], r)
+    s, r = call("GET", "/api/strategies", mehmet)
+    check("other guest: sees no strategies", s == 200 and r["strategies"] == [], r)
+    s, r = call("GET", "/api/drawings/THYAO", mehmet)
+    check("other guest: sees no drawings", s == 200 and r["drawings"] == [], r)
+    s, r = call("POST", "/api/paper", mehmet, {"name": "Mehmet", "market": "crypto"})
+    m1 = r.get("id")
+    s, r = call("POST", f"/api/paper/{m1}/link", mehmet, {"strategy_id": s1})
+    check("other guest: cannot follow someone else's strategy", s == 404, (s, r))
+    s, r = call("POST", "/api/paper", mehmet, {"name": "Mehmet 2", "market": "bist", "strategy_id": s1})
+    check("other guest: cannot open a portfolio on someone else's strategy", s == 404, (s, r))
+    s, r = call("GET", f"/api/paper/{a1}", ayse)
+    check("the first guest's portfolio is untouched", s == 200 and r.get("trade_count") == 1 and r.get("strategy_id") == s1, r)
+    s, r = call("GET", f"/api/strategies/{s1}", ayse)
+    check("the first guest's strategy is untouched", s == 200 and r.get("name") == "Ayşe'nin stratejisi" and "owner" not in r, r)
+
+    # --- the owner's data is not a guest's, the guests' data is within the owner's reach
+    s, r = call("GET", "/api/paper?all=1", owner)
+    ids = [a["id"] for a in r["accounts"]] if s == 200 else []
+    check("owner: ?all=1 lists everyone's portfolios", a1 in ids and m1 in ids, ids)
+    s, mine = call("GET", "/api/paper", owner)
+    own_ids = [a["id"] for a in mine["accounts"]] if s == 200 else []
+    check("owner: the plain list is the owner's own", a1 not in own_ids and m1 not in own_ids, own_ids)
+    if own_ids:
+        s, r = call("GET", f"/api/paper/{own_ids[0]}", ayse)
+        check("guest: the owner's portfolio is not found", s == 404, (s, r))
+    s, r = call("GET", f"/api/paper/{a1}", owner)
+    check("owner: reaches a guest's portfolio by id (the daily pipeline does)", s == 200 and r.get("id") == a1, r)
+    s, r = call("GET", f"/api/strategies/{s1}", owner)
+    check("owner: reads a guest's strategy by id (the daily pipeline does)", s == 200 and r.get("id") == s1, r)
+    s, r = call("GET", "/api/model-basket", ayse)
+    check("guest: the model page lists no followers of anyone else", s == 200 and r.get("followers") == [], r.get("followers") if isinstance(r, dict) else r)
+
+    # --- who came by: the owner's business
+    s, r = call("GET", "/api/users", owner)
+    mails = [u["email"] for u in r["users"]] if s == 200 else []
+    check("owner: sees who signed in", {"ayse@selftest.example", "mehmet@selftest.example"} <= set(mails), mails)
+    s, r = call("GET", "/api/users", ayse)
+    check("guest: the list of people is refused", s == 403, (s, r))
+
+    # --- feedback
+    s, r = call("POST", "/api/feedback", ayse, {"kind": "hata", "message": "Grafik <script>alert(1)</script> açılmıyor", "page": "#/hisse/THYAO",
+                                                  "meta": {"market": "bist", "viewport": "390x844", "evil": "x"}})
+    check("guest: writes feedback", s == 200 and r.get("id"), r)
+    fid = r.get("id")
+    s, r = call("POST", "/api/feedback", ayse, {"message": "x"})
+    check("guest: an empty message is refused", s == 400, (s, r))
+    s, r = call("GET", "/api/feedback", mehmet)
+    check("other guest: sees no feedback of anyone else", s == 200 and r["items"] == [], r)
+    s, r = call("POST", f"/api/feedback/{fid}", ayse, {"status": "tamam"})
+    check("guest: cannot mark feedback", s == 403, (s, r))
+    s, r = call("GET", "/api/feedback", owner)
+    item = next((x for x in r["items"] if x["id"] == fid), None) if s == 200 else None
+    check("owner: reads it, with who wrote it and from where",
+          bool(item) and item["from"] == "ayse@selftest.example" and item["page"] == "#/hisse/THYAO" and "evil" not in (item["meta"] or {}), item)
+    s, r = call("POST", f"/api/feedback/{fid}", owner, {"reply": "Düzelttim, teşekkürler."})
+    check("owner: answers it", s == 200, (s, r))
+    s, me = call("GET", "/api/me", ayse)
+    check("guest: is told there is an answer", s == 200 and me["feedback"]["answers"] == 1, me)
+    s, r = call("GET", "/api/feedback", ayse)
+    check("guest: reads the answer", s == 200 and r["items"][0]["reply"] == "Düzelttim, teşekkürler." and r["items"][0]["status"] == "okundu", r)
+    call("POST", "/api/feedback/seen", ayse)
+    s, me = call("GET", "/api/me", ayse)
+    check("guest: the answer is marked as read", s == 200 and me["feedback"]["answers"] == 0, me)
+
+    # --- a write from another site
+    s, r = call("POST", "/api/alerts/seen", ayse, headers={"Origin": "https://evil.example"})
+    check("a write from another site is refused", s == 403, (s, r))
+    s, r = call("POST", "/api/alerts/seen", ayse, headers={"Sec-Fetch-Site": "cross-site"})
+    check("a write the browser marks as cross-site is refused", s == 403, (s, r))
+    s, r = call("POST", "/api/alerts/seen", ayse, headers={"Origin": BASE, "Sec-Fetch-Site": "same-origin"})
+    check("a write from the app's own page goes through", s == 200, (s, r))
+
+    # --- the daily allowance (2 in this run); the model address is dead, so every call falls back
+    gen = {"prompt": "RSI 30 altında al", "symbols": ["THYAO"]}
+    s, r1 = call("POST", "/api/strategy/generate", ayse, gen)
+    s, r2 = call("POST", "/api/strategy/generate", ayse, gen)
+    check("allowance: two calls are counted", r1.get("fallback") is True and "ulaşılamadı" in r1.get("reason", "") and "ulaşılamadı" in r2.get("reason", ""), (r1, r2))
+    s, r3 = call("POST", "/api/strategy/generate", ayse, gen)
+    check("allowance: the third falls back with the reason", s == 200 and r3.get("fallback") is True and "2/2" in r3.get("reason", ""), r3)
+    s, r = call("POST", "/api/agent", ayse, {"message": "merhaba"})
+    check("allowance: the assistant refuses with the reason", s == 429 and "2/2" in r.get("error", ""), (s, r))
+    s, r = call("POST", "/api/strategy/fix", ayse, {"code": "x", "error": "y"})
+    check("allowance: the code fixer refuses", s == 429, (s, r))
+    s, me = call("GET", "/api/me", ayse)
+    check("allowance: the count shows", s == 200 and me["llm"] == {"used": 2, "limit": 2}, me)
+    s, me = call("GET", "/api/me", mehmet)
+    check("allowance: another guest's count is their own", s == 200 and me["llm"]["used"] == 0, me)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
