@@ -34,6 +34,9 @@ services:
   mysql:
     image: mysql:8.0
     mem_limit: 1536m
+    # comes back by itself when Docker restarts (if it was running): the shared copy and the tunnel
+    # do the same, and without the database the people the app is shared with would see errors
+    restart: unless-stopped
     command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_turkish_ci",
               "--explicit-defaults-for-timestamp=1", "--innodb-buffer-pool-size=512M"]
     environment:

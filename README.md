@@ -50,6 +50,8 @@ On a **Linux** host, Airflow must be able to write the bind-mounted `data/` fold
 
 Open http://localhost:8080. Everything except the live LLM features works without an API key: the agent panel, rescoring, X search and the market brief need `XAI_API_KEY`.
 
+**Sharing it with invited people:** `paylasim.bat` (or `./paylasim.sh`) opens the app to the people you choose and to nobody else, while you keep developing. See [Sharing with invited people](#sharing-with-invited-people-paylasimbat-finsentauth).
+
 ### Data snapshot
 
 The data is published as versioned **GitHub Releases** tagged `data-YYYY-MM-DD`; the first one is [data-2026-11-08](https://github.com/AliEmreArar/finsent/releases/tag/data-2026-11-08). Each release has one zstd Parquet file per serving table, the gzipped SQLite price files, the trained models and a `manifest.json` with row counts and sha256 checksums.
@@ -314,6 +316,39 @@ finsent world-status
 python scripts/world_scan.py --save  # rerun the scan and store it for the page
 ```
 
+## Sharing with invited people (`paylasim.bat`, `FinSent\Auth`)
+
+The app can be opened to a handful of chosen people without becoming a public site. Full guide in Turkish, with the one-time Cloudflare setup step by step: [docs/paylasim.md](docs/paylasim.md).
+
+```
+visitor ── https://finsent.example.com ──> Cloudflare Access (e-mail + one-time code, allow-list)
+                                              │
+                                        Cloudflare Tunnel (outbound from this machine, no open port)
+                                              │
+this machine:  web-public  the published copy: serves .release, answers only signed-in requests
+               web         the home copy on localhost:8080: no sign-in, the working folder
+               mysql, pipeline …  shared by both
+```
+
+- **Two copies, one database.** `web` serves the working folder and is the owner's. `web-public` (compose profile `share`) serves `.release`, a git worktree at the published commit, so work in progress never reaches the people the app is shared with. `paylasim yayinla` moves the worktree to the newest `main`; that is the whole deployment, and open pages offer a reload within minutes.
+- **The app checks the sign-in itself.** With `FINSENT_REQUIRE_LOGIN=1` every request, page or data, must carry the token Cloudflare Access signs (`Cf-Access-Jwt-Assertion`): RS256 against the team's certificates, issuer, the application's audience tag, expiry, an e-mail. Access missing or misconfigured leaves the copy closed, not open. A request that changes something must also come from the app's own pages.
+- **The start script tests the promise.** Before the tunnel starts and after every publish it asks the published copy for data without a sign-in and expects a refusal; any other answer stops sharing. A commit without the sign-in layer cannot be published.
+- **Personal data.** Paper portfolios, strategies, alarms and chart drawings carry an `owner` ('' for the app's owner, the e-mail for a guest). Guests see only their own; the owner's addresses (`FINSENT_OWNER_EMAILS`) see the owner's data through the shared address too. The daily followers act on everyone's linked portfolios.
+- **Cost.** Paid model calls are counted per person and day; a guest has an allowance (`FINSENT_GUEST_LLM_PER_DAY`, 30) under a ceiling for all guests (`FINSENT_GUEST_LLM_TOTAL_PER_DAY`, 200). Past it, features with a free fallback use it, the others say why.
+- **Feedback.** A button on every page: a fault, a wish or a question, with the page it was written from. The owner reads, marks and answers in the same place; the Sistem page shows who signed in and what they use.
+- **Phones.** The menu is one scrolling row at the bottom; the people an app is shared with mostly open it on a phone.
+
+| Command | What it does |
+|---|---|
+| `paylasim.bat baslat` | Starts the app if needed, prepares `.release`, starts the published copy, checks it is closed, starts the tunnel |
+| `paylasim.bat yayinla [ref]` | Publishes the newest `main` (or another commit) |
+| `paylasim.bat durdur` | Stops sharing; the home copy keeps running |
+| `paylasim.bat durum` | What runs, whether the tunnel is connected, the published version, unpublished commits on `main` |
+
+Limits, stated plainly: the site lives on this machine, so it is unreachable while the machine is off or asleep. Access control keeps the site private; it does not license the data for redistribution (prices, custody and broker data come from licensed sources). The home copy asks for no sign-in and Docker may publish its port to the local network.
+
+`python backend/tests/e2e/share_selftest.py` starts a throwaway shared copy next to the stack and checks 76 things end to end with tokens signed by a key made for the run (nothing without a token, bad tokens refused, guests apart from each other and from the owner, feedback, cross-site writes, the allowance). It reaches no outside service and removes its rows.
+
 ## Funds: what each fund holds (`#/fonlar`, `finsent.funds`)
 
 The custody file shows "investment funds" as one line per stock. The Funds pages open that line up: which fund holds what, how big the position is against the stock's trading and custody, what funds bought and sold between two reports, and how the fund has done.
@@ -546,6 +581,9 @@ python -m venv .venv && .venv/Scripts/pip install -e "pipeline[test]"
 | Method & path | Description |
 |---|---|
 | `GET /api/health` | DB status and active LLM |
+| `GET /api/me` | Who the page is talking to (a shared copy: the signed-in address), owner or guest, today's model calls and the allowance, the version being served |
+| `GET /api/users` | Owner: everyone who signed in to the shared copy, first and last visit, what they use |
+| `GET /api/feedback`, `POST /api/feedback`, `POST /api/feedback/{id}`, `POST /api/feedback/seen` | Feedback: write (anyone), read (the owner: all; a guest: their own), mark or answer (owner), mark answers as read |
 | `GET /api/overview` | KPIs, label distribution, recent directional disclosures |
 | `GET /api/symbols?q=&market=bist\|crypto\|us` | Symbols of a market with last close (BIST: with disclosure sentiment) |
 | `GET /api/markets` | The three markets: benchmark, currency, newest day, number of symbols |
