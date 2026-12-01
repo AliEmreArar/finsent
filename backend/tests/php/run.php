@@ -487,5 +487,24 @@ check('sign-in: the mail to the owner is text in the app\'s colours, never the v
     eq(\FinSent\Mailer::send('not an address', 'x', 'y', 'z') !== null, true);
 });
 
+check('assistant: a study is cut down to what a model can read, with the true lengths kept', function () {
+    $c = [\FinSent\Services\AgentTools::class, 'compact'];
+    eq($c(0.123456789), 0.1235);
+    eq($c(['a' => 1, 'b' => [1.23456, 'x']]), ['a' => 1, 'b' => [1.2346, 'x']]);
+    eq($c(range(1, 100), 10), ['count' => 100, 'first_3_and_last_3' => [1, 2, 3, 98, 99, 100]]);                    // a long series: both ends
+    $rows = array_map(fn($i) => ['signal' => "s$i", 't' => $i / 3], range(1, 40));
+    $out = $c(['table' => $rows], 5);
+    eq($out['table']['count'], 40);
+    eq(count($out['table']['first']), 5);
+    eq($out['table']['first'][0], ['signal' => 's1', 't' => 0.3333]);
+    eq(mb_strlen($c(str_repeat('ş', 2000))), 601);
+    eq($c([1, 2, 3], 10), [1, 2, 3]);                                                                                 // short lists are left alone
+    eq(in_array('world_scan', \FinSent\Services\AgentTools::STUDIES, true), true);
+    // below the given depth a branch is named, not shown: the model asks for it by its path
+    $deep = ['markets' => ['bist' => ['tests' => ['vol_20' => ['ic' => -0.076, 't' => -7.3], 'rev_5' => ['ic' => 0.01]]]]];
+    eq($c($deep, 24, 0, 3), ['markets' => ['bist' => ['tests' => ['_more' => ['vol_20', 'rev_5']]]]]);
+    eq($c($deep, 24, 0, 9)['markets']['bist']['tests']['vol_20'], ['ic' => -0.076, 't' => -7.3]);
+});
+
 echo "\n$passed passed, $failed failed\n";
 exit($failed ? 1 : 0);

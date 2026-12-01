@@ -20,7 +20,7 @@ final class AgentTools
     /** Tool declarations for the xAI Responses API. */
     public static function definitions(): array
     {
-        $sym = ['type' => 'string', 'description' => 'BIST ticker without .IS, e.g. THYAO'];
+        $sym = ['type' => 'string', 'description' => 'BIST ticker without .IS (THYAO), a Binance USDT pair (BTCUSDT, ETHUSDT) or a US ticker (AAPL, NVDA). Crypto and US prices are in US dollars.'];
         $fn = fn(string $name, string $desc, array $props, array $req = []) => [
             'type' => 'function', 'name' => $name, 'description' => $desc,
             'parameters' => ['type' => 'object', 'properties' => (object) $props, 'required' => $req],
@@ -80,6 +80,15 @@ final class AgentTools
             $fn('get_saved_strategies', 'The user\'s saved Strategy Lab strategies with their last backtest summary (period, CAGR, buy-and-hold CAGR, max drawdown, Sharpe, trades).', []),
             $fn('get_paper_portfolio', 'The user\'s virtual (paper) portfolios: value, P&L, cash and positions.', []),
             $fn('market_overview', 'BIST 100 level and change, breadth, top movers and the latest AI market brief.', []),
+            $fn('data_catalog', 'What data FinSent holds and how far back each kind goes: prices of the three markets (Borsa İstanbul, crypto, US stocks), KAP disclosures and their sentiment, patterns, forecasts, the ranking model, custody (takas), broker distribution (AKD), funds, the stored studies; what is NOT in the data; and which tool answers which kind of question. Call it first when the user asks what data there is or since when, and whenever you are not sure a question can be answered from the data.', []),
+            $fn('get_study', 'A stored research study with its tables and stated limits. world_scan: the same simple measures tested in the three markets. akd_study, akd_overlay: does the broker distribution say anything about later returns. takas_study, takas_overlay: does custody data. kap_topics: stock reaction by disclosure topic. model_basket: the ranking model\'s evidence and the basket in force.', [
+                'key' => ['type' => 'string', 'enum' => self::STUDIES],
+                'path' => ['type' => 'string', 'description' => 'optional: one branch of the study, dot-separated, as named in an earlier answer (e.g. markets.crypto.tests.vol_20). Without it you get the outline.'],
+            ], ['key']),
+            $fn('get_world_market', 'A market other than Borsa İstanbul on its newest day: crypto (Binance USDT pairs, benchmark Bitcoin) or us (S&P 500 members, benchmark the S&P 500), prices in US dollars. The benchmark now, a month and a year ago; how many rose and fell; biggest gainers, losers and most traded; and for the symbols asked, their returns over a week, month, quarter and year.', [
+                'market' => ['type' => 'string', 'enum' => ['crypto', 'us']],
+                'symbols' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'optional, up to 20: return the row of these symbols'],
+            ], ['market']),
             $fn('get_takas', 'Custody ("takas") holdings of a stock: which brokers / custodians hold it, their share of the lots in custody and how it changed over 1 day / week / month / 3 months, the foreign-custody share and its history, concentration. Use for "takas", "kim topluyor", "yabancı oranı", "kimde duruyor" questions; for who bought and sold on given days use get_akd. Custody reflects trades two days later (T+2) and includes transfers; "foreign" custody accounts may hold locals trading from abroad.', ['symbol' => $sym], ['symbol']),
             $fn('get_akd', 'Broker distribution ("aracı kurum dağılımı", AKD) of a stock: which exchange members were the largest net buyers and net sellers over the last 1, 5, 21 or 63 sessions, their net lots and value, average buy / sell price, how much of the trading changed hands between members and how concentrated each side was, plus the leading buyer and seller of each recent session. Use for "kim alıyor", "kim satıyor", "aracı kurum dağılımı", "AKD", "hangi kurum topluyor" questions. A member\'s trades are the sum of all its clients: they do not say who the buyer is or why. The reply carries the evidence of the return study ("evidence": what a month\'s distribution has and has not predicted since 2021, and the band this stock sits in); use it for "bu sinyal mi", "alınır mı" questions instead of guessing. Custody (get_takas) shows where the shares sit two days later.', [
                 'symbol' => $sym, 'window' => ['type' => 'integer', 'description' => 'sessions: 1 (a day), 5 (a week, default), 21 (a month) or 63 (three months)'],
@@ -139,6 +148,177 @@ final class AgentTools
         ];
     }
 
+    /** The studies get_study can return (keys of research_results). */
+    public const STUDIES = ['world_scan', 'akd_study', 'akd_overlay', 'takas_study', 'takas_overlay', 'kap_topics', 'model_basket'];
+
+    /**
+     * A study's payload cut down to what a model can read: lists longer than $max keep their first
+     * items (or, for plain numbers, both ends) with the true count, numbers lose needless digits,
+     * long texts are clipped, and below $deep levels a branch is named instead of shown, so it can
+     * be asked for by its path (pure; tested).
+     */
+    public static function compact(mixed $v, int $max = 24, int $depth = 0, int $deep = 9): mixed
+    {
+        if (is_float($v)) {
+            return round($v, 4);
+        }
+        if (is_string($v)) {
+            return mb_strlen($v) > 600 ? mb_substr($v, 0, 600) . '…' : $v;
+        }
+        if (!is_array($v)) {
+            return $v;
+        }
+        if ($depth >= $deep && $v) {
+            return array_is_list($v) ? ['_more' => count($v) . ' items'] : ['_more' => array_slice(array_map('strval', array_keys($v)), 0, 40)];
+        }
+        if (array_is_list($v) && count($v) > $max) {
+            $plain = count(array_filter($v, fn($x) => is_scalar($x) || $x === null)) === count($v);
+            $keep = $plain ? array_merge(array_slice($v, 0, 3), array_slice($v, -3)) : array_slice($v, 0, $max);
+            $keep = array_map(fn($x) => self::compact($x, $max, $depth + 1, $deep), $keep);
+            return $plain ? ['count' => count($v), 'first_3_and_last_3' => $keep] : ['count' => count($v), 'first' => $keep];
+        }
+        $out = [];
+        foreach ($v as $k => $x) {
+            $out[$k] = self::compact($x, $max, $depth + 1, $deep);
+        }
+        return $out;
+    }
+
+    /** @return array<string,mixed> */
+    private static function study(string $key, string $path = ''): array
+    {
+        if (!in_array($key, self::STUDIES, true)) {
+            return ['error' => 'key: ' . implode('|', self::STUDIES)];
+        }
+        $row = Db::one('SELECT payload, updated_at FROM research_results WHERE rkey = ?', [$key]);
+        if (!$row) {
+            return ['key' => $key, 'available' => false, 'note' => 'This study has not been run on this database.'];
+        }
+        $node = json_decode((string) $row['payload'], true);
+        $path = trim($path, ". \t");
+        foreach ($path === '' ? [] : explode('.', $path) as $step) {
+            if (!is_array($node) || !array_key_exists($step, $node)) {
+                return ['key' => $key, 'error' => "no branch \"$step\" under that path", 'branches_here' => is_array($node) ? array_slice(array_map('strval', array_keys($node)), 0, 60) : []];
+            }
+            $node = $node[$step];
+        }
+        $out = $node;
+        foreach ([[24, 9], [12, 9], [6, 9], [6, 4], [6, 3], [3, 3], [3, 2]] as [$max, $deep]) {      // as much detail as fits in a tool answer
+            $out = self::compact($node, $max, 0, $deep);
+            if (strlen((string) json_encode($out, JSON_UNESCAPED_UNICODE)) <= 28000) {
+                break;
+            }
+        }
+        $headline = [];
+        if ($key === 'world_scan' && $path === '' && is_array($node['markets'] ?? null)) {
+            // every measure in every market at a glance; the branches hold the years, the buckets and the baskets
+            $num = fn(mixed $x): ?float => is_numeric($x) ? round((float) $x, 4) : null;
+            foreach ($node['markets'] as $market => $m) {
+                foreach (is_array($m['tests'] ?? null) ? $m['tests'] : [] as $signal => $test) {
+                    $headline[$market][$signal] = ['ic_5' => $num($test['f5']['ic'] ?? null), 't_5' => $num($test['f5']['t'] ?? null),
+                                                   'ic_20' => $num($test['f20']['ic'] ?? null), 't_20' => $num($test['f20']['t'] ?? null)];
+                }
+            }
+        }
+        return ['key' => $key, 'path' => $path !== '' ? $path : null, 'updated_at' => $row['updated_at']]
+            + ($headline ? ['headline' => $headline, 'headline_reading' => 'ic: average rank correlation between the measure today and the return over the next 5 / 20 bars; '
+                . 't: its t-statistic. The study counts |t| at or above threshold_t as passing. A negative ic means high values were followed by lower returns.'] : [])
+            + [
+                'note' => 'Long lists are shortened (their true length is given). Where a branch shows "_more", ask again with path set to it, '
+                    . 'for example path "markets.bist.tests.vol_20". Report the limits the study itself states.', 'study' => $out,
+            ];
+    }
+
+    /** @param list<mixed> $symbols @return array<string,mixed> */
+    private static function worldMarket(string $market, array $symbols): array
+    {
+        if (!in_array($market, ['crypto', 'us'], true)) {
+            return ['error' => 'market: crypto|us (Borsa İstanbul: market_overview)'];
+        }
+        $o = \FinSent\Controllers\WorldController::overview($market);
+        $series = $o['benchmark']['series'] ?? [];
+        $at = fn(int $back) => count($series) > $back ? $series[count($series) - 1 - $back] : null;
+        $want = array_slice(array_values(array_filter(array_map(fn($s) => is_string($s) ? strtoupper(trim($s)) : '', $symbols))), 0, 20);
+        $rows = array_values(array_filter($o['rows'] ?? [], fn($r) => in_array($r['symbol'] ?? '', $want, true)));
+        return ['market' => $market, 'name' => $o['long'] ?? null, 'currency' => $o['currency'] ?? 'USD', 'as_of' => $o['as_of'],
+                'benchmark' => ['symbol' => $o['benchmark']['symbol'] ?? null, 'title' => $o['benchmark']['title'] ?? null,
+                                'latest' => $at(0), 'one_month_ago' => $at(21), 'one_year_ago' => $at(250)],
+                'breadth' => $o['breadth'] ?? null, 'gainers' => $o['gainers'] ?? [], 'losers' => $o['losers'] ?? [], 'most_traded' => $o['active'] ?? [],
+                'assets_listed' => count($o['rows'] ?? []), 'asked' => self::compact($rows, 20),
+                'note' => 'Returns are fractions (0.05 = 5 %). For one asset\'s candles, indicators or levels use the price tools with its symbol.'];
+    }
+
+    /**
+     * What the app holds and since when, kept for an hour (the counts read whole tables).
+     * @return array<string,mixed>
+     */
+    private static function catalog(): array
+    {
+        $file = sys_get_temp_dir() . '/finsent-catalog.json';
+        $cached = is_file($file) && time() - (int) @filemtime($file) < 3600 ? json_decode((string) @file_get_contents($file), true) : null;
+        if (is_array($cached)) {
+            return $cached;
+        }
+        $span = function (string $table, string $col, string $where = '1 = 1'): array {
+            try {
+                $r = Db::one("SELECT COUNT(*) AS n, MIN($col) AS a, MAX($col) AS b FROM $table WHERE $where") ?? [];
+                return ['rows' => (int) ($r['n'] ?? 0), 'from' => $r['a'] ?? null, 'to' => $r['b'] ?? null];
+            } catch (\Throwable) {
+                return ['rows' => 0, 'from' => null, 'to' => null];
+            }
+        };
+        $first = fn(string $where, array $p): ?string => Db::one("SELECT MIN(trade_date) AS d FROM market_daily WHERE $where", $p)['d'] ?? null;
+        $notes = [
+            'bist' => 'Every data kind below exists for this market. Daily bars with indicators; intraday candles are fetched on request (about 60 days of 15-minute, about 3 years of hourly). Prices in TL, optionally in USD.',
+            'crypto' => 'Price data only: daily bars and indicators of the 150 most traded Binance USDT pairs, in US dollars; Bitcoin goes back to 2011 (its days before Binance come from another exchange). No KAP, custody, broker, fund or model data.',
+            'us' => 'Price data only: daily bars and indicators of today\'s S&P 500 members and the index, in US dollars, served from 2015. Companies that left the index are missing, so long-run statistics on this market flatter the survivors. No KAP, custody, broker, fund or model data.',
+        ];
+        $markets = [];
+        foreach (\FinSent\Controllers\WorldController::markets()['markets'] as $m) {
+            $markets[] = ['market' => $m['key'], 'name' => $m['long'], 'currency' => $m['currency'], 'benchmark' => $m['benchmark'],
+                          'symbols_on_newest_day' => $m['symbols'],
+                          'daily_bars_from' => $m['key'] === 'bist' ? $first('symbol = ?', ['XU100']) : $first('source = ?', [$m['key']]),
+                          'newest_day' => $m['as_of'], 'note' => $notes[$m['key']] ?? ''];
+        }
+        $studies = [];
+        foreach (Db::all('SELECT rkey, updated_at FROM research_results') as $r) {
+            if (in_array($r['rkey'], self::STUDIES, true)) {
+                $studies[] = ['key' => $r['rkey'], 'updated_at' => $r['updated_at']];
+            }
+        }
+        $out = [
+            'markets' => $markets,
+            'borsa_istanbul_only' => [
+                'kap_disclosures' => $span('disclosures', 'published_at') + ['what' => 'company disclosures from KAP: subject, summary, class; get_kap_disclosures'],
+                'disclosure_sentiment' => ['rows' => $span('disclosure_sentiment', 'scored_at')['rows'], 'what' => 'label, score, event type and key points per disclosure, by a language model'],
+                'event_returns' => $span('event_returns', 'event_date') + ['what' => 'the stock\'s return against the index 1, 3 and 5 days after a disclosure; news_impact_study'],
+                'chart_patterns' => $span('patterns', 'trade_date') + ['what' => 'candlestick patterns, moving-average crosses, RSI extremes, band breakouts, volume spikes; get_patterns'],
+                'direction_forecasts' => $span('forecasts', 'as_of') + ['what' => 'probabilities of rising and of beating the index over 1, 5 and 20 days; weak evidence; get_forecast'],
+                'ranking_model' => $span('model_scores', 'trade_date') + ['what' => 'a walk-forward rank of the 200 most traded stocks and the basket in force; get_model_basket'],
+                'custody_takas' => $span('takas_daily', 'trade_date') + ['what' => 'who holds each stock (brokers, custodians, foreign and fund share), daily; get_takas'],
+                'broker_distribution_akd' => $span('akd_daily', 'trade_date') + ['what' => 'which exchange members bought and sold, per session and over 1, 5, 21, 63 sessions; get_akd, get_broker_trades'],
+                'funds' => $span('funds', 'returns_as_of') + ['what' => 'investment funds: holdings from their monthly KAP portfolio reports (delayed), returns, flows; the fund tools'],
+                'social_sentiment_x' => $span('social_sentiment', 'as_of') + ['what' => 'stored X sentiment summaries for some stocks; get_social_sentiment'],
+            ],
+            'studies' => ['available' => $studies, 'how' => 'get_study(key) returns the tables and the limits of each'],
+            'the_user_own' => 'saved strategies (get_saved_strategies), paper portfolios (get_paper_portfolio), alarms (list_alerts), chart drawings (get_user_drawings)',
+            'not_in_the_data' => ['financial statements and ratios (balance sheet, income, P/E)', 'order book and intraday tick data', 'intraday custody or broker distribution (licensed)',
+                                  'options and futures', 'on-chain data and funding rates for crypto', 'companies that left the S&P 500', 'analyst targets and recommendations'],
+            'which_tool' => [
+                'price, trend, levels of one asset (any market)' => 'get_price_history, get_technical_indicators, find_support_resistance',
+                'today in a market' => 'market_overview (Borsa İstanbul), get_world_market (crypto, us)',
+                'find stocks by conditions (Borsa İstanbul)' => 'screen_stocks',
+                'a simple rule tested on one asset' => 'backtest_strategy; anything richer: open_strategy_lab',
+                'news about a company' => 'get_kap_disclosures; fresh news: web_search, x_search',
+                'who holds / who bought and sold' => 'get_takas, get_akd, get_broker_trades',
+                'funds' => 'funds_overview, search_funds, get_fund, get_fund_holders, get_fund_company, analyze_fund_basket',
+                'does X predict returns? what did the scan find?' => 'get_study',
+            ],
+        ];
+        @file_put_contents($file, json_encode($out, JSON_UNESCAPED_UNICODE));
+        return $out;
+    }
+
     /** @return array<string,mixed> */
     public static function call(string $name, array $a): array
     {
@@ -156,6 +336,9 @@ final class AgentTools
             'screen_stocks' => self::screen($a),
             'backtest_strategy' => self::backtest($sym(), $a),
             'market_overview' => self::overview(),
+            'data_catalog' => self::catalog(),
+            'get_study' => self::study((string) ($a['key'] ?? ''), (string) ($a['path'] ?? '')),
+            'get_world_market' => self::worldMarket((string) ($a['market'] ?? ''), is_array($a['symbols'] ?? null) ? $a['symbols'] : []),
             'get_takas' => self::takas($sym()),
             'get_akd' => self::akd($sym(), $a),
             'get_broker_trades' => self::brokerTrades($a),
@@ -388,7 +571,7 @@ final class AgentTools
     private static function symbol(string $s): string
     {
         $s = strtoupper(trim(str_replace('.IS', '', $s)));
-        if (!preg_match('/^[A-Z0-9]{2,8}$/', $s)) {
+        if (!preg_match('/^[A-Z0-9]{2,12}$/', $s)) {            // a coin pair can be twelve characters (1000SHIBUSDT)
             throw new HttpError(400, "geçersiz sembol: $s");
         }
         return $s;

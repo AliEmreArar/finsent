@@ -33,7 +33,7 @@
   // ---------------------------------------------------------------- context
   function context() {
     const [, page = 'piyasa', a, b] = location.hash.split('/');
-    const ctx = { page };
+    const ctx = { page, market: typeof MARKET === 'string' ? MARKET : 'bist' };      // bist | crypto | us: the market selected in the sidebar
     if (page === 'hisse' && a) {
       Object.assign(ctx, { symbol: a.toUpperCase() }, window.__stock?.st || {});
       const dr = window.__draw?.summary?.() || [];
