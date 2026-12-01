@@ -134,7 +134,21 @@
     b.textContent = n || ''; b.classList.toggle('on', n > 0);
     const btn = document.getElementById('fb-btn');
     if (btn) btn.title = ME.owner ? (n ? `${n} yeni geri bildirim` : 'Geri bildirimler') : (n ? 'Mesajına yanıt var' : 'Geri bildirim yaz');
+    // people waiting to be let in: a mark on the Sistem menu item, and one line when the number grows
+    const waiting = ME.owner && ME.access ? ME.access.pending : 0;
+    const nav = document.querySelector('.sidebar nav a[data-route="sistem"]');
+    if (nav) {
+      let mark = nav.querySelector('.nav-n');
+      if (!mark) { mark = document.createElement('span'); mark.className = 'nav-n'; nav.appendChild(mark); }
+      mark.textContent = waiting || ''; mark.classList.toggle('on', waiting > 0);
+      nav.title = waiting ? `${waiting} kişi erişim bekliyor` : '';
+    }
+    if (waiting > badge.seen) toast(`${waiting} kişi erişim bekliyor · Sistem sayfasından onayla`);
+    badge.seen = waiting;
+    if (waiting !== badge.shown && document.getElementById('sh-access')) window.renderSharing(document.getElementById('y-share'));
+    badge.shown = waiting;
   }
+  badge.seen = 0; badge.shown = 0;
 
   // ---------------------------------------------------------------- who is signed in, how much is left
   function renderWho() {
@@ -147,7 +161,9 @@
     document.getElementById('who').title = ME.email;
     document.getElementById('who-menu').innerHTML = `<div class="who-mail">${esc(ME.email)}</div>
       <div class="muted small">${ME.owner ? 'Uygulamanın sahibi' : 'Davetli kullanıcı'}</div>
-      ${ME.logout ? `<a class="btn sm" href="${esc(ME.logout)}">Çıkış yap</a>` : ''}`;
+      ${ME.logout ? `<a class="btn sm" href="${esc(ME.logout)}">Çıkış yap</a>` : ME.signin === 'approval' ? '<button class="btn sm" type="button" id="who-out">Çıkış yap</button>' : ''}`;
+    const out = document.getElementById('who-out');
+    if (out) out.onclick = async () => { try { await api('/giris/cik', { method: 'POST', body: '{}' }); } catch { /* the session is gone either way */ } location.reload(); };
   }
 
   async function refresh() {
@@ -163,27 +179,89 @@
   window.addEventListener('finsent:llm', () => { refresh(); });
 
   // ---------------------------------------------------------------- the owner's view of sharing (Sistem page)
+  const STATUS = { approved: ['İçeride', 'pos'], pending: ['Onay bekliyor', 'acc'], blocked: ['Engelli', 'neg'] };
+  const copy = async (text, done) => {
+    try { await navigator.clipboard.writeText(text); toast(done); } catch { window.prompt('Kopyala:', text); }
+  };
+
   window.renderSharing = async (host) => {
-    if (!ME.owner) return;
-    host.innerHTML = `<div class="card" style="margin-top:16px"><div class="card-head"><h2>Paylaşım</h2>
-      <span class="hint">${ME.shared ? 'Bu, davetlilerin gördüğü yayın kopyası' : 'Davet ettiğin kişiler ve kullanımları'}</span></div><div id="sh-body">${skel(120)}</div></div>`;
-    let r;
-    try { r = await api('/users'); } catch (e) { $('#sh-body', host).innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
-    const guests = r.users.filter((u) => !u.is_owner);
-    const rows = r.users.map((u) => `<tr><td>${esc(u.email)}${u.is_owner ? ' <span class="pill acc">sen</span>' : ''}</td>
-      <td class="muted">${fdate(u.first_seen)}</td><td>${fdate(u.last_seen, true)}</td>
-      <td class="num">${num(u.llm_today, 0)}${u.is_owner ? '' : ` / ${num(r.limits.per_guest, 0)}`}</td><td class="num">${num(u.llm_week, 0)}</td>
-      <td class="num">${num(u.portfolios, 0)}</td><td class="num">${num(u.strategies, 0)}</td><td class="num">${num(u.messages, 0)}</td></tr>`).join('');
+    if (!ME.owner || !host) return;
+    if (!host.firstChild) {
+      host.innerHTML = `<div class="card" style="margin-top:16px"><div class="card-head"><h2>Paylaşım</h2>
+        <span class="hint">${ME.shared ? 'Bu, davetlilerin gördüğü yayın kopyası' : 'Davet ettiğin kişiler ve kullanımları'}</span></div><div id="sh-body">${skel(160)}</div></div>`;
+    }
+    let u, a;
+    try { [u, a] = await Promise.all([api('/users'), api('/access')]); } catch (e) { $('#sh-body', host).innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    ME.access = { pending: a.pending.length }; badge.shown = a.pending.length; badge.seen = Math.max(badge.seen, a.pending.length);
+    const approval = a.signin !== 'access';      // people are let in by the owner's approval (at home: that is the default of the shared copy)
+
+    // one row per person: what the door knows (approval sign-in) joined with what they use
+    const rows = new Map();
+    for (const p of a.people) rows.set(p.email, { email: p.email, name: p.name, status: p.status, devices: p.devices, last: p.last_seen });
+    for (const x of u.users) rows.set(x.email, { ...(rows.get(x.email) || { email: x.email }), ...x, last: x.last_seen || rows.get(x.email)?.last });
+    const people = [...rows.values()];
+    const guests = people.filter((x) => !x.is_owner);
+    const known = new Set(a.people.filter((p) => p.status === 'approved').map((p) => p.email));
+
+    const pending = a.pending.map((r) => `<div class="acc-req" data-id="${Number(r.id)}">
+        <div><div><b>${esc(r.name || r.email)}</b> <span class="muted">${esc(r.email)}</span></div>
+          <div class="muted small">${esc(r.device || '')} · ${fdate(r.created_at, true)}${r.ip ? ` · ${esc(r.ip)}` : ''}</div>
+          ${known.has(r.email) ? '<div class="note" style="color:var(--accent-text)">Bu adres zaten içeride: yeni bir cihaz olabilir. Kodu arkadaşına sormadan onaylama.</div>' : ''}</div>
+        <div class="acc-code num" title="Arkadaşının ekranındaki doğrulama kodu">${esc(r.code)}</div>
+        <div class="acc-act"><button class="btn sm primary" type="button" data-do="approve">Onayla</button>
+          <button class="btn sm" type="button" data-do="deny">Reddet</button><button class="btn sm" type="button" data-do="block" title="Reddet ve bu adresten gelen istekleri bir daha gösterme">Engelle</button></div></div>`).join('');
+
+    const invite = !approval ? '' : `<div class="acc-invite">
+        <div><div class="l">Davet bağlantısı</div>
+          ${a.invite.link ? `<div class="acc-link">${esc(a.invite.link)}</div>`
+            : `<div class="acc-link">Davet kodu: <b>${esc(a.invite.code)}</b></div><div class="note">Paylaşım başlayınca bağlantı burada görünür (paylasim.bat).</div>`}
+          <div class="note">${a.mail.configured && a.mail.to.length ? `Bu bağlantıyı kullanan biri erişim istediğinde ${esc(a.mail.to.join(', '))} adresine e-posta gelir; oradan ya da buradan onaylarsın.`
+            : 'E-posta ayarlı değil: istekler yalnızca burada görünür (.env: RESEND_API_KEY ve FINSENT_OWNER_EMAILS).'}</div></div>
+        <div class="acc-act">${a.invite.link ? '<button class="btn sm" type="button" id="sh-copy">Bağlantıyı kopyala</button>' : ''}
+          ${a.invite.fixed ? '' : '<button class="btn sm" type="button" id="sh-rotate" title="Eski bağlantıyla artık yeni istek yapılamaz; içeride olanlar etkilenmez">Kodu yenile</button>'}
+          ${a.address && a.mail.to.length ? '<button class="btn sm" type="button" id="sh-owner" title="Paylaşılan adreste sahip olarak oturum açmak için tek kullanımlık bağlantı">Kendi giriş bağlantım</button>' : ''}</div></div>`;
+
+    const table = people.length ? `<div class="tbl-wrap"><table class="tbl wt sh-tbl"><thead><tr><th>Kişi</th>${approval ? '<th>Durum</th><th class="num">Cihaz</th>' : ''}<th>Son giriş</th>
+        <th class="num">YZ bugün</th><th class="num">YZ 7 gün</th><th class="num">Portföy</th><th class="num">Strateji</th><th class="num">Mesaj</th>${approval ? '<th></th>' : ''}</tr></thead><tbody>
+        ${people.map((x) => { const [st, cls] = STATUS[x.status] || ['', '']; return `<tr data-email="${esc(x.email)}">
+          <td>${x.name ? `${esc(x.name)} <span class="muted small">${esc(x.email)}</span>` : esc(x.email)}${x.is_owner ? ' <span class="pill acc">sen</span>' : ''}</td>
+          ${approval ? `<td>${st ? `<span class="pill ${cls}">${st}</span>` : ''}</td><td class="num">${x.devices === undefined ? '' : num(x.devices, 0)}</td>` : ''}
+          <td>${x.last ? fdate(x.last, true) : '<span class="muted">–</span>'}</td>
+          <td class="num">${num(x.llm_today || 0, 0)}${x.is_owner ? '' : ` / ${num(u.limits.per_guest, 0)}`}</td><td class="num">${num(x.llm_week || 0, 0)}</td>
+          <td class="num">${num(x.portfolios || 0, 0)}</td><td class="num">${num(x.strategies || 0, 0)}</td><td class="num">${num(x.messages || 0, 0)}</td>
+          ${approval ? `<td class="num">${x.is_owner || !x.status ? '' : x.status === 'blocked' ? '<button class="btn sm" type="button" data-person="unblock">Engeli kaldır</button>'
+            : `<button class="btn sm" type="button" data-person="block" title="${x.status === 'approved' ? 'Oturumları hemen sonlanır' : 'Bu adresten gelen istekler bir daha gösterilmez'}">${x.status === 'approved' ? 'Erişimi kaldır' : 'Engelle'}</button>`}</td>` : ''}</tr>`; }).join('')}
+        </tbody></table></div>` : `<div class="empty">Henüz kimse giriş yapmadı. Kurulum: docs/paylasim.md</div>`;
+
     $('#sh-body', host).innerHTML = `<div class="stats" style="margin-bottom:14px">
-        <div class="stat"><div class="l">Giriş yapan davetli</div><div class="v num">${num(guests.length, 0)}</div></div>
-        <div class="stat"><div class="l">Davetlilerin bugünkü yapay zekâ kullanımı</div><div class="v num">${num(r.guests_today, 0)} <span class="muted small">/ ${num(r.limits.all_guests, 0)}</span></div></div>
-        <div class="stat"><div class="l">Senin bugünkü kullanımın</div><div class="v num">${num(r.owner_today, 0)}</div></div>
+        <div class="stat"><div class="l">İçerideki davetli</div><div class="v num">${num(approval ? guests.filter((x) => x.status === 'approved').length : guests.length, 0)}</div></div>
+        <div class="stat"><div class="l">Davetlilerin bugünkü yapay zekâ kullanımı</div><div class="v num">${num(u.guests_today, 0)} <span class="muted small">/ ${num(u.limits.all_guests, 0)}</span></div></div>
+        <div class="stat"><div class="l">Senin bugünkü kullanımın</div><div class="v num">${num(u.owner_today, 0)}</div></div>
         <div class="stat"><div class="l">Yeni geri bildirim</div><div class="v num">${num(ME.feedback.new, 0)}</div><div class="d"><a href="#" id="sh-fb">Geri bildirimleri aç →</a></div></div></div>
-      ${r.users.length ? `<div class="tbl-wrap"><table class="tbl wt"><thead><tr><th>E-posta</th><th>İlk giriş</th><th>Son giriş</th><th class="num">YZ bugün</th><th class="num">YZ 7 gün</th>
-        <th class="num">Portföy</th><th class="num">Strateji</th><th class="num">Mesaj</th></tr></thead><tbody>${rows}</tbody></table></div>`
-        : '<div class="empty">Paylaşılan adresten henüz kimse giriş yapmadı. Kurulum ve davet adımları: docs/paylasim.md</div>'}
-      <p class="note" style="margin:12px 0 0">Kimin girebileceğini Cloudflare'deki erişim politikası belirler; burada yalnızca giriş yapmış olanlar görünür. Kişi başı günlük yapay zekâ kotası ${num(r.limits.per_guest, 0)} çağrıdır.</p>`;
+      ${invite}
+      <div id="sh-access">${pending ? `<h3 class="dlg-h3" style="margin-top:16px">Erişim bekleyenler</h3>${pending}` : ''}</div>
+      <h3 class="dlg-h3" style="margin-top:16px">Kişiler</h3>${table}
+      <p class="note" style="margin:12px 0 0">${approval ? 'Onay bir cihazı içeri alır; yeni bir telefon ya da bilgisayar yeniden ister. Kişi başı günlük yapay zekâ kotası '
+        : 'Kimin girebileceğini Cloudflare\'deki erişim politikası belirler; burada yalnızca giriş yapmış olanlar görünür. Kişi başı günlük yapay zekâ kotası '}${num(u.limits.per_guest, 0)} çağrıdır.</p>`;
+
+    const again = () => window.renderSharing(host);
     $('#sh-fb', host).onclick = (e) => { e.preventDefault(); openFeedback(); };
+    const act = async (path, body, done) => { try { await api(path, { method: 'POST', body: JSON.stringify(body) }); if (done) toast(done); } catch (e) { toast(e.message); } again(); };
+    host.querySelectorAll('.acc-req [data-do]').forEach((b) => (b.onclick = () => {
+      const id = b.closest('.acc-req').dataset.id;
+      b.disabled = true;
+      act(`/access/requests/${id}`, { action: b.dataset.do }, b.dataset.do === 'approve' ? 'İçeri alındı' : b.dataset.do === 'block' ? 'Engellendi' : 'Reddedildi');
+    }));
+    host.querySelectorAll('[data-person]').forEach((b) => (b.onclick = () => {
+      const email = b.closest('tr').dataset.email;
+      if (b.dataset.person === 'block' && !window.confirm(`${email} adresinin erişimi kaldırılsın mı? Açık oturumları hemen sonlanır.`)) return;
+      act('/access/people', { email, action: b.dataset.person }, b.dataset.person === 'block' ? 'Erişim kaldırıldı' : 'Engel kaldırıldı: yeniden isteyebilir');
+    }));
+    const c = host.querySelector('#sh-copy'); if (c) c.onclick = () => copy(a.invite.link, 'Davet bağlantısı kopyalandı');
+    const r = host.querySelector('#sh-rotate'); if (r) r.onclick = () => { if (window.confirm('Davet kodu yenilensin mi? Eski bağlantıyla artık yeni istek yapılamaz; içeride olanlar etkilenmez.')) act('/access/invite', {}, 'Davet kodu yenilendi'); };
+    const o = host.querySelector('#sh-owner'); if (o) o.onclick = async () => {
+      try { const x = await api('/access/owner-link', { method: 'POST', body: '{}' }); copy(x.url, `Giriş bağlantın kopyalandı (${x.minutes} dakika geçerli, bir kez kullanılır)`); } catch (e) { toast(e.message); }
+    };
   };
 
   // ---------------------------------------------------------------- start

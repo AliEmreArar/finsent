@@ -2,9 +2,15 @@
 
 declare(strict_types=1);
 
+// Warnings and notices go to the log, never into a response: printed there they would break the
+// headers that follow (cookies, JSON) and show file paths to whoever is asking.
+ini_set('display_errors', '0');
+ini_set('log_errors', '1');
+
 require dirname(__DIR__) . '/vendor/autoload.php';
 
 use FinSent\Auth;
+use FinSent\Controllers\AccessController;
 use FinSent\Controllers\AccountController;
 use FinSent\Controllers\AkdController;
 use FinSent\Controllers\AlertController;
@@ -49,9 +55,37 @@ if ($path === '/assets/strategy/sandbox.js') {
     return;
 }
 
-// Who is asking. At home nobody signs in; on a shared copy every request must carry the token
-// Cloudflare Access signs for an invited person, and a request that changes something must come
-// from the app's own pages.
+// The doors of a copy that lets people in by the owner's approval: asking to be let in, waiting,
+// and the two pages the owner opens from their mail. These are the only things such a copy does
+// for somebody who is not signed in.
+if (Auth::mode() === 'approval') {
+    try {
+        if ($path === '/api/giris/iste' && $method === 'POST') {
+            Auth::checkOrigin($method);
+            Http::json(AccessController::request());
+            return;
+        }
+        if ($path === '/api/giris/durum' && $method === 'GET') {
+            Http::json(AccessController::status());
+            return;
+        }
+        if (preg_match('#^/(onay|gir)/(\d{1,18})\.([a-f0-9]{64})$#', $path, $m) && in_array($method, ['GET', 'POST'], true)) {
+            $m[1] === 'onay' ? AccessController::approvalPage($method, (int) $m[2], $m[3]) : AccessController::ownerPage($method, (int) $m[2], $m[3]);
+            return;
+        }
+    } catch (HttpError $e) {
+        Http::json(['error' => $e->getMessage()], $e->status);
+        return;
+    } catch (\Throwable $e) {
+        error_log('[finsent] sign-in: ' . $e);
+        Http::json(['error' => 'internal error'], 500);
+        return;
+    }
+}
+
+// Who is asking. At home nobody signs in; on a shared copy every request must come from someone
+// who was let in (a session the owner approved, or the token Cloudflare Access signs), and a
+// request that changes something must come from the app's own pages.
 $isApi = str_starts_with($path, '/api/');
 try {
     Auth::boot();
@@ -61,6 +95,11 @@ try {
 } catch (HttpError $e) {
     if ($isApi) {
         Http::json(['error' => $e->getMessage()], $e->status);
+    } elseif ($e->status === 401 && Auth::mode() === 'approval') {
+        // not signed in: the one page a stranger gets, where they ask to be let in
+        header('Content-Type: text/html; charset=utf-8');
+        header('Cache-Control: no-store');
+        readfile(__DIR__ . '/giris.html');
     } else {
         http_response_code($e->status);
         header('Content-Type: text/html; charset=utf-8');
@@ -104,6 +143,13 @@ $router->get('/api/feedback', [FeedbackController::class, 'list']);
 $router->post('/api/feedback', [FeedbackController::class, 'create']);
 $router->post('/api/feedback/seen', [FeedbackController::class, 'seen']);
 $router->post('/api/feedback/{id}', [FeedbackController::class, 'update']);
+// who waits to be let in and who is in (owner), and ending one's own session
+$router->get('/api/access', [AccessController::class, 'overview']);
+$router->post('/api/access/requests/{id}', [AccessController::class, 'decide']);
+$router->post('/api/access/people', [AccessController::class, 'person']);
+$router->post('/api/access/invite', [AccessController::class, 'rotate']);
+$router->post('/api/access/owner-link', [AccessController::class, 'ownerLink']);
+$router->post('/api/giris/cik', [AccessController::class, 'signOut']);
 $router->get('/api/overview', [OverviewController::class, 'overview']);
 $router->get('/api/pipeline', [OverviewController::class, 'pipeline']);
 $router->get('/api/market-summary', [OverviewController::class, 'market']);

@@ -6,6 +6,7 @@ namespace FinSent\Controllers;
 
 use FinSent\Auth;
 use FinSent\Db;
+use FinSent\SignIn;
 use FinSent\Usage;
 
 /** The visitor's own view of the session, and the owner's view of who the app is shared with. */
@@ -27,7 +28,9 @@ final class AccountController
             'email' => $email !== '' ? $email : null,
             'owner' => Auth::isOwner(),
             'shared' => $shared,
-            'logout' => Auth::required() ? '/cdn-cgi/access/logout' : null,
+            'signin' => Auth::mode(),                                                     // none | approval | access
+            'logout' => Auth::mode() === 'access' ? '/cdn-cgi/access/logout' : null,      // approval: POST /api/giris/cik
+            'access' => Auth::isOwner() ? ['pending' => SignIn::pendingCount()] : null,   // people waiting to be let in
             'version' => self::version(),
             'llm' => Usage::status(),
             'feedback' => FeedbackController::counts(),

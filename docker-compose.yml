@@ -4,9 +4,10 @@
 #   mlflow            http://localhost:5000
 #   mysql             localhost:3307          (finsent / finsent)
 #   s3 (SeaweedFS)    http://localhost:8333   (S3 API; finsent / finsent-dev-secret)
-# Sharing with invited people (profile "share", started by paylasim.bat / paylasim.sh; docs/paylasim.md):
+# Sharing with invited people (started by paylasim.bat / paylasim.sh; docs/paylasim.md):
 #   web-public        http://127.0.0.1:8090   (the published copy; answers only signed-in requests)
-#   tunnel            the outbound connection to Cloudflare that makes web-public reachable
+#   tunnel            the outbound connection to Cloudflare that makes web-public reachable (your own domain)
+#   tunnel-quick      the same without an account or a domain: a temporary trycloudflare.com address
 name: finsent
 
 x-common-env: &common-env
@@ -98,16 +99,21 @@ services:
   # The published copy of the web app. It serves the code in the release folder (.release: a git
   # worktree at the published commit, moved forward by "paylasim yayinla"), so half-finished work
   # in this folder never reaches the people the app is shared with. It shares the database with
-  # `web`, but answers nothing without the token Cloudflare Access signs for an invited person
-  # (FINSENT_REQUIRE_LOGIN). Reachable from outside only through the tunnel; on this machine it
+  # `web`, but answers nothing to somebody who was not let in (FINSENT_REQUIRE_LOGIN): by the
+  # owner's approval (FINSENT_SIGNIN=approval, the default) or through Cloudflare Access
+  # (FINSENT_SIGNIN=access). Reachable from outside only through a tunnel; on this machine it
   # listens on 127.0.0.1:8090 for the self-check of the start script.
   web-public:
-    profiles: ["share"]
+    profiles: ["share", "share-quick"]
     build: ./backend
     environment:
       <<: *common-env
       FINSENT_RESOURCES: /var/www/resources
       FINSENT_REQUIRE_LOGIN: "1"
+      FINSENT_SIGNIN: ${FINSENT_SIGNIN:-approval}
+      FINSENT_INVITE_CODE: ${FINSENT_INVITE_CODE:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      FINSENT_MAIL_FROM: ${FINSENT_MAIL_FROM:-}
       FINSENT_ACCESS_TEAM: ${FINSENT_ACCESS_TEAM:-}
       FINSENT_ACCESS_AUD: ${FINSENT_ACCESS_AUD:-}
       FINSENT_OWNER_EMAILS: ${FINSENT_OWNER_EMAILS:-}
@@ -123,10 +129,21 @@ services:
       mysql: {condition: service_healthy}
     restart: unless-stopped
 
-  # Cloudflare Tunnel: an outbound connection from this machine to Cloudflare, so no port is opened
-  # on the router. The tunnel's route (a hostname -> http://web-public:80) and the Access
-  # application that decides who may sign in live in the Cloudflare dashboard; the token that
-  # lets this container run the tunnel comes from .env and is never printed.
+  # Cloudflare Quick Tunnel: no account, no domain. An outbound connection that gives the published
+  # copy a temporary https://….trycloudflare.com address. Cloudflare offers it for trying things
+  # out: the address changes on every start and there is no uptime promise. No restart policy on
+  # purpose: a silent restart would silently change the address.
+  tunnel-quick:
+    profiles: ["share-quick"]
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate --url http://web-public:80
+    depends_on:
+      web-public: {condition: service_started}
+
+  # Cloudflare Tunnel on a domain of your own: an outbound connection from this machine to
+  # Cloudflare, so no port is opened on the router. The tunnel's route (a hostname ->
+  # http://web-public:80) lives in the Cloudflare dashboard; the token that lets this container
+  # run the tunnel comes from .env and is never printed.
   tunnel:
     profiles: ["share"]
     image: cloudflare/cloudflared:latest

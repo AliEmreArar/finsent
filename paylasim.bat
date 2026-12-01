@@ -9,18 +9,22 @@ rem   paylasim.bat baslat       start sharing; starts the app first when it is n
 rem   paylasim.bat yayinla      publish the newest main to the people the app is shared with
 rem   paylasim.bat yayinla REF  publish another commit, branch or tag
 rem   paylasim.bat durdur       stop sharing (the app at home keeps running)
-rem   paylasim.bat durum        what is running and which version is published
+rem   paylasim.bat durum        what is running, the link to hand out, who waits
 rem
-rem Two things run while sharing is on (docker compose profile "share"):
-rem   web-public  the published copy of the app. It serves the code in .release (a git worktree
-rem               at the published commit) and answers only requests signed by Cloudflare Access.
-rem   tunnel      the outbound connection to Cloudflare that makes web-public reachable.
-rem Before the tunnel starts, and after every publish, the script checks the promise sharing
-rem rests on: without a sign-in the published copy answers nothing. If it ever does, sharing stops.
+rem What runs while sharing is on:
+rem   web-public    the published copy of the app. It serves the code in .release (a git worktree
+rem                 at the published commit) and answers nothing to somebody who was not let in.
+rem   tunnel        with CLOUDFLARE_TUNNEL_TOKEN in .env: a Cloudflare Tunnel on your own domain.
+rem   tunnel-quick  without it: a Cloudflare Quick Tunnel. No account, no domain, but a temporary
+rem                 address that changes on every start.
+rem Before a tunnel starts, and after every publish, the script checks the promise sharing rests
+rem on: without a sign-in the published copy answers nothing. If it ever does, sharing stops.
 cd /d "%~dp0"
 
 set "REL=.release"
 set "LOCAL=http://127.0.0.1:8090"
+set "ALL=--profile share --profile share-quick"
+set "CLI=docker compose %ALL% exec -T web-public php /var/www/html/src/cli.php"
 set "CMD=%~1"
 set "REF=%~2"
 set "MENU="
@@ -65,18 +69,30 @@ if errorlevel 1 exit /b 1
 call :release
 if errorlevel 1 goto :fail
 echo Yayın kopyası başlatılıyor...
-docker compose --profile share up -d web-public
+docker compose %ALL% up -d web-public
 if errorlevel 1 goto :compose_failed
 call :closed
 if errorlevel 1 goto :fail
+if defined NAMED goto :start_named
+
+echo Geçici bağlantı açılıyor...
+docker compose --profile share-quick up -d tunnel-quick
+if errorlevel 1 goto :compose_failed
+call :quick_address
+if errorlevel 1 goto :fail
+goto :started
+
+:start_named
 echo Tünel başlatılıyor...
 docker compose --profile share up -d tunnel
 if errorlevel 1 goto :compose_failed
+
+:started
 echo.
 echo Paylaşım açık.
-call :address
+call :link
 call :version
-echo Bağlantının kurulduğunu görmek için: paylasim.bat durum
+if not defined NAMED echo Bu adres geçicidir: paylaşım her yeniden başladığında değişir ve içeridekilerin yeniden onay alması gerekir.
 goto :done
 
 rem ------------------------------------------------------------------ publish
@@ -99,7 +115,7 @@ if errorlevel 1 (
   goto :fail
 )
 rem A version from before sharing existed has no sign-in layer: it would answer everybody.
-git cat-file -e "%REF%:backend/src/Auth.php" 2>nul
+git cat-file -e "%REF%:backend/src/SignIn.php" 2>nul
 if errorlevel 1 (
   echo %REF% sürümünde giriş katmanı yok; yayınlanmadı.
   echo Paylaşım değişikliklerini içeren bir sürüm seç ya da önce onları main'e birleştir.
@@ -127,14 +143,17 @@ goto :done
 
 rem ------------------------------------------------------------------ stop
 :durdur
-docker compose --profile share stop tunnel web-public
+rem a temporary address dies with its tunnel: forget it, so no link to it is handed out
+call :quick_running
+if not errorlevel 1 %CLI% public-url - >nul 2>&1
+docker compose %ALL% stop tunnel tunnel-quick web-public
 if errorlevel 1 goto :compose_failed
 echo Paylaşım durduruldu. Ev kopyası çalışmaya devam ediyor: http://localhost:8080
 goto :done
 
 rem ------------------------------------------------------------------ status
 :durum
-docker compose --profile share ps tunnel web-public
+docker compose %ALL% ps tunnel tunnel-quick web-public
 echo.
 call :running
 if errorlevel 1 (
@@ -144,14 +163,23 @@ if errorlevel 1 (
 )
 call :closed
 if errorlevel 1 goto :fail
-echo Yayın kopyası giriş istemeyen isteklere kapalı: tamam.
+echo Yayın kopyası giriş yapmamış isteklere kapalı: tamam.
+call :quick_running
+if not errorlevel 1 (
+  echo Geçici bağlantı açık.
+  goto :durum_rest
+)
 docker compose --profile share logs --tail 200 tunnel 2>nul | findstr /c:"Registered tunnel connection" >nul
 if errorlevel 1 (
-  echo Tünel henüz Cloudflare'e bağlanmamış görünüyor. Günlüğü: docker compose --profile share logs --tail 30 tunnel
+  echo Tünel Cloudflare'e bağlı görünmüyor. Günlüğü: docker compose --profile share logs --tail 30 tunnel
 ) else (
   echo Tünel Cloudflare'e bağlı.
 )
-call :address
+:durum_rest
+call :link
+set "WAIT="
+for /f %%n in ('%CLI% pending 2^>nul') do set "WAIT=%%n"
+if defined WAIT if not "%WAIT%"=="0" echo Erişim bekleyen: %WAIT% kişi. Onaylamak için uygulamada Sistem sayfası.
 call :version
 where git >nul 2>&1
 if errorlevel 1 goto :done
@@ -163,27 +191,46 @@ if defined AHEAD if not "%AHEAD%"=="0" echo main'de yayınlanmamış %AHEAD% de�
 goto :done
 
 rem ================================================================== helpers
-rem The three values sharing cannot run without, read from .env without ever printing them.
+rem What .env says about sharing, read without ever printing a value.
+rem   NAMED   defined when a tunnel token is set (your own domain); otherwise a temporary address
 :settings
 if not exist ".env" (
   echo .env dosyası yok. Önce finsent.bat ile uygulamayı bir kez aç.
   exit /b 1
 )
-set "MISSING="
+set "NAMED="
 call :has CLOUDFLARE_TUNNEL_TOKEN
+if not errorlevel 1 set "NAMED=1"
+findstr /r /b /c:"FINSENT_SIGNIN=access" .env >nul 2>&1
+if errorlevel 1 goto :settings_approval
+
+rem sign-in left to Cloudflare Access: the tunnel and the two Access values are needed
+set "MISSING="
+if not defined NAMED set "MISSING= CLOUDFLARE_TUNNEL_TOKEN"
 call :has FINSENT_ACCESS_TEAM
+if errorlevel 1 set "MISSING=%MISSING% FINSENT_ACCESS_TEAM"
 call :has FINSENT_ACCESS_AUD
+if errorlevel 1 set "MISSING=%MISSING% FINSENT_ACCESS_AUD"
 if not defined MISSING exit /b 0
-echo .env dosyasında şu değerler boş:%MISSING%
-echo Nereden alınacakları docs\paylasim.md içinde adım adım yazılı.
+echo .env dosyasında FINSENT_SIGNIN=access yazıyor ama şu değerler boş:%MISSING%
+echo Nereden alınacakları docs\paylasim.md içinde yazılı.
 exit /b 1
 
-:has
-findstr /r /b /c:"%~1=[^ #]" .env >nul 2>&1
-if errorlevel 1 set "MISSING=%MISSING% %~1"
+:settings_approval
+call :has FINSENT_OWNER_EMAILS
+if errorlevel 1 echo Not: .env içinde FINSENT_OWNER_EMAILS boş. Onay e-postası gönderilemez; istekleri evdeki uygulamadan, Sistem sayfasından onaylarsın.
+call :has RESEND_API_KEY
+if errorlevel 1 echo Not: .env içinde RESEND_API_KEY boş. Onay istekleri e-postayla gelmez; yalnızca uygulamadaki Sistem sayfasında görünür.
+if defined NAMED call :has FINSENT_PUBLIC_URL
+if defined NAMED if errorlevel 1 echo Not: .env içinde FINSENT_PUBLIC_URL boş. Alan adındaki adresi oraya yaz; davet bağlantısı ve e-postalardaki bağlantılar onu kullanır.
 exit /b 0
 
-rem The published copy of the code: a git worktree in .release, created at origin/main the first time.
+rem errorlevel 0 when .env has a non-empty value for %1
+:has
+findstr /r /b /c:"%~1=[^ #]" .env >nul 2>&1
+exit /b %errorlevel%
+
+rem The published copy of the code: a git worktree in .release, created the first time.
 :release
 if exist "%REL%\.git" goto :release_check
 where git >nul 2>&1
@@ -195,7 +242,7 @@ echo Yayın kopyası hazırlanıyor: %REL%
 set "AT=%REF%"
 if "%AT%"=="" set "AT=origin/main"
 git fetch --quiet origin
-git cat-file -e "%AT%:backend/src/Auth.php" 2>nul
+git cat-file -e "%AT%:backend/src/SignIn.php" 2>nul
 if errorlevel 1 (
   echo %AT% sürümünde henüz giriş katmanı yok: paylaşım değişiklikleri main'e birleştirilmemiş.
   echo Birleştirdikten sonra yeniden dene. Denemek için başka bir sürüm de yayınlanabilir: paylasim.bat yayinla DAL
@@ -207,7 +254,7 @@ if errorlevel 1 (
   exit /b 1
 )
 :release_check
-if exist "%REL%\backend\src\Auth.php" exit /b 0
+if exist "%REL%\backend\src\SignIn.php" exit /b 0
 echo Yayın kopyasındaki sürümde giriş katmanı yok; paylaşım başlatılmadı.
 echo Güncel sürümü yayınla: paylasim.bat yayinla
 exit /b 1
@@ -215,8 +262,15 @@ exit /b 1
 rem errorlevel 0 when the published copy is running
 :running
 set "UP="
-for /f %%i in ('docker compose --profile share ps --status running -q web-public 2^>nul') do set "UP=%%i"
+for /f %%i in ('docker compose %ALL% ps --status running -q web-public 2^>nul') do set "UP=%%i"
 if defined UP exit /b 0
+exit /b 1
+
+rem errorlevel 0 when the temporary tunnel is running
+:quick_running
+set "QUP="
+for /f %%i in ('docker compose --profile share-quick ps --status running -q tunnel-quick 2^>nul') do set "QUP=%%i"
+if defined QUP exit /b 0
 exit /b 1
 
 rem The promise: without a sign-in the published copy answers nothing (HTTP 401). Anything else
@@ -233,18 +287,40 @@ if %tries% geq 45 goto :closed_bad
 ping -n 3 127.0.0.1 >nul
 goto :closed_wait
 :closed_bad
-docker compose --profile share stop tunnel web-public >nul 2>&1
+docker compose %ALL% stop tunnel tunnel-quick web-public >nul 2>&1
 echo.
 if "%CODE%"=="200" echo UYARI: Yayın kopyası giriş istemeden yanıt verdi. Paylaşım durduruldu.
 if "%CODE%"=="503" echo Yayın kopyası ayarlarını kabul etmedi: FINSENT_ACCESS_TEAM ya da FINSENT_ACCESS_AUD hatalı. Paylaşım durduruldu.
-if "%CODE%"=="000" echo Yayın kopyası yanıt vermedi. Paylaşım durduruldu. Günlüğü: docker compose --profile share logs --tail 30 web-public
+if "%CODE%"=="000" echo Yayın kopyası yanıt vermedi. Paylaşım durduruldu. Günlüğü: docker compose %ALL% logs --tail 30 web-public
 if not "%CODE%"=="200" if not "%CODE%"=="503" if not "%CODE%"=="000" echo Yayın kopyası beklenmeyen yanıt verdi: HTTP %CODE%. Paylaşım durduruldu.
 exit /b 1
 
-:address
-set "URL="
-for /f "usebackq tokens=1,* delims==" %%a in (`findstr /b /c:"FINSENT_PUBLIC_URL=" .env 2^>nul`) do set "URL=%%b"
-if defined URL echo Adres: %URL%
+rem The temporary tunnel prints its address in its log. It is read there and recorded in the app,
+rem so the invite link and the links in the owner's mail point at it.
+:quick_address
+set /a tries=0
+:quick_wait
+set "ADDR="
+for /f "delims=" %%u in ('docker compose --profile share-quick logs --no-log-prefix tunnel-quick 2^>^&1 ^| %CLI% tunnel-url 2^>nul') do set "ADDR=%%u"
+if defined ADDR exit /b 0
+set /a tries+=1
+if %tries% geq 30 goto :quick_bad
+ping -n 3 127.0.0.1 >nul
+goto :quick_wait
+:quick_bad
+echo Geçici bağlantı kurulamadı (internet bağlantısı ya da Cloudflare). Günlüğü: docker compose --profile share-quick logs --tail 30 tunnel-quick
+docker compose --profile share-quick stop tunnel-quick >nul 2>&1
+exit /b 1
+
+rem The link to hand out (the address with the invite code); also put on the clipboard.
+:link
+set "LINK="
+for /f "delims=" %%u in ('%CLI% invite-link 2^>nul') do set "LINK=%%u"
+if not defined LINK exit /b 0
+echo Arkadaşlarına vereceğin bağlantı:
+echo   %LINK%
+echo %LINK%| clip >nul 2>&1
+if not errorlevel 1 echo (panoya kopyalandı)
 exit /b 0
 
 :version

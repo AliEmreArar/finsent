@@ -448,5 +448,44 @@ check('feedback keeps only the fields it knows from the page\'s description', fu
     eq(mb_strlen($c(['market' => str_repeat('a', 500)])['market']), 12);
 });
 
+// ------------------------------------------------------------------ sharing: sign-in by the owner's approval
+check('sign-in: codes as people type them, names as one clean line', function () {
+    $S = \FinSent\SignIn::class;
+    eq($S::normCode(' abcd-efgh 23 '), 'ABCDEFGH23');
+    eq($S::normCode("abc\n<script>"), 'ABCSCRIPT');
+    eq($S::normCode(''), '');
+    $code = $S::newCode();
+    eq(strlen($code), 10);
+    eq(preg_match('/^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{10}$/', $code), 1);      // none of 0 O 1 I L
+    eq($S::newCode() === $code, false);
+    eq($S::showCode('040760'), '040 760');
+    eq($S::cleanName("  Ayşe \t Yılmaz \n"), 'Ayşe Yılmaz');
+    eq($S::cleanName('<b>Mehmet</b> "M"'), 'b Mehmet /b M');                 // what could be markup is gone before it is stored
+    eq($S::cleanName("a\u{0000}b\u{202E}c"), 'a b c');                        // control and direction characters too
+    eq(mb_strlen($S::cleanName(str_repeat('ş', 200))), 60);
+});
+
+check('sign-in: a device as the owner reads it in the request', function () {
+    $d = [\FinSent\SignIn::class, 'deviceLabel'];
+    eq($d('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'), 'Chrome · Android');
+    eq($d('Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1'), 'Safari · iPhone');
+    eq($d('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0'), 'Edge · Windows');
+    eq($d('Mozilla/5.0 (Macintosh; Intel Mac OS X 14.7; rv:133.0) Gecko/20100101 Firefox/133.0'), 'Firefox · Mac');
+    eq($d('Mozilla/5.0 (Linux; Android 14; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/27.0 Chrome/125.0.0.0 Mobile Safari/537.36'), 'Samsung Internet · Android');
+    eq($d('curl/8.5.0'), 'Bilinmeyen tarayıcı · bilinmeyen cihaz');
+    eq($d(''), 'Bilinmeyen tarayıcı · bilinmeyen cihaz');
+});
+
+check('sign-in: the mail to the owner is text in the app\'s colours, never the visitor\'s markup', function () {
+    $html = \FinSent\Mailer::layout('<img src=x> erişim istiyor', 'Bir "satır"', ['Ad' => '<b>Ayşe</b>', 'Kod' => '040 760'], 'İsteği aç',
+        'https://finsent.example.com/onay/7.' . str_repeat('ab', 32) . '"><script>', 'not');
+    eq(str_contains($html, '<img'), false);
+    eq(str_contains($html, '<b>Ayşe'), false);
+    eq(str_contains($html, '<script>'), false);
+    eq(str_contains($html, '&lt;b&gt;Ayşe&lt;/b&gt;'), true);
+    eq(str_contains($html, '040 760'), true);
+    eq(\FinSent\Mailer::send('not an address', 'x', 'y', 'z') !== null, true);
+});
+
 echo "\n$passed passed, $failed failed\n";
 exit($failed ? 1 : 0);

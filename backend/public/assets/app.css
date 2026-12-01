@@ -540,6 +540,16 @@ dialog.dlg::backdrop { background: rgba(0,0,0,.62); }
 .sysbar { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 70; display: none; align-items: center; gap: 12px; max-width: calc(100vw - 24px);
           padding: 8px 10px 8px 16px; border-radius: 12px; background: var(--panel-2); border: 1px solid rgba(191,138,46,.55); font-size: 13px; box-shadow: 0 14px 40px rgba(0,0,0,.55); }
 .sysbar.on { display: flex; animation: viewIn .3s var(--ease); }
+.nav-n { margin-left: auto; min-width: 18px; height: 18px; border-radius: 99px; background: var(--accent); color: #140e03; font-size: 11px; font-weight: 700; display: none; place-items: center; padding: 0 5px; }
+.nav-n.on { display: grid; }
+.acc-invite { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); }
+.acc-invite .l { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.acc-link { font-size: 13px; overflow-wrap: anywhere; margin-bottom: 6px; }
+.acc-act { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.acc-req { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 14px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
+.sh-tbl th, .sh-tbl td.num { white-space: nowrap; }
+.acc-code { font-size: 20px; font-weight: 650; letter-spacing: .04em; white-space: nowrap; }
+@media (max-width: 900px) { .acc-req { grid-template-columns: minmax(0, 1fr) auto; } .acc-req .acc-act { grid-column: 1 / -1; } .nav-n { margin-left: 0; position: absolute; transform: translate(14px, -12px); } }
 .who-wrap { position: relative; }
 .who-wrap[hidden] { display: none; }
 .who-menu { width: 250px; padding: 14px; }

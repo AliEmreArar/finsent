@@ -18,5 +18,11 @@ $n = 0;
 foreach (['alerts', 'drawings', 'strategies', 'paper_accounts', 'feedback', 'llm_usage'] as $table) {
     $n += Db::exec("DELETE FROM `$table` WHERE owner LIKE ?", [$like]);       // paper_trades go with their account (foreign key)
 }
-$n += Db::exec('DELETE FROM app_users WHERE email LIKE ?', [$like]);
+foreach (['app_users', 'access_people', 'access_requests', 'access_sessions'] as $table) {
+    try {
+        $n += Db::exec("DELETE FROM `$table` WHERE email LIKE ?", [$like]);
+    } catch (\PDOException) {
+        // the table does not exist yet on this database
+    }
+}
 echo $n, "\n";

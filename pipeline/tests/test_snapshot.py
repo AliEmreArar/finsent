@@ -94,4 +94,5 @@ def test_nothing_personal_is_published():
     from finsent import snapshot
 
     assert not snapshot.PERSONAL & set(snapshot.TABLES)
-    assert {"paper_accounts", "strategies", "feedback", "app_users", "llm_usage", "alerts", "drawings"} <= snapshot.PERSONAL
+    assert {"paper_accounts", "strategies", "feedback", "app_users", "llm_usage", "alerts", "drawings",
+            "access_people", "access_requests", "access_sessions", "app_settings"} <= snapshot.PERSONAL

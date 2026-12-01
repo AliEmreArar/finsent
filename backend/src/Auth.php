@@ -13,11 +13,14 @@ use GuzzleHttp\Client;
  *
  *  - **at home** (the default): no sign-in. Whoever reaches it is the owner. This is the copy on
  *    http://localhost:8080 that the owner develops on.
- *  - **shared** (FINSENT_REQUIRE_LOGIN=1): the copy invited people reach through Cloudflare. Every
- *    request must carry the token Cloudflare Access signs after the visitor proved their e-mail
- *    address. No valid token, no answer: the app does not rely on Cloudflare alone to keep
- *    strangers out. The e-mail in the token says whose portfolios, strategies, alarms and drawings
- *    the request may touch.
+ *  - **shared** (FINSENT_REQUIRE_LOGIN=1): the copy invited people reach. Every request must come
+ *    from someone who was let in; nobody else gets a page or a row of data. The e-mail address of
+ *    the visitor says whose portfolios, strategies, alarms and drawings the request may touch.
+ *    There are two ways of being let in (FINSENT_SIGNIN):
+ *      - `approval` (the default): the owner approves each person's device from an e-mail or from
+ *        the app (FinSent\SignIn). Needs no outside service and no domain.
+ *      - `access`: Cloudflare Access in front; every request carries the token it signs once the
+ *        visitor proved their address, and the app verifies that token itself.
  *
  * The owner's own addresses (FINSENT_OWNER_EMAILS) see the owner's data through the shared copy
  * too; everybody else is a guest with data of their own.
@@ -30,9 +33,18 @@ final class Auth
     /** @var array{email: string, owner: bool}|null */
     private static ?array $user = null;
 
+    /** none (at home) | approval | access */
+    public static function mode(): string
+    {
+        if (Config::get('FINSENT_REQUIRE_LOGIN') !== '1') {
+            return 'none';
+        }
+        return Config::get('FINSENT_SIGNIN', 'approval') === 'access' ? 'access' : 'approval';
+    }
+
     public static function required(): bool
     {
-        return Config::get('FINSENT_REQUIRE_LOGIN') === '1';
+        return self::mode() !== 'none';
     }
 
     /** Settles who this request is from, or refuses it. */
@@ -46,6 +58,14 @@ final class Auth
             self::$user = $as !== '' && filter_var($as, FILTER_VALIDATE_EMAIL) !== false
                 ? ['email' => $as, 'owner' => false]
                 : ['email' => '', 'owner' => true];
+            return;
+        }
+        if (self::mode() === 'approval') {
+            $u = SignIn::sessionUser($_COOKIE[SignIn::SESSION_COOKIE] ?? null);
+            if ($u === null) {
+                throw new HttpError(401, 'Giriş gerekli.');
+            }
+            self::$user = ['email' => $u['email'], 'owner' => in_array($u['email'], self::ownerEmails(), true)];
             return;
         }
         $issuer = AccessToken::issuer((string) Config::get('FINSENT_ACCESS_TEAM', ''));

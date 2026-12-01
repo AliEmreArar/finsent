@@ -51,7 +51,8 @@ TABLES = ["companies", "market_daily", "disclosures", "disclosure_sentiment", "e
 # Never exported: what belongs to a person. The owner's alarms and drawings, and since the app is
 # shared with invited people (docs/paylasim.md) their portfolios, strategies and messages, with
 # their e-mail addresses in the `owner` column. TABLES above is the whole list of what is published.
-PERSONAL = {"alerts", "drawings", "paper_accounts", "paper_trades", "strategies", "feedback", "app_users", "llm_usage"}
+PERSONAL = {"alerts", "drawings", "paper_accounts", "paper_trades", "strategies", "feedback", "app_users", "llm_usage",
+            "access_people", "access_requests", "access_sessions", "app_settings"}   # who was let in, their sessions, the invite code
 CHUNK = 200_000
 DATA_REPO = os.environ.get("FINSENT_DATA_REPO", "AliEmreArar/finsent")
 

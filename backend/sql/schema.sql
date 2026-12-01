@@ -470,3 +470,53 @@ CREATE TABLE IF NOT EXISTS feedback (
     KEY idx_feedback_owner (owner, created_at),
     KEY idx_feedback_status (status, created_at)
 ) ENGINE=InnoDB;
+
+-- Sign-in by the owner's approval (FinSent\SignIn): who was let in, the devices that wait, the
+-- sessions of the ones that are in. Tokens are stored as SHA-256 hashes only.
+CREATE TABLE IF NOT EXISTS access_people (
+    email      VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
+    name       VARCHAR(80) NULL,
+    status     VARCHAR(10) NOT NULL DEFAULT 'pending',     -- pending | approved | blocked
+    created_at TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    decided_at TIMESTAMP   NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS access_requests (
+    id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+    email       VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    name        VARCHAR(80)  NULL,
+    kind        VARCHAR(8)   NOT NULL DEFAULT 'guest',     -- guest: the owner lets this device in | owner: a sign-in link for the owner
+    status      VARCHAR(10)  NOT NULL DEFAULT 'pending',   -- pending | approved | used | denied | expired | ignored (blocked address) | refused (wrong invite code)
+    code        CHAR(6)      NOT NULL,                     -- shown on the waiting screen and to the owner
+    device_hash CHAR(64)     NULL,                         -- the waiting browser's token
+    link_hash   CHAR(64)     NULL,                         -- the link in the owner's mail; cleared once used
+    device      VARCHAR(120) NULL,
+    ip          VARCHAR(45)  NULL,
+    mailed_at   TIMESTAMP    NULL,
+    created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    decided_at  TIMESTAMP    NULL,
+    expires_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_access_device (device_hash),
+    KEY idx_access_req_status (status, created_at),
+    KEY idx_access_req_email (email, created_at)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS access_sessions (
+    id         BIGINT AUTO_INCREMENT PRIMARY KEY,
+    token_hash CHAR(64)     NOT NULL,
+    email      VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    device     VARCHAR(120) NULL,
+    created_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_seen  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    revoked_at TIMESTAMP    NULL,
+    UNIQUE KEY uq_access_session (token_hash),
+    KEY idx_access_session_email (email)
+) ENGINE=InnoDB;
+
+-- a few values the app keeps for itself: the invite code, the address it is published at
+CREATE TABLE IF NOT EXISTS app_settings (
+    k          VARCHAR(64) NOT NULL PRIMARY KEY,
+    v          TEXT        NOT NULL,
+    updated_at TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
