@@ -48,6 +48,8 @@ docker compose up -d --build
 docker compose exec airflow finsent seed   # veri: GitHub Release data-* (~730 MB)
 ```
 
+**Sonraki açılışlar tek adımda:** Windows'ta `finsent.bat` (çift tıkla; kullanıcının masaüstünde `FinSent` kısayolu var), Git Bash / macOS / Linux'ta `./finsent.sh`. Docker çalışmıyorsa başlatır, servisleri kaldırır, `/api/health` yanıt verince `http://localhost:8080/app.html` adresini açar. `.bat` dosyası CRLF satır sonu ister (`.gitattributes`'ta tanımlı); LF ile `goto` etiketleri bozulabilir.
+
 **Veri dağıtımı:**
 
 - Veri, GitHub Releases'ta `data-YYYY-MM-DD` etiketiyle yayınlanır (`pipeline/finsent/snapshot.py`).

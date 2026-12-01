@@ -46,6 +46,8 @@ docker compose exec airflow finsent seed          # downloads the data snapshot 
 
 On a **Linux** host, Airflow must be able to write the bind-mounted `data/` folder. Before `up`, either run `echo "AIRFLOW_UID=$(id -u)" >> .env` or run `sudo chown -R 50000:0 data`. Without one of them, `finsent seed` fails with `PermissionError: /opt/finsent/data/...`. Docker Desktop on Windows and macOS does not need either.
 
+**Opening it afterwards, in one step:** double-click `finsent.bat` on Windows, or run `./finsent.sh` in Git Bash, on macOS or on Linux. It starts Docker Desktop if it is not running, brings the services up, waits until the app answers and opens it in the browser (about a minute and a half from a cold start, a few seconds when everything is already up).
+
 Open http://localhost:8080. Everything except the live LLM features works without an API key: the agent panel, rescoring, X search and the market brief need `XAI_API_KEY`.
 
 ### Data snapshot
