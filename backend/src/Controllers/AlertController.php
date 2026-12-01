@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace FinSent\Controllers;
 
+use FinSent\Auth;
 use FinSent\Db;
 use FinSent\Http;
 use FinSent\HttpError;
@@ -12,14 +13,17 @@ use FinSent\HttpError;
  * Price / indicator alerts. Created from the UI or by the agent; evaluated by
  * POST /api/alerts/check, which the dashboard calls every minute while it is open
  * (prices: Yahoo delayed quote, cached 60 s; RSI: latest daily value).
+ * An alert belongs to whoever set it: each person sees and is told about their own.
  */
 final class AlertController
 {
     public const KINDS = ['price_above', 'price_below', 'rsi_above', 'rsi_below', 'change_above', 'change_below'];
+    private const MAX_ACTIVE = 100;
 
     /** @return array<string,mixed> */
     public static function create(string $symbol, string $kind, float $value, ?string $note = null): array
     {
+        Auth::ownerColumn('alerts');
         $symbol = Http::symbol($symbol);
         if (!in_array($kind, self::KINDS, true)) {
             throw new HttpError(400, 'kind: ' . implode('|', self::KINDS));
@@ -27,7 +31,11 @@ final class AlertController
         if (!Db::one('SELECT 1 FROM market_daily WHERE symbol = ? LIMIT 1', [$symbol])) {
             throw new HttpError(404, "$symbol bulunamadı");
         }
-        Db::exec('INSERT INTO alerts (symbol, kind, value, note) VALUES (?, ?, ?, ?)', [$symbol, $kind, $value, $note ? mb_substr($note, 0, 250) : null]);
+        if ((int) Db::one('SELECT COUNT(*) AS n FROM alerts WHERE owner = ? AND active = 1', [Auth::owner()])['n'] >= self::MAX_ACTIVE) {
+            throw new HttpError(400, 'En çok ' . self::MAX_ACTIVE . ' bekleyen alarm kurulabilir; önce birkaçını silin.');
+        }
+        Db::exec('INSERT INTO alerts (owner, symbol, kind, value, note) VALUES (?, ?, ?, ?, ?)',
+            [Auth::owner(), $symbol, $kind, $value, $note ? mb_substr($note, 0, 250) : null]);
         $id = (int) Db::pdo()->lastInsertId();
         return ['id' => $id, 'symbol' => $symbol, 'kind' => $kind, 'value' => $value, 'note' => $note, 'text' => self::describe($symbol, $kind, $value)];
     }
@@ -48,8 +56,10 @@ final class AlertController
     /** @return array<string,mixed> */
     public static function list(): array
     {
+        Auth::ownerColumn('alerts');
         $rows = Db::all('SELECT id, symbol, kind, value, note, active, created_at, triggered_at, triggered_value, seen
-                           FROM alerts WHERE active = 1 OR triggered_at > DATE_SUB(NOW(), INTERVAL 7 DAY) ORDER BY active DESC, created_at DESC LIMIT 100');
+                           FROM alerts WHERE owner = ? AND (active = 1 OR triggered_at > DATE_SUB(NOW(), INTERVAL 7 DAY))
+                          ORDER BY active DESC, created_at DESC LIMIT 100', [Auth::owner()]);
         foreach ($rows as &$r) {
             $r['text'] = self::describe($r['symbol'], $r['kind'], (float) $r['value']);
         }
@@ -66,21 +76,24 @@ final class AlertController
     /** @return array<string,mixed> */
     public static function delete(string $id): array
     {
-        Db::exec('DELETE FROM alerts WHERE id = ?', [(int) $id]);
+        Auth::ownerColumn('alerts');
+        Db::exec('DELETE FROM alerts WHERE id = ? AND owner = ?', [(int) $id, Auth::owner()]);
         return ['deleted' => (int) $id];
     }
 
     /** @return array<string,mixed> */
     public static function markSeen(): array
     {
-        Db::exec('UPDATE alerts SET seen = 1 WHERE triggered_at IS NOT NULL');
+        Auth::ownerColumn('alerts');
+        Db::exec('UPDATE alerts SET seen = 1 WHERE owner = ? AND triggered_at IS NOT NULL', [Auth::owner()]);
         return ['ok' => true];
     }
 
-    /** Evaluate active alerts; returns the ones that fired now. @return array<string,mixed> */
+    /** Evaluate the visitor's active alerts; returns the ones that fired now. @return array<string,mixed> */
     public static function check(): array
     {
-        $active = Db::all('SELECT * FROM alerts WHERE active = 1');
+        Auth::ownerColumn('alerts');
+        $active = Db::all('SELECT * FROM alerts WHERE active = 1 AND owner = ?', [Auth::owner()]);
         $fired = [];
         $quotes = [];
         foreach ($active as $a) {

@@ -293,6 +293,7 @@ CREATE TABLE IF NOT EXISTS akd_leaders (
 -- Price / indicator alerts created from the UI or by the agent; checked while the app is open.
 CREATE TABLE IF NOT EXISTS alerts (
     id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+    owner           VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '',   -- '' = the app's owner, else the guest's e-mail
     symbol          VARCHAR(12) NOT NULL,
     kind            ENUM('price_above','price_below','rsi_above','rsi_below','change_above','change_below') NOT NULL,
     value           DOUBLE      NOT NULL,
@@ -302,20 +303,24 @@ CREATE TABLE IF NOT EXISTS alerts (
     triggered_at    TIMESTAMP   NULL,
     triggered_value DOUBLE      NULL,
     seen            TINYINT(1)  NOT NULL DEFAULT 0,
-    KEY idx_alert_active (active)
+    KEY idx_alert_active (active),
+    KEY idx_alerts_owner (owner)
 ) ENGINE=InnoDB;
 
 -- Chart drawings per symbol (user and agent): trend lines, channels, Fibonacci, rectangles.
 CREATE TABLE IF NOT EXISTS drawings (
-    symbol      VARCHAR(12) NOT NULL PRIMARY KEY,
+    owner       VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+    symbol      VARCHAR(12) NOT NULL,
     payload     JSON        NOT NULL,
-    updated_at  TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    updated_at  TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (owner, symbol)
 ) ENGINE=InnoDB;
 
 -- Strategy lab: user / Grok-written strategies (JavaScript run in the browser) with their settings
 -- and the summary of the last backtest.
 CREATE TABLE IF NOT EXISTS strategies (
     id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+    owner       VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '',
     name        VARCHAR(120) NOT NULL,
     description TEXT         NULL,
     prompt      TEXT         NULL,
@@ -323,19 +328,22 @@ CREATE TABLE IF NOT EXISTS strategies (
     config      JSON         NOT NULL,
     last_result JSON         NULL,
     created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    updated_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    KEY idx_strategies_owner (owner)
 ) ENGINE=InnoDB;
 
 -- Virtual (paper) portfolios: virtual cash, trades at the latest price; positions are replayed from trades.
 CREATE TABLE IF NOT EXISTS paper_accounts (
     id           BIGINT AUTO_INCREMENT PRIMARY KEY,
+    owner        VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '',
     name         VARCHAR(120) NOT NULL,
     initial_cash DOUBLE       NOT NULL,
     fee_bps      DOUBLE       NOT NULL DEFAULT 10,
     strategy_id  BIGINT       NULL,
     model_basket TINYINT(1)   NOT NULL DEFAULT 0,   -- follows the model basket (finsent.basket_follow)
     market       VARCHAR(8)   NOT NULL DEFAULT 'bist',   -- bist (virtual TL) | crypto | us (virtual USD)
-    created_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_paper_accounts_owner (owner)
 ) ENGINE=InnoDB;
 
 -- Out-of-sample scores of the walk-forward ranking model (finsent.alpha), one row per stock and
@@ -424,4 +432,41 @@ CREATE TABLE IF NOT EXISTS fund_assets (
 CREATE TABLE IF NOT EXISTS fund_peers (
     umbrella VARCHAR(80) NOT NULL PRIMARY KEY, n INT NOT NULL,
     r1m DOUBLE NULL, r3m DOUBLE NULL, r6m DOUBLE NULL, rytd DOUBLE NULL, r1y DOUBLE NULL, r3y DOUBLE NULL, r5y DOUBLE NULL
+) ENGINE=InnoDB;
+
+-- ---------------------------------------------------------------------------------------------
+-- Sharing the app with invited people (docs/paylasim.md). Personal rows above carry an `owner`:
+-- '' for the app's owner, the signed-in e-mail for a guest.
+
+-- paid model calls per person and day: a guest has a daily allowance (FinSent\Usage)
+CREATE TABLE IF NOT EXISTS llm_usage (
+    owner VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    day   DATE        NOT NULL,
+    kind  VARCHAR(24) NOT NULL,          -- asistan | strateji | analiz | sosyal
+    calls INT         NOT NULL DEFAULT 0,
+    PRIMARY KEY (owner, day, kind)
+) ENGINE=InnoDB;
+
+-- everyone who signed in to the shared copy
+CREATE TABLE IF NOT EXISTS app_users (
+    email      VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
+    first_seen TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_seen  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+-- what they say about the app, and the owner's answer
+CREATE TABLE IF NOT EXISTS feedback (
+    id         BIGINT AUTO_INCREMENT PRIMARY KEY,
+    owner      VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+    kind       VARCHAR(12)  NOT NULL DEFAULT 'oneri',     -- hata | oneri | soru
+    page       VARCHAR(200) NULL,
+    message    TEXT         NOT NULL,
+    meta       JSON         NULL,
+    status     VARCHAR(12)  NOT NULL DEFAULT 'yeni',      -- yeni | okundu | tamam
+    reply      TEXT         NULL,
+    replied_at TIMESTAMP    NULL,
+    reply_seen TINYINT(1)   NOT NULL DEFAULT 0,
+    created_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_feedback_owner (owner, created_at),
+    KEY idx_feedback_status (status, created_at)
 ) ENGINE=InnoDB;

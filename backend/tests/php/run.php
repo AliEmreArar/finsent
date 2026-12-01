@@ -329,5 +329,124 @@ check('columnar keeps the decimals of a price below one', function () {
     eq($c['volume'], [44400000]);
 });
 
+// ------------------------------------------------------------------ sharing: the sign-in token
+/** A key of our own standing in for Cloudflare's: [private key, certificate PEM]. */
+function testKey(string $cn): array
+{
+    $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+    $csr = openssl_csr_new(['commonName' => $cn], $key, ['digest_alg' => 'sha256']);
+    openssl_x509_export(openssl_csr_sign($csr, null, $key, 2, ['digest_alg' => 'sha256']), $pem);
+    return [$key, $pem];
+}
+function b64u(string $raw): string
+{
+    return rtrim(strtr(base64_encode($raw), '+/', '-_'), '=');
+}
+function testToken(array $claims, $key, string $kid = 'k1', string $alg = 'RS256'): string
+{
+    $head = b64u(json_encode(['alg' => $alg, 'kid' => $kid]));
+    $body = b64u(json_encode($claims));
+    $sig = '';
+    if ($key !== null) {
+        openssl_sign("$head.$body", $sig, $key, OPENSSL_ALGO_SHA256);
+    }
+    return "$head.$body." . b64u($sig);
+}
+function refused(callable $fn, ?bool $unknownKey = null): void
+{
+    try {
+        $fn();
+    } catch (\FinSent\AccessDenied $e) {
+        if ($unknownKey !== null) {
+            eq($e->unknownKey, $unknownKey, 'unknownKey');
+        }
+        return;
+    }
+    throw new \RuntimeException('expected the token to be refused');
+}
+
+check('access token: a token Cloudflare signed for this application is accepted, anything else refused', function () {
+    $T = \FinSent\AccessToken::class;
+    [$key, $cert] = testKey('team');
+    [$other] = testKey('someone else');
+    $iss = 'https://ekibim.cloudflareaccess.com';
+    $aud = str_repeat('ab12', 16);
+    $now = 1_800_000_000;
+    $claims = ['iss' => $iss, 'aud' => [$aud], 'exp' => $now + 600, 'iat' => $now - 5, 'nbf' => $now - 5, 'email' => 'Ayse@Example.com', 'type' => 'app'];
+    $certs = ['k1' => $cert];
+    $ok = fn(array $c = [], $k = null, string $kid = 'k1', string $alg = 'RS256') => $T::verify(testToken($c + $claims, $k ?? $key, $kid, $alg), $certs, $iss, $aud, $now);
+
+    eq($ok()['email'], 'Ayse@Example.com');
+    eq($ok(['aud' => $aud])['email'], 'Ayse@Example.com');                          // a single audience as a string
+    eq($ok(['exp' => $now - 30])['email'], 'Ayse@Example.com');                     // within the clock leeway
+    refused(fn() => $ok(['exp' => $now - 3600]));                                   // expired
+    refused(fn() => $ok(['nbf' => $now + 3600]));                                   // not yet valid
+    refused(fn() => $ok(['aud' => [str_repeat('00', 32)]]));                        // another application
+    refused(fn() => $ok(['iss' => 'https://baskasi.cloudflareaccess.com']));        // another team
+    refused(fn() => $ok([], $other), false);                                        // signed by another key under our key id
+    refused(fn() => $ok([], null, 'k2'), true);                                     // a key id we do not hold: worth one fresh fetch
+    refused(fn() => $T::verify(testToken($claims, null, 'k1', 'none'), $certs, $iss, $aud, $now));           // unsigned
+    refused(fn() => $T::verify(testToken($claims, $key, 'k1', 'HS256'), $certs, $iss, $aud, $now));          // another algorithm
+    refused(fn() => $ok(['email' => '']));                                          // a service token has no e-mail
+    refused(fn() => $T::verify(testToken(array_diff_key($claims, ['email' => 1]), $key), $certs, $iss, $aud, $now));
+    refused(fn() => $ok(['exp' => (string) ($now + 600)]));                         // a number that is not a number
+    refused(fn() => $T::verify('not.a.token', $certs, $iss, $aud, $now));
+    refused(fn() => $T::verify('', $certs, $iss, $aud, $now));
+    refused(fn() => $T::verify(testToken($claims, $key), $certs, $iss, '', $now));  // no audience configured: nothing passes
+    // the payload swapped under a valid signature
+    $parts = explode('.', testToken($claims, $key));
+    $parts[1] = b64u(json_encode(['email' => 'owner@example.com'] + $claims));
+    refused(fn() => $T::verify(implode('.', $parts), $certs, $iss, $aud, $now));
+});
+
+check('access token: the team address and the certificate list are read strictly', function () {
+    $T = \FinSent\AccessToken::class;
+    eq($T::issuer('ekibim'), 'https://ekibim.cloudflareaccess.com');
+    eq($T::issuer(' Ekibim.cloudflareaccess.com/ '), 'https://ekibim.cloudflareaccess.com');
+    eq($T::issuer('https://ekibim.cloudflareaccess.com'), 'https://ekibim.cloudflareaccess.com');
+    eq($T::issuer(''), null);
+    eq($T::issuer('ekibim.example.com'), null);                                     // certificates come from Cloudflare's domain only
+    eq($T::issuer('ekibim.cloudflareaccess.com.evil.example'), null);
+    eq($T::issuer('evil.example/x.cloudflareaccess.com'), null);
+    [, $cert] = testKey('team');
+    eq($T::certs(['public_certs' => [['kid' => 'a', 'cert' => $cert], ['kid' => 'b', 'cert' => 'nope'], ['cert' => $cert], 'x'], 'keys' => []]), ['a' => $cert]);
+    eq($T::certs([]), []);
+});
+
+check('writes must come from the app\'s own pages', function () {
+    $ok = [\FinSent\Auth::class, 'originAllowed'];
+    eq($ok('http://localhost:8080', 'same-origin', 'localhost:8080'), true);
+    eq($ok('https://finsent.example.com', null, 'finsent.example.com'), true);
+    eq($ok('https://FinSent.Example.com', null, 'finsent.example.com'), true);
+    eq($ok(null, null, 'web'), true);                                               // the pipeline: not a browser, no origin
+    eq($ok('https://evil.example', null, 'finsent.example.com'), false);
+    eq($ok('https://finsent.example.com.evil.example', null, 'finsent.example.com'), false);
+    eq($ok('http://localhost:9999', null, 'localhost:8080'), false);                // another port is another site
+    eq($ok('null', null, 'localhost:8080'), false);                                 // a sandboxed frame or a local file
+    eq($ok('http://localhost:8080', 'cross-site', 'localhost:8080'), false);        // the browser says so itself
+    eq($ok(null, 'same-site', 'finsent.example.com'), false);                       // a sibling subdomain is not this app
+    // behind a proxy that rewrites the Host header, the published address still counts
+    eq($ok('https://finsent.example.com', null, 'web-public', 'https://finsent.example.com'), true);
+    eq($ok('http://finsent.example.com', null, 'web-public', 'https://finsent.example.com'), false);
+});
+
+check('a guest\'s daily allowance of paid model calls', function () {
+    $r = [\FinSent\Usage::class, 'refusal'];
+    eq($r(0, 0, 30, 200), null);
+    eq($r(29, 199, 30, 200), null);
+    eq(str_contains((string) $r(30, 40, 30, 200), '30/30'), true);
+    eq(str_contains((string) $r(3, 200, 30, 200), 'ortak'), true);                  // all guests together
+    eq(str_contains((string) $r(0, 0, 0, 200), 'kapalı'), true);                    // 0 turns the features off for guests
+});
+
+check('feedback keeps only the fields it knows from the page\'s description', function () {
+    $c = [\FinSent\Controllers\FeedbackController::class, 'cleanMeta'];
+    eq($c(['market' => 'bist', 'viewport' => '390x844', 'version' => 1796130541, 'evil' => '<script>', 'symbol' => 'THYAO<img>']),
+       ['market' => 'bist', 'symbol' => 'THYAOimg', 'viewport' => '390x844', 'version' => '1796130541']);
+    eq($c('x'), []);
+    eq($c(['market' => ['a']]), []);
+    eq(mb_strlen($c(['market' => str_repeat('a', 500)])['market']), 12);
+});
+
 echo "\n$passed passed, $failed failed\n";
 exit($failed ? 1 : 0);

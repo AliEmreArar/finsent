@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
+use FinSent\Auth;
+use FinSent\Controllers\AccountController;
 use FinSent\Controllers\AkdController;
 use FinSent\Controllers\AlertController;
 use FinSent\Controllers\AnalysisController;
 use FinSent\Controllers\DisclosureController;
 use FinSent\Controllers\DrawingController;
+use FinSent\Controllers\FeedbackController;
 use FinSent\Controllers\FundController;
 use FinSent\Controllers\InstrumentController;
 use FinSent\Controllers\MarketController;
@@ -28,6 +31,12 @@ use FinSent\Router;
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
+header('Referrer-Policy: same-origin');
+header('X-Frame-Options: SAMEORIGIN');
+if (Auth::required()) {
+    header('X-Robots-Tag: noindex, nofollow');     // a shared copy is for invited people, not for search engines
+}
+
 // The strategy sandbox: engine + worker in one script, so its CSP can forbid every script source
 // ('unsafe-eval' only: the engine compiles strategy code with new Function). No network, no
 // nested workers, no import() or importScripts from strategy code.
@@ -40,9 +49,39 @@ if ($path === '/assets/strategy/sandbox.js') {
     return;
 }
 
-if (!str_starts_with($path, '/api/')) {
+// Who is asking. At home nobody signs in; on a shared copy every request must carry the token
+// Cloudflare Access signs for an invited person, and a request that changes something must come
+// from the app's own pages.
+$isApi = str_starts_with($path, '/api/');
+try {
+    Auth::boot();
+    if ($isApi) {
+        Auth::checkOrigin($method);
+    }
+} catch (HttpError $e) {
+    if ($isApi) {
+        Http::json(['error' => $e->getMessage()], $e->status);
+    } else {
+        http_response_code($e->status);
+        header('Content-Type: text/html; charset=utf-8');
+        header('Cache-Control: no-store');
+        echo '<!doctype html><html lang="tr"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>FinSent</title>',
+            '<body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#0b0b0c;color:#e8e8ea;font:15px/1.5 system-ui,sans-serif">',
+            '<div style="max-width:420px;padding:24px;text-align:center"><h1 style="font-size:20px;margin:0 0 8px">FinSent</h1><p style="margin:0;color:#a0a0a8">',
+            htmlspecialchars($e->getMessage(), ENT_QUOTES), ' Bu sayfa yalnızca davet edilen kişilere açık.</p></div></body></html>';
+    }
+    return;
+}
+
+if (!$isApi) {
     header('Content-Type: text/html; charset=utf-8');
-    readfile(__DIR__ . '/app.html');
+    header('Cache-Control: no-cache');
+    // Every script and style carries the time it last changed in its address, so a newly published
+    // version is fetched at once, whatever a browser or Cloudflare's edge has kept of the old one.
+    echo preg_replace_callback('#(src|href)="(/assets/[A-Za-z0-9_./-]+\.(?:js|css))"#', function (array $m): string {
+        $changed = @filemtime(__DIR__ . $m[2]);
+        return $m[1] . '="' . $m[2] . ($changed ? '?v=' . $changed : '') . '"';
+    }, (string) file_get_contents(__DIR__ . '/app.html'));
     return;
 }
 
@@ -58,6 +97,13 @@ if ($path === '/api/agent' && $method === 'POST') {
 
 $router = new Router();
 $router->get('/api/health', [OverviewController::class, 'health']);
+// the visitor's session, the people the app is shared with, and what they say about it
+$router->get('/api/me', [AccountController::class, 'me']);
+$router->get('/api/users', [AccountController::class, 'users']);
+$router->get('/api/feedback', [FeedbackController::class, 'list']);
+$router->post('/api/feedback', [FeedbackController::class, 'create']);
+$router->post('/api/feedback/seen', [FeedbackController::class, 'seen']);
+$router->post('/api/feedback/{id}', [FeedbackController::class, 'update']);
 $router->get('/api/overview', [OverviewController::class, 'overview']);
 $router->get('/api/pipeline', [OverviewController::class, 'pipeline']);
 $router->get('/api/market-summary', [OverviewController::class, 'market']);

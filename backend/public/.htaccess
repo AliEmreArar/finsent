@@ -5,7 +5,18 @@
     Header always set Cache-Control "no-cache"
 </Files>
 
+# Scripts and styles are checked against the server on every load (a short "not modified" answer
+# when nothing changed). A newly published version so reaches every visitor on their next page
+# load, also through Cloudflare's edge, which otherwise keeps static files for hours.
+<FilesMatch "\.(js|css|html)$">
+    Header always set Cache-Control "no-cache"
+</FilesMatch>
+Header always set X-Content-Type-Options "nosniff"
+
 RewriteEngine On
+# the page shell goes through index.php too: on a shared copy it is refused without a sign-in,
+# and its scripts and styles are stamped with the time they last changed
+RewriteRule ^app\.html$ index.php [QSA,L]
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d
 RewriteRule ^ index.php [QSA,L]

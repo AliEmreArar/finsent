@@ -40,7 +40,7 @@ final class AnalysisController
         $started = microtime(true);
         $result = null;
         $warning = null;
-        if (Config::llmEnabled() && ($body['provider'] ?? 'auto') !== 'lexicon') {
+        if (Config::llmEnabled() && ($body['provider'] ?? 'auto') !== 'lexicon' && \FinSent\Usage::allow('analiz')) {
             try {
                 $result = self::llm()->sentiment($text, $symbol);
             } catch (\Throwable $e) {
@@ -114,7 +114,7 @@ final class AnalysisController
         }
 
         $payload = null;
-        if ($useLlm) {
+        if ($useLlm && \FinSent\Usage::allow('analiz')) {     // a guest past their daily allowance gets the rule-based reading
             try {
                 $payload = self::llm()->insight($context);
             } catch (\Throwable $e) {
