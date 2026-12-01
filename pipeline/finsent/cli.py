@@ -181,6 +181,13 @@ def main(argv: list[str] | None = None) -> None:
     wl.add_argument("--full", action="store_true", help="rewrite every row instead of the new days")
     sub.add_parser("world-status", help="what the local store of the two markets holds")
 
+    sub.add_parser("cloud-init", help="create the tables in the cloud database of the always-on copy (FINSENT_CLOUD_DB_* in .env)")
+    cp = sub.add_parser("cloud-push", help="send what changed in the shared tables to the cloud database; safe to stop and run again")
+    cp.add_argument("--since", help="only months from YYYY-MM on for now (the recent years first); a later push without it sends the rest")
+    cp.add_argument("--tables", help="only these tables, comma-separated")
+    cp.add_argument("--dry-run", action="store_true", help="say what would be sent, send nothing")
+    sub.add_parser("cloud-status", help="what a push would send now and how much the cloud database holds")
+
     fr = sub.add_parser("funds-reports", help="fetch a month's fund portfolio reports from KAP (holdings per fund); resumable")
     fr.add_argument("--period", required=True, help="report month, YYYY-MM")
     fr.add_argument("--all", action="store_true", help="also money-market, FX, gold and foreign funds")
@@ -233,6 +240,21 @@ def main(argv: list[str] | None = None) -> None:
             out = world.load_serving_db(settings, full=args.full)
         else:
             out = world.status(settings)
+        print(json.dumps(out, indent=2, default=str))
+        return
+
+    if args.cmd.startswith("cloud-"):
+        from . import cloud
+        try:
+            if args.cmd == "cloud-init":
+                out = cloud.init(settings)
+            elif args.cmd == "cloud-push":
+                out = cloud.push(settings, tables=[t.strip() for t in args.tables.split(",")] if args.tables else None,
+                                 since=args.since, dry_run=args.dry_run)
+            else:
+                out = cloud.status(settings)
+        except cloud.NotConfigured as exc:
+            raise SystemExit(str(exc))
         print(json.dumps(out, indent=2, default=str))
         return
 
