@@ -245,7 +245,7 @@
     },
   };
   document.addEventListener('keydown', (e) => {
-    if (e.target.closest('input, textarea')) return;
+    if (!canvas || e.target.closest('input, textarea')) return;       // no chart on this page: nothing to draw on
     if (e.key === 'Escape') { setTool(null); selected = null; render(); updateList(); }
     if ((e.key === 'Delete' || e.key === 'Backspace') && selected) { drawings = drawings.filter((d) => d !== selected); selected = null; save(); render(); }
   });
