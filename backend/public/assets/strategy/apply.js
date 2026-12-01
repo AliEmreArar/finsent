@@ -11,7 +11,9 @@
 
   /**
    * @param signals  [{sym, side: 'buy'|'sell'|'target', percent, targetPercent, shares, amount, reason}]
-   * @param account  {value, positions: [{symbol, shares, value, price}]}
+   * @param account  {value, positions: [{symbol, shares, value, price}], fractional?: boolean}
+   *                  fractional: the account's market trades fractions of a unit (crypto), so share
+   *                  counts keep six decimals instead of being rounded down to whole shares
    * @param symbolCount number of symbols the strategy trades (default sizing for a bare buy)
    * @returns orders [{symbol, side: 'buy'|'sell', shares?, amount?, reason}], sells first
    */
@@ -19,21 +21,22 @@
     const value = Number(account && account.value) || 0;
     const positions = (account && account.positions) || [];
     const held = (sym) => positions.find((p) => p.symbol === sym);
+    const whole = account && account.fractional ? (x) => Math.floor(x * 1e6 + 1e-9) / 1e6 : Math.floor;
     const toOrder = (s) => {
       const h = held(s.sym);
       if (s.side === 'sell') {
         if (!h) return null;
-        if (s.shares) return { side: 'sell', shares: Math.floor(s.shares) };
-        if (s.percent) return { side: 'sell', shares: Math.floor((h.shares * s.percent) / 100) };
+        if (s.shares) return { side: 'sell', shares: whole(s.shares) };
+        if (s.percent) return { side: 'sell', shares: whole((h.shares * s.percent) / 100) };
         return { side: 'sell' };
       }
       if (s.side === 'target') {
         const diff = (value * s.targetPercent) / 100 - (h ? h.value : 0);
         if (Math.abs(diff) < value * 0.002) return null;   // already at target (within 0.2 %)
         if (diff > 0) return { side: 'buy', amount: Math.floor(diff) };
-        return h && h.price > 0 ? { side: 'sell', shares: Math.floor(-diff / h.price) } : null;
+        return h && h.price > 0 ? { side: 'sell', shares: whole(-diff / h.price) } : null;
       }
-      if (s.shares) return { side: 'buy', shares: Math.floor(s.shares) };
+      if (s.shares) return { side: 'buy', shares: whole(s.shares) };
       if (s.amount) return { side: 'buy', amount: Math.floor(s.amount) };
       return { side: 'buy', amount: Math.floor((value * (s.percent != null ? s.percent : 100 / Math.max(1, symbolCount || 1))) / 100) };
     };

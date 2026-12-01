@@ -234,6 +234,45 @@ def finsent_ingest():
 
         return intraday.collect(get_settings())
 
+    @task(retries=0, execution_timeout=timedelta(minutes=50), trigger_rule="all_done")
+    def akd_study() -> dict:
+        # About once a month: the return study of the broker distribution and its follow-up, run
+        # again when the store holds a month the saved study has not seen (the daily task writes a
+        # month from its sessions once the last one is in). The scripts are mounted, not installed.
+        import subprocess
+        import sys
+
+        from finsent import akd as ak
+        from finsent import mysql_sink
+        from finsent.config import get_settings
+
+        settings = get_settings()
+        months = ak.status(settings).get("months") or 0
+        with mysql_sink.connect(settings) as conn, conn.cursor() as cur:
+            cur.execute("SELECT payload FROM research_results WHERE rkey = 'akd_study'")
+            row = cur.fetchone()
+        seen = json.loads(row[0]).get("months_stored") if row else None
+        if not months or seen == months:
+            return {"skipped": "the study has every stored month", "months": months}
+        out: dict = {"months": months, "months_in_the_saved_study": seen}
+        for name in ("akd_study.py", "akd_overlay_lab.py"):
+            res = subprocess.run([sys.executable, f"/opt/finsent/scripts/{name}", "--save", "--out", "/opt/finsent/data/research/edge"],
+                                 capture_output=True, text=True, timeout=1400, cwd="/opt/finsent")
+            if res.returncode:
+                raise RuntimeError(f"{name} failed: {(res.stderr or res.stdout)[-600:]}")
+            out[name] = res.stdout[-300:]
+        return out
+
+    @task(retries=1, execution_timeout=timedelta(hours=1), trigger_rule="all_done")
+    def world_markets() -> dict:
+        # Crypto pairs (Binance spot) and US stocks (S&P 500 members): the daily bars that are new
+        # since the last run, then their rows in the serving table. Both sources are public and are
+        # asked politely; a "slow down" answer ends the task, the next run carries on.
+        from finsent import world
+        from finsent.config import get_settings
+
+        return world.run(get_settings())
+
     @task(retries=2, trigger_rule="all_done")
     def jarvis_push() -> dict:
         # runs after the day's outputs even if a Grok-search step was skipped or failed
@@ -290,7 +329,8 @@ def finsent_ingest():
     s = score_sentiment(win, k)
     p = detect_patterns(win, m)
     loaded = load_serving_db(win, m, k, s, p)
-    loaded >> takas(win) >> funds(win) >> akd(win)
+    akd_done = akd(win)
+    loaded >> takas(win) >> funds(win) >> akd_done
 
     trigger = TriggerDagRunOperator(
         task_id="trigger_lakehouse",
@@ -302,8 +342,13 @@ def finsent_ingest():
     fc = direction_forecast(win)
     loaded >> fc
     loaded >> paper_follow()
-    # one after the other: each of these loads the full price history (memory)
-    fc >> kap_topics() >> model_basket(win)
+    # one after the other: each of these loads a full price history (memory)
+    wm = world_markets()
+    fc >> kap_topics() >> model_basket(win) >> wm
+    # strategies linked to crypto / US portfolios, on the bars that have just arrived (a portfolio
+    # that already applied the day's signals is skipped, so the second pass costs nothing)
+    wm >> paper_follow.override(task_id="paper_follow_world")()
+    [akd_done, wm] >> akd_study()        # last of the heavy readers; most days it only compares two numbers
     win >> collect_intraday()
     gfc = gold_forecast(win)
     win >> refresh_instruments() >> gfc

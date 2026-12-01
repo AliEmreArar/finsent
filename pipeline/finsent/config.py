@@ -68,6 +68,13 @@ class Settings:
     akd_db_path: str = field(
         default_factory=lambda: _env("FINSENT_AKD_DB", str(_repo_root() / "data" / "market" / "akd.db"))
     )
+    # --- markets beyond Borsa İstanbul: crypto (Binance spot) and US stocks (S&P 500), see world.py ---
+    world_db_path: str = field(
+        default_factory=lambda: _env("FINSENT_WORLD_DB", str(_repo_root() / "data" / "market" / "world.db"))
+    )
+    world_user_agent: str = field(
+        default_factory=lambda: _env("FINSENT_WORLD_USER_AGENT", "finsent/1.0 (personal research project)")
+    )
 
     # --- funds (KAP monthly portfolio reports + the public TEFAS returns page, see funds.py) ---
     funds_db_path: str = field(

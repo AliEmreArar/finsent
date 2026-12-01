@@ -173,6 +173,14 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("akd-status", help="what the local broker-distribution store holds")
     sub.add_parser("akd-load", help="(re)load the broker-distribution tables of the serving DB from the local store")
 
+    wu = sub.add_parser("world-update", help="crypto (Binance spot) and US stocks (S&P 500): new daily bars, then the serving tables; resumable")
+    wu.add_argument("--market", default="all", choices=["all", "crypto", "us"])
+    wu.add_argument("--full", action="store_true", help="take every history again instead of the new days")
+    wu.add_argument("--no-serving", action="store_true", help="only fetch into the local store")
+    wl = sub.add_parser("world-load", help="(re)load the two markets into the serving DB from the local store")
+    wl.add_argument("--full", action="store_true", help="rewrite every row instead of the new days")
+    sub.add_parser("world-status", help="what the local store of the two markets holds")
+
     fr = sub.add_parser("funds-reports", help="fetch a month's fund portfolio reports from KAP (holdings per fund); resumable")
     fr.add_argument("--period", required=True, help="report month, YYYY-MM")
     fr.add_argument("--all", action="store_true", help="also money-market, FX, gold and foreign funds")
@@ -214,6 +222,18 @@ def main(argv: list[str] | None = None) -> None:
         else:
             out = funds.status(settings)
         print(json.dumps(out, indent=2, default=str, ensure_ascii=False))
+        return
+
+    if args.cmd.startswith("world-"):
+        from . import world
+        if args.cmd == "world-update":
+            markets = world.MARKETS if args.market == "all" else (args.market,)
+            out = world.run(settings, markets, full=args.full, serving=not args.no_serving)
+        elif args.cmd == "world-load":
+            out = world.load_serving_db(settings, full=args.full)
+        else:
+            out = world.status(settings)
+        print(json.dumps(out, indent=2, default=str))
         return
 
     if args.cmd.startswith("takas-"):

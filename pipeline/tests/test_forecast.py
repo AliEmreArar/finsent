@@ -71,3 +71,35 @@ def test_features_in_pieces_equal_features_at_once():
     assert list(small.columns) == list(whole.columns) and small["ret_20"].dtype == "float32"
     num = whole.select_dtypes("float64").columns
     assert np.allclose(whole[num].to_numpy(), small[num].to_numpy(dtype="float64"), rtol=2e-4, atol=2e-5, equal_nan=True)
+
+
+def test_models_saved_when_the_module_ran_as_main_can_still_be_loaded(tmp_path):
+    """`python -m finsent.forecast` pickles the model class as ``__main__.CalibratedModel``; the DAG
+    then could not read the file (the forecast task of 30 Nov 2026). New files name the package, and
+    an old one is still read."""
+    import pickle
+    import sys
+
+    import joblib
+
+    from finsent import forecast
+
+    assert forecast.CalibratedModel.__module__ == "finsent.forecast"
+    model = forecast.CalibratedModel(clf="clf", iso="iso")
+    new = tmp_path / "new.joblib"
+    joblib.dump({"models": {"up_1": model}}, new)
+    assert b"finsent.forecast" in new.read_bytes() and b"__main__" not in new.read_bytes()
+    # a file as the old code wrote it
+    old = tmp_path / "old.joblib"
+    forecast.CalibratedModel.__module__ = "__main__"
+    main = sys.modules["__main__"]
+    had = getattr(main, "CalibratedModel", None)
+    try:
+        main.CalibratedModel = forecast.CalibratedModel
+        old.write_bytes(pickle.dumps({"models": {"up_1": model}}))
+    finally:
+        forecast.CalibratedModel.__module__ = "finsent.forecast"
+        if had is None:
+            del main.CalibratedModel
+    assert b"__main__" in old.read_bytes()
+    assert isinstance(forecast._load_models(old)["models"]["up_1"], forecast.CalibratedModel)

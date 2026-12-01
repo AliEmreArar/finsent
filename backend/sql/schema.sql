@@ -18,11 +18,11 @@ CREATE TABLE IF NOT EXISTS companies (
 CREATE TABLE IF NOT EXISTS market_daily (
     symbol            VARCHAR(12) NOT NULL,
     trade_date        DATE        NOT NULL,
-    open              DECIMAL(18,4) NULL,
-    high              DECIMAL(18,4) NULL,
-    low               DECIMAL(18,4) NULL,
-    close             DECIMAL(18,4) NOT NULL,
-    volume_try        DOUBLE NULL,
+    open              DECIMAL(28,12) NULL,      -- twelve decimals: a coin can cost a millionth of a dollar
+    high              DECIMAL(28,12) NULL,
+    low               DECIMAL(28,12) NULL,
+    close             DECIMAL(28,12) NOT NULL,
+    volume_try        DOUBLE NULL,              -- traded value; in USD for source = 'crypto' / 'us'
     market_cap_try    DOUBLE NULL,
     bist100           DECIMAL(18,4) NULL,
     usd_try           DECIMAL(12,4) NULL,
@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS market_daily (
     open_is_estimated TINYINT(1) NOT NULL DEFAULT 0,
     source            VARCHAR(16) NOT NULL,
     PRIMARY KEY (symbol, trade_date),
-    KEY idx_market_date (trade_date)
+    KEY idx_market_date (trade_date),
+    KEY idx_market_source_date (source, trade_date)     -- a market's newest day and its rows of a day, without reading the others
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS disclosures (
@@ -333,6 +334,7 @@ CREATE TABLE IF NOT EXISTS paper_accounts (
     fee_bps      DOUBLE       NOT NULL DEFAULT 10,
     strategy_id  BIGINT       NULL,
     model_basket TINYINT(1)   NOT NULL DEFAULT 0,   -- follows the model basket (finsent.basket_follow)
+    market       VARCHAR(8)   NOT NULL DEFAULT 'bist',   -- bist (virtual TL) | crypto | us (virtual USD)
     created_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 

@@ -20,6 +20,7 @@ use FinSent\Controllers\PatternController;
 use FinSent\Controllers\SocialController;
 use FinSent\Controllers\StrategyController;
 use FinSent\Controllers\TakasController;
+use FinSent\Controllers\WorldController;
 use FinSent\Http;
 use FinSent\HttpError;
 use FinSent\Router;
@@ -107,6 +108,10 @@ $router->post('/api/paper/{id}/order', [PaperController::class, 'order']);
 $router->post('/api/paper/{id}/reset', [PaperController::class, 'reset']);
 $router->post('/api/paper/{id}/link', [PaperController::class, 'link']);
 $router->post('/api/paper/{id}/delete', [PaperController::class, 'delete']);
+// markets beyond Borsa İstanbul: crypto pairs and US stocks
+$router->get('/api/markets', [WorldController::class, 'markets']);
+$router->get('/api/world-scan', [WorldController::class, 'scan']);
+$router->get('/api/world/{market}', [WorldController::class, 'overview']);
 // walk-forward ranking model: evidence, the basket in force, each stock's rank
 $router->get('/api/model-basket', [ModelController::class, 'basket']);
 $router->get('/api/model-score/{symbol}', [ModelController::class, 'score']);

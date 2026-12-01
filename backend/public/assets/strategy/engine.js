@@ -421,7 +421,8 @@
     let pending = [];
     const state = {};
     const comm = cfg.commissionBps / 1e4, slip = cfg.slippageBps / 1e4;
-    const lot = Math.max(1, cfg.lotSize | 0);
+    // whole shares by default; a fraction for markets that trade fractions (crypto: a millionth of a coin)
+    const lot = cfg.lotSize > 0 && cfg.lotSize < 1 ? cfg.lotSize : Math.max(1, cfg.lotSize | 0);
     let totalCommission = 0;
     let totalInterest = 0;
     const dailyRate = cfg.cashRatePct > 0 ? Math.pow(1 + cfg.cashRatePct / 100, 1 / 365) - 1 : 0;

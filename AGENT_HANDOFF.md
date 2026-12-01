@@ -48,6 +48,8 @@ docker compose up -d --build
 docker compose exec airflow finsent seed   # veri: GitHub Release data-* (~730 MB)
 ```
 
+**Sonraki açılışlar tek adımda:** Windows'ta `finsent.bat` (çift tıkla; kullanıcının masaüstünde `FinSent` kısayolu var), Git Bash / macOS / Linux'ta `./finsent.sh`. Docker çalışmıyorsa başlatır, servisleri kaldırır, `/api/health` yanıt verince `http://localhost:8080/app.html` adresini açar. **Docker Desktop'ı bir aracın içinden çocuk süreç olarak başlatmayın** (`Start-Process`, `start ""`, `docker desktop start`): Claude masaüstü uygulamasının araçları kendi kapsayıcısında (job) çalışır; oradan doğan Docker arka ucu, önceki oturumdan kalan soket dosyalarını (`%LOCALAPPDATA%\Docker\run\sailor-ingest.sock`) açamaz (Windows hatası 1920), çöker ve hata penceresini gösterir (29 Kasım, 30 Kasım ve 1 Aralık 2026'da oldu). Betikler Docker'ı masaüstü kabuğu üzerinden başlatır (`explorer.exe "C:\Program Files\Docker\Docker\Docker Desktop.exe"`); elle de böyle başlatın. `.bat` dosyası CRLF satır sonu ister (`.gitattributes`'ta tanımlı); LF ile `goto` etiketleri bozulabilir.
+
 **Veri dağıtımı:**
 
 - Veri, GitHub Releases'ta `data-YYYY-MM-DD` etiketiyle yayınlanır (`pipeline/finsent/snapshot.py`).
@@ -68,9 +70,9 @@ docker compose exec airflow finsent seed   # veri: GitHub Release data-* (~730 M
 **Bellek:** Docker Desktop (WSL2) ~8 GB. `mem_limit` değerleri: airflow 5g, mysql 1536m. Hisse tahmin modelinin yeniden eğitimi ~3 GB kullanır. Eskiden VM'i kilitliyordu, çözümü slim float32 frame ve joblib kaydıydı. VM kilitlenirse: `wsl --shutdown` ve Docker Desktop'ı yeniden başlatın.
 
 **Testler:**
-- Python: depo kökündeki `.venv` içinde `python -m pytest pipeline/tests -q` (128 test; 69'u model sepeti, takas, sepet takibi, fonlar ve aracı kurum dağılımı, fonlar tek başına 36). `test_paper_follow::test_run_job_round_trip_and_timeout` zamanlamaya duyarlı: makine yük altındayken (GPU işi sürerken) bir kez kaldı, tek başına ve yeniden koşunca geçti.
+- Python: depo kökündeki `.venv` içinde `python -m pytest pipeline/tests -q` (144 test; model sepeti, takas, sepet takibi, fonlar, aracı kurum dağılımı ve kripto / ABD verisi dahil). `test_paper_follow::test_run_job_round_trip_and_timeout` zamanlamaya duyarlı: makine yük altındayken (GPU işi sürerken) bir kez kaldı, tek başına ve yeniden koşunca geçti.
 - Strateji motoru (JS): `node --test 'backend/tests/js/*.test.js'` (Node 18+, bağımlılık yok).
-- Strateji backend (PHP): `php backend/tests/php/run.php` (16 test; `backend/vendor` gerekir: `cd backend && composer install`). Ana makinede PHP yoksa: `web` konteynerine yalnızca `public`, `src`, `vendor`, `sql` bağlı olduğu için `tests/` klasörü `docker cp` ile konteynere kopyalanıp orada koşulur.
+- Strateji backend (PHP): `php backend/tests/php/run.php` (19 test; `backend/vendor` gerekir: `cd backend && composer install`). Ana makinede PHP yoksa: `web` konteynerine yalnızca `public`, `src`, `vendor`, `sql` bağlı olduğu için `tests/` klasörü `docker cp` ile konteynere kopyalanıp orada koşulur.
 
 **Konteynere hızlı kod aktarımı:** airflow imajı `finsent` paketini site-packages'a kurar. İmajı yeniden derlemeden denemek için:
 
@@ -703,7 +705,7 @@ Ayrıntı ve bütün tablolar: [docs/akd_sinyalleri.md](docs/akd_sinyalleri.md).
 
 **Veri: aylık toplamlar (`akd.months`, `finsent akd-months --start 2021-01 --end 2026-10`).** Kaynak bir tarih aralığının toplamını tek yanıtta verdiği için bir ay, kurum başına tek istekle alınır (`akdk,YKR,20261001/to/20261031`). Çekim kodu artık bir *aralık* üzerinde çalışır (`_Span`: bir gün ya da bir ay; `_fetch` ikisinin ortak gövdesi, `fetch_day` / `fetch_month` sarmalayıcı): aynı kurum listesi, aynı denge denetimi (her hissede alış lotu = satış lotu), aynı onarım. Aylar kendi tablolarında durur (`month_trade`, `month_asked`, `month`; `date` sütunu `2026-10`), günlük tablolara dokunmaz. Yalnızca bitmiş aylar istenir (ayın son günü bugünden önce). Uzun çekim iki kilit dosyasını da tutar; sürerken günlük `takas` / `akd` görevleri bekler.
 - **Durum:** 70 ay (2021-01 – 2026-10), 1.803.561 satır, 70 kurum kodu, 636 hisse, 4.762 istek, ~50 dakika; **bütün aylar dengeli**; depo 298 MB. Ekim 2026'nın aylık toplamı saklanan 21 günün toplamıyla 31.215 satırın hepsinde aynı.
-- **Kasım 2026 ve sonrası otomatik eklenmez:** `finsent akd-months --start 2026-11 --end 2026-11` (60 istek), ardından iki betik `--save` ile. Ana makineden `--save` için `MYSQL_HOST=127.0.0.1 MYSQL_PORT=3307` ve `.env`'deki parola ortam değişkeni olarak verilir (yazdırmadan).
+- **Kasım 2026 ve sonrası (§28'de kapatıldı):** bir ay artık seanslarından kendiliğinden yazılıyor ve çalışma DAG'da yenileniyor. Elle: `finsent akd-months --start 2026-11 --end 2026-11` (60 istek), ardından iki betik `--save` ile. Ana makineden `--save` için `MYSQL_HOST=127.0.0.1 MYSQL_PORT=3307` ve `.env`'deki parola ortam değişkeni olarak verilir (yazdırmadan).
 
 **Yöntem (takas çalışmasıyla aynı):** her ay sonunda o günün en çok işlem gören 300 hissesi; getiri ayın son seansından *sonraki günün kapanışından*, sonraki 5 ve 20 işlem günü; aylık sıra korelasyonu, t, yıl yıl işaret, beşte birlik fark; ayın getirisi + likidite kontrolü; fiyat modeliyle birlikte. **On iki ölçü (`akd.month_features`) ve sınama biçimi sonuçlar görülmeden commit edildi (`7730b0b`)**; dönemin iki yarısı (`bb00cde`), ileriye dönük "kurum izleme" sınaması (`39d2883`) ve günlük ön bakış (`0ef0ea9`) da koşulmadan önce. |t| < 3 kanıt sayılmaz.
 - **Bölünme ayları takastan bulunur** (`unit_changes`): iki ay sonu arasında saklamadaki lot %10'dan fazla değiştiyse hisse o ay dışarıda (723 hisse-ay, %3,5). İlk sürüm fiyattaki %25'lik sıçramayı arıyordu; **fiyat verisinin geçmişi bölünmelere göre düzeltilmiş olduğu için bu çalışmaz** (22 Kasım 2025'teki iki dosyanın ek yerinde 67 sahte "sıçrama" bulur, gerçek bölünmeleri bulmaz). Sonuçlara bakılmadan düzeltildi (`bebdb1e`). Lotla çalışan her yeni ölçüde bu akılda tutulmalı.
@@ -727,3 +729,48 @@ Ayrıntı ve bütün tablolar: [docs/akd_sinyalleri.md](docs/akd_sinyalleri.md).
 **Testler:** `test_akd.py` 9 test (aylık çekim ve sürücüsü, ölçüler; hepsi sahte akışla). Python 128, JS 53, PHP 16.
 
 **Yapılmayanlar:** hacim onarımı (yukarıda); Kasım 2026'nın eklenmesi ve çalışmanın aylık yenilenmesi (elle); günlük sinyaller için 1–2 yıllık günlük geçmiş (yılda ~15.000 istek) ve kilitleri işleyen benzetimle sınama; kodu değişen dört hissenin eşlenmesi (kaynakta geçmiş de TRALT / TRMET / TRENJ, fiyat verisinde Kasım 2025'e kadar KOZAL / KOZAA / IPEKE; kaynakta Temmuz 2025'e kadar PEHOL, fiyat verisinde hep TEHOL; evrenin %1,1'i); 2021 öncesi (kaynağın ne kadar geriye gittiği denenmedi).
+
+## 28. Kripto ve ABD borsası, piyasa seçimi, üç piyasada tarama (2026-11-30, kullanıcı isteği)
+
+İstek: "coin ve abd borsası için de aynı verileri ekleyebilir miyiz… ilk başta seçim olur bist100 crypto ve abd borsası diye… belki diğerlerinde yakalarız bir örüntü… sanal parayla ilk başta". Ayrıntı ve bütün tablolar: [docs/piyasalar.md](docs/piyasalar.md); bütün kaynaklar: [docs/veri_kaynaklari.md](docs/veri_kaynaklari.md).
+
+**Önce AKD'nin açık kalanları (§27) kapatıldı:**
+- **Bir ay, seanslarından kendiliğinden yazılır** (`akd.month_from_sessions`, `complete_months`; günlük görev `akd.run` çağırır): ayın her hafta içi günü saklı ve dengeli (ya da tatil olarak kayıtlı) ise aylık tablolar günlük tablodan toplanır, **kaynağa istek gitmez**. Kasım 2026 böyle eklendi (71 ay).
+- **Kodu değişen dört hisse eşlendi** (`akd.PRICE_RENAMES`, `SOURCE_RENAMES`, `rename_prices`; `month_flows` / `day_flows` bugünkü kodu verir). TRALT / TRMET / TRENJ için 2021–2025 ay sonu takas kayıtları alındı (177 istek). Evren kapsaması %98,9 → %100.
+- **Çalışma yeniden koşuldu** (71 ay, 20.570 hisse-ay): ilişki 0,093 → 0,088 (t 5,9), kontrollü t 3,7; %2 altı bant −%1,8 (t −3,1). Yorum aynı. `docs/akd_sinyalleri.md` başındaki güncelleme notu; tablolar 70 aylık ilk koşunun.
+- **DAG:** `akd_study` görevi, depoda kayıtlı çalışmanın görmediği bir ay olunca iki betiği `--save` ile koşturur (`./scripts` konteynere bağlandı).
+- **Tahmin görevi 30 Kasım'da hata verdi** (`Can't get attribute 'CalibratedModel' on <module '__main__'>`): model dosyası `python -m finsent.forecast` ile yazılmıştı. Sınıf artık her zaman `finsent.forecast` adını verir, eski dosya da okunur (`forecast._load_models`).
+
+**Veri (`pipeline/finsent/world.py`, depo `data/market/world.db`, 434 MB):**
+- **Kripto:** Binance'in herkese açık piyasa verisi API'si (anahtarsız): `exchangeInfo` + günlük `klines`, bütün USDT çiftleri, **listeden çıkanlar dahil**, 2017'den beri. 709 çift, 819.586 gün; ilk indirme ~4,5 dakika. Mumda işlem tutarı, işlem sayısı ve alıcının fiyatı kabul ettiği tutar da var.
+- **ABD:** Wikipedia'daki S&P 500 üye listesi + Yahoo grafik ucu (dürüst UA, doğrudan; `yfinance` değil), 2000'den beri. 504 sembol, 2.973.039 gün; ~3,5 dakika. Bölünme görülürse hissenin geçmişi baştan alınır. **Yalnızca bugünkü üyeler: hayatta kalma yanlılığı.**
+- **Kurallar:** aralıklı istek (Binance yayımlanan sınırın altıda biri; Yahoo 0,35 sn), 418 / 429 yanıtı çalışmayı durdurur, yeniden denenmez.
+- **Veriden bulunan iki tür** (`classify_crypto`): 1 dolara çakılı çift (10 günün 9'unda ±%3) → `pegged`; Haziran 2026'dan sonra listelenen ve adı "B" ile biten çift → `stock` (hisse / fon tokenı, 118 tane; **sezgisel kural**). İlk tarama koşusunda RLUSD ve "U" evrene sızmıştı; düzeltme sonuçları az oynattı.
+- **Getiri** (`world.returns`): ABD'de temettü dahil; fiyatla dağıtımı tutmayan spin-off günleri sıfır. Kriptoda **işlem arasından sonraki ilk mumun hareketi getiri sayılmaz** (verideki on token değişiminin onu da aradan sonra geliyor; LUNA'nın çöküşü her gün işlem görerek oldu).
+
+**Uygulama:**
+- İki piyasa **aynı fiyat tablosunda** (`market_daily`, `source` = `crypto` / `us`; fiyat ve `volume_try` sütunu **dolar**). Fiyat sütunları `DECIMAL(28,12)` (bir coin doların milyonda biri olabilir; `world.ensure_serving_schema` var olan tabloyu bir kez genişletir). Kripto: en çok işlem gören 150 çift; ABD: bütün üyeler, 2015'ten beri (1,45 mn satır); `SPX` endeksi `instrument` olarak.
+- **Tablo 2,4 → 4,0 milyon satıra çıkınca BIST piyasa özeti 18 saniyeye çıkmıştı** (endeks sorgusu bütün tabloyu tarıyordu). Düzeltme: `(source, trade_date)` dizini (`idx_market_source_date`; `world.ensure_serving_schema` var olan tabloya ekler), `Markets::lastDay()` (bir piyasanın en yeni günü, kaynak kaynak tek dizin bakışı) ve `Markets::bistIndex()` (BIST 100 serisi `XU100` satırlarından; hisse satırlarındaki endeks sütunuyla 274 günün hepsinde 0,04 puan içinde aynı). Özet 0,02 sn, kripto / ABD sayfaları 0,05–0,09 sn.
+- `FinSent\Markets`: piyasa tanımları ve `BIST_ROWS` süzgeci. **Piyasa geneli bütün BIST sorguları bunu kullanır** (genişlik, tarayıcılar, model, asistan); yeni bir BIST sorgusu yazan da kullanmalı, yoksa kripto ve ABD satırları karışır.
+- Uçlar: `/api/markets`, `/api/world/{market}`, `/api/world-scan`, `/api/symbols?market=`, `/api/strategy/universe?market=`, `/api/strategy/data?currency=NATIVE`.
+- Grafik ve anlık fiyat sembolün piyasasına göre: kriptoda Binance (`ticker/24hr`, `klines`), ABD'de Yahoo (sınıf harfli kodlar: `BRKB` → `BRK-B`).
+- **Sanal portföy bir piyasaya aittir** (`paper_accounts.market`): `bist` (TL, BIST 100), `crypto` (dolar, Bitcoin, kesirli adet), `us` (dolar, S&P 500). Başka piyasanın sembolü reddedilir. Strateji motoru kesirli lot destekler (`lotSize` < 1).
+- Arayüz: kenar çubuğunda piyasa seçimi (`localStorage finsent.market`), `world.js` (piyasa sayfası, varlık kartı, Tarama), strateji laboratuvarında piyasa başına taslak.
+- **Hiçbir gerçek emir iletilmiyor.** Otomatik işlem için yapılacaklar `docs/piyasalar.md` §5'te.
+
+**Tarama (`scripts/world_scan.py`; tasarım koşudan önce commit edildi, `37ec881`):** 14 ölçü + kriptoya özgü 3 + ABD'ye özgü 1; sonraki 5 ve 20 gün (işaret gününden sonraki kapanıştan); maliyet sonrası yalnız-alım sepetleri; her piyasada kendi geçmişiyle eğitilen sıralama modeli; kıyas varlığında trend filtresi.
+- **BIST ve kripto aynı örüntü, kriptoda iki katı:** oynaklık −0,076 (t −7,3; 15/15) / −0,155 (t −6,7; 8/8); zirveye yakınlık +0,077 (t 5,8) / +0,098 (t 4,3). ABD'de yok.
+- **Model:** BIST ilişki 0,098 (t 7,2; 10/10), kripto 0,162 (t 7,1; 6/6), ABD 0,018 (t 1,4). İki piyasada da bilinen kaybeden: en kötü beşte bir −%1,4 / −%2,9 (20 gün).
+- **Sepet:** kripto evrene göre +%37,4 (t 3,3), ama sepetin kendisi yılda +%10,7, düşüş −%86; Bitcoin'i tutmak +%13,1. Sepet Bitcoin'i açık farkla yalnızca 2021'de geçti.
+- **Eşiği geçen sepetlerin hepsi kaybettiren sepetler:** "son 5 günün kaybedenleri" BIST −%12,6 (0/15 yıl), kripto −%25,1 (1/8).
+- **Ek sınama (sonradan eklendi, `53efadf`, öyle işaretli):** sepet + trend filtresi kriptoda +%43,3 / −%66; **2021 çıkarılınca beş yılın toplamı +%4, Bitcoin +%30.** Bulgu sayılmaz. BIST'te filtre düşüşü −%61'den −%26'ya indiriyor (nakit faizsiz sayılarak).
+- **ABD'de geçen iki ölçü ("küçük olan iyi") hayatta kalma yanlılığının ürünü.**
+- `research_results['world_scan']`; sayfa `#/tarama`. İlk koşunun çıktısı `data/research/world/world_scan_first_run.json` (yerel).
+
+**DAG:** `world_markets` (model sepetinden sonra; ağır okuyucular sırayla), ardından `paper_follow_world` (kripto / ABD portföylerine bağlı stratejiler yeni mumlarla), en sonda `akd_study`. Herkese açık veri paketi kripto ve ABD satırlarını içermez (`snapshot.export`).
+
+**Testler:** Python 144 (`test_world.py` 12, `test_akd.py` 11), JS 55, PHP 19. Hiçbir test kaynağa gitmez.
+
+**Bulunan ve düzeltilmeyen:** BIST fiyat güncellemesi `yfinance` 1.8.0 ile yapılıyor ve bu sürüm Yahoo'ya Chrome gibi görünerek gidiyor (`impersonate="chrome"`): projenin "dürüst User-Agent" kuralına aykırı. Yeni kod doğrudan ve kendi adıyla gidiyor; `market_refresh.py`, `instruments.py`, `gold_forecast.py`, `intraday.py` aynı yola çekilmeli.
+
+**Yapılmayanlar:** kripto model sepetinin üretime alınması ve sanal portföyle ileriye doğru izlenmesi (BIST'teki `alpha.run` + `basket_follow` hattının uyarlanması); vadeli işlem verisi (fonlama, açık pozisyon); ABD için geçmiş endeks üyeleri; hisse tokenlarını ayıran kuralın borsanın kendi sınıflandırmasıyla değiştirilmesi; Yahoo hacim onarımı (§27); adı bilinmeyen 20 üye kodu.

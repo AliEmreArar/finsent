@@ -281,5 +281,53 @@ check('agent context from the Funds pages is checked before it reaches the promp
     eq(count($A::fundContext(['fund_basket' => array_fill(0, 30, ['code' => 'AK3'])])['fund_basket']), 12);
 });
 
+check('markets: which one a request names, and the Borsa İstanbul row filter', function () {
+    $M = \FinSent\Markets::class;
+    eq($M::valid(null), 'bist');
+    eq($M::valid(' Crypto '), 'crypto');
+    eq($M::valid('us', true), 'us');
+    throwsHttp(fn() => $M::valid('nasdaq'), 400);
+    throwsHttp(fn() => $M::valid('bist', true), 400);                    // where only the other markets make sense
+    eq($M::bistRows('m'), "m.source NOT IN ('instrument', 'crypto', 'us')");
+    eq($M::info('crypto')['benchmark'], 'BTCUSDT');
+    eq($M::info('crypto')['fractional'], true);
+    eq($M::info('us')['currency'], 'USD');
+    // a symbol's market without a database
+    $M::prime(['BTCUSDT' => 'crypto', 'AAPL' => 'us', 'THYAO' => 'bist', 'BRKB' => 'us', 'XAUUSD' => 'bist', 'SPX' => 'bist']);
+    eq($M::isWorld('BTCUSDT'), true);
+    eq($M::isWorld('THYAO'), false);
+    $MC = \FinSent\Controllers\MarketController::class;
+    eq($MC::yahooTicker('THYAO'), 'THYAO.IS');
+    eq($MC::yahooTicker('AAPL'), 'AAPL');
+    eq($MC::yahooTicker('BRKB'), 'BRK-B');                               // the class letter: stored without the dot, asked with a dash
+    eq($MC::yahooTicker('SPX'), '^GSPC');
+    eq($MC::usdQuoted('BTCUSDT'), true);
+    eq($MC::usdQuoted('XAUUSD'), true);
+    eq($MC::usdQuoted('THYAO'), false);
+    $M::prime();
+});
+
+check('paper sizeOrder: a crypto portfolio trades fractions of a coin', function () {
+    $P = \FinSent\Controllers\PaperController::class;
+    $st = ['cash' => 1000.0, 'positions' => ['BTCUSDT' => ['shares' => 0.0125]]];
+    // 1000 dollars at 60 000 with a 0.10 % fee: a sixtieth of a coin, to six decimals
+    $fill = $P::sizeOrder($st, 'BTCUSDT', 'buy', 60000.0, null, 1000.0, 10, true);
+    eq($fill['shares'], 0.01665);
+    eq($fill['gross'] * 1.001 <= 1000.0, true);
+    throwsHttp(fn() => $P::sizeOrder($st, 'BTCUSDT', 'buy', 60000.0, null, 1000.0, 10), 400);      // whole coins: the money buys none
+    eq($P::sizeOrder($st, 'BTCUSDT', 'sell', 60000.0, null, null, 10, true)['shares'], 0.0125);
+    eq($P::sizeOrder($st, 'BTCUSDT', 'sell', 60000.0, 0.0050004, null, 10, true)['shares'], 0.005);
+    eq($P::sizeOrder($st, 'BTCUSDT', 'sell', 60000.0, 1.0, null, 10, true)['shares'], 0.0125);      // never more than is held
+    throwsHttp(fn() => $P::sizeOrder($st, 'BTCUSDT', 'buy', 60000.0, null, 0.00001, 10, true), 400);
+});
+
+check('columnar keeps the decimals of a price below one', function () {
+    $c = SC::columnar([['trade_date' => '2026-11-27', 'open' => '0.000003380000', 'high' => '0.000003550000', 'low' => '0.000003260000',
+                        'close' => '0.000003470000', 'volume_try' => 44400000.4]]);
+    eq($c['close'], [0.00000347]);
+    eq($c['open'], [0.00000338]);
+    eq($c['volume'], [44400000]);
+});
+
 echo "\n$passed passed, $failed failed\n";
 exit($failed ? 1 : 0);

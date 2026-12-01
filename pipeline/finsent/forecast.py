@@ -183,6 +183,24 @@ class CalibratedModel:
         return np.clip(self.iso.predict(raw) + (raw - 0.5) * 1e-3, 0.0, 1.0)
 
 
+# The saved models name this class by its module. Run as ``python -m finsent.forecast`` the module
+# is "__main__", and a file written that way could not be read by the DAG (the forecast task of
+# 30 Nov 2026 failed on it). The class always gives the package path, and ``_load_models`` reads a
+# file written under the other name.
+CalibratedModel.__module__ = "finsent.forecast"
+
+
+def _load_models(path):
+    import sys
+
+    import joblib
+
+    main = sys.modules.get("__main__")
+    if main is not None and not hasattr(main, "CalibratedModel"):
+        main.CalibratedModel = CalibratedModel
+    return joblib.load(path)
+
+
 def _fit_calibrated(fit: pd.DataFrame, cal: pd.DataFrame, ycol: str) -> CalibratedModel:
     from sklearn.ensemble import HistGradientBoostingClassifier
     from sklearn.isotonic import IsotonicRegression
@@ -423,7 +441,7 @@ def run(settings: Settings, as_of: date | None = None, symbols: list[str] | None
     del raw
     _release_memory()
     if predict_only and path.exists():
-        trained = joblib.load(path)
+        trained = _load_models(path)
         log.info("loaded models from %s (trained %s)", path, trained.get("as_of"))
     else:
         trained = train_models(feat)

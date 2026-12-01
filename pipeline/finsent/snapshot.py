@@ -102,7 +102,9 @@ def export(settings: Settings, out: Path) -> dict:
         schema = _table_schema(settings, table)
         rows = 0
         with pq.ParquetWriter(out / _asset_name(rel), schema, compression="zstd") as writer,                 connect(settings) as conn, conn.cursor() as cur:
-            cur.execute(f"SELECT {', '.join(f'`{c}`' for c in schema.names)} FROM `{table}`")
+            # crypto and US bars are not part of a snapshot: `finsent world-update` takes them from their sources again
+            where = " WHERE source NOT IN ('crypto', 'us')" if table == "market_daily" else ""
+            cur.execute(f"SELECT {', '.join(f'`{c}`' for c in schema.names)} FROM `{table}`{where}")
             while True:
                 batch = cur.fetchmany(CHUNK)
                 if not batch:
@@ -136,7 +138,7 @@ def export(settings: Settings, out: Path) -> dict:
     except OSError:
         commit = None
     with connect(settings) as conn, conn.cursor() as cur:
-        cur.execute("SELECT MIN(trade_date), MAX(trade_date) FROM market_daily")
+        cur.execute("SELECT MIN(trade_date), MAX(trade_date) FROM market_daily WHERE source NOT IN ('crypto', 'us')")
         m0, m1 = cur.fetchone()
         cur.execute("SELECT MIN(published_at), MAX(published_at) FROM disclosures")
         d0, d1 = cur.fetchone()

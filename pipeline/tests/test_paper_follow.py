@@ -87,6 +87,8 @@ class FakeHttp:
             return FakeResp(self.strategy)
         if url.endswith("/api/strategy/data"):
             self.data_params = params
+            if getattr(self, "get_data", None):
+                return FakeResp(self.get_data(params))
             return FakeResp({"from": params["from"], "series": {"THYAO": {"date": []}}})
         raise AssertionError(url)
 
@@ -103,7 +105,8 @@ def test_follow_account_places_runner_orders(tmp_path, monkeypatch):
     monkeypatch.setattr(pf, "run_job", lambda job, d: answer if job["config"]["timeframe"] == "1w" else {"ok": False})
     out = pf.follow_account(http, "http://web", 1, tmp_path, date(2026, 11, 26))
     assert out["status"] == "applied"
-    assert http.data_params["warmup_days"] == 1800 and http.data_params["currency"] == "TRY"
+    # prices come in the currency the portfolio holds: the server decides from the symbols' market
+    assert http.data_params["warmup_days"] == 1800 and http.data_params["currency"] == "NATIVE"
     assert [p[1]["symbol"] for p in http.posted] == ["THYAO", "BAD"]
     assert http.posted[0][1] == {"symbol": "THYAO", "side": "buy", "amount": 30000, "note": "Takip: [veri 2026-11-06] hedef"}
     assert len(out["placed"]) == 1 and out["failed"][0]["error"] == "yetersiz sanal bakiye"
@@ -162,3 +165,21 @@ def test_run_only_follows_linked_accounts_and_survives_errors(tmp_path, monkeypa
     out = pf.run(base="http://web", directory=tmp_path, today=date(2026, 11, 26))
     assert calls == [1]
     assert out["linked"] == 1 and out["results"][0]["status"] == "error"
+
+
+def test_a_crypto_portfolio_runs_with_fractional_lots(tmp_path, monkeypatch):
+    http = FakeHttp({"id": 1, "strategy_id": 7, "value": 10000.0, "positions": [], "trades": [], "fractional": True, "market": "crypto"},
+                    {"id": 7, "name": "Kripto", "code": "const strategy={onBar(){}}", "config": {"symbols": ["BTCUSDT"]}})
+    http.get_data = lambda params: {"from": params["from"], "market": "crypto", "series": {"BTCUSDT": {"date": []}}}
+    seen = {}
+
+    def run_job(job, directory):
+        seen.update(job)
+        return {"ok": True, "asOf": "2026-11-29", "signals": [{}], "orders": [{"symbol": "BTCUSDT", "side": "buy", "amount": 2000, "reason": "hedef"}]}
+
+    monkeypatch.setattr(pf, "run_job", run_job)
+    out = pf.follow_account(http, "http://web", 1, tmp_path, date(2026, 11, 30))
+    assert out["status"] == "applied"
+    assert seen["config"]["lotSize"] == 1e-6                     # a fraction of a coin, not whole coins
+    assert seen["account"]["fractional"] is True
+    assert pf.engine_config({}, "x")["lotSize"] == 1             # stocks stay whole

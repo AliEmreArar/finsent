@@ -330,22 +330,23 @@ def simulate_tranches(score: pd.DataFrame, adj: dict, hold: int = 5, **kw) -> pd
     return out
 
 
-def performance(ret: pd.Series, bench: pd.Series | None = None) -> dict:
-    """Annualised figures. With ``bench``: the excess (log) return, its t value and yearly breakdown."""
+def performance(ret: pd.Series, bench: pd.Series | None = None, year: float = 252.0) -> dict:
+    """Annualised figures. With ``bench``: the excess (log) return, its t value and yearly breakdown.
+    ``year`` is the number of bars in a year (252 sessions; 365 for a market that never closes)."""
     ret = ret.dropna()
     if ret.empty:
         return {}
-    years = len(ret) / 252.0
+    years = len(ret) / year
     eq = (1 + ret).cumprod()
-    out = {"cagr": float(eq.iloc[-1] ** (1 / years) - 1), "vol": float(ret.std() * np.sqrt(252)),
+    out = {"cagr": float(eq.iloc[-1] ** (1 / years) - 1), "vol": float(ret.std() * np.sqrt(year)),
            "max_drawdown": float((eq / eq.cummax() - 1).min()), "years": round(years, 2)}
     if bench is not None:
         b = bench.reindex(ret.index).fillna(0.0)
         ex = np.log1p(ret) - np.log1p(b)
         out["bench_cagr"] = float((1 + b).prod() ** (1 / years) - 1)
-        out["excess"] = float(np.expm1(ex.mean() * 252))
-        out["tracking_error"] = float(ex.std() * np.sqrt(252))
-        out["ir"] = float(ex.mean() / ex.std() * np.sqrt(252)) if ex.std() > 0 else None
+        out["excess"] = float(np.expm1(ex.mean() * year))
+        out["tracking_error"] = float(ex.std() * np.sqrt(year))
+        out["ir"] = float(ex.mean() / ex.std() * np.sqrt(year)) if ex.std() > 0 else None
         # weekly blocks: daily excess returns of overlapping holdings are autocorrelated
         wk = ex.groupby(np.arange(len(ex)) // 5).sum()
         out["t"] = float(wk.mean() / wk.std(ddof=1) * np.sqrt(len(wk))) if len(wk) > 2 and wk.std() > 0 else None

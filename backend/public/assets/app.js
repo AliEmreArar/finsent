@@ -21,6 +21,28 @@ const money = (v) => {
   if (a >= 1e6) return `${num(v / 1e6, 1)} mn ₺`;
   return `${num(v, 0)} ₺`;
 };
+// ------------------------------------------------------------------ markets
+// Borsa İstanbul is the home market, with everything built on it (KAP, custody, broker
+// distribution, funds, the model). Crypto pairs and US stocks are priced in dollars and have the
+// pages that need prices only: market, chart, pairs, the scan, the strategy lab, paper portfolios.
+const MARKETS = {
+  bist: { name: 'BIST', long: 'Borsa İstanbul', currency: 'TRY', benchmark: 'XU100', benchName: 'BIST 100', asset: 'Hisse', search: 'Hisse ara… (ASELS, THYAO)', pair: 'PGSUS/THYAO' },
+  crypto: { name: 'Kripto', long: 'Kripto paralar', currency: 'USD', benchmark: 'BTCUSDT', benchName: 'Bitcoin', asset: 'Coin', search: 'Coin ara… (BTC, ETH, SOL)', pair: 'ETHUSDT/BTCUSDT' },
+  us: { name: 'ABD', long: 'ABD hisseleri', currency: 'USD', benchmark: 'SPX', benchName: 'S&P 500', asset: 'Hisse', search: 'Hisse ara… (AAPL, NVDA)', pair: 'AAPL/MSFT' },
+};
+const BIST_ONLY = new Set(['bildirimler', 'sinyaller', 'model', 'takas', 'akd', 'fonlar']);
+let MARKET = (() => { try { const m = localStorage.getItem('finsent.market'); return MARKETS[m] ? m : 'bist'; } catch { return 'bist'; } })();
+// decimals a price needs: 2 from one upwards, four significant digits below (a coin can cost a millionth of a dollar)
+const pxDec = (p) => { const a = Math.abs(Number(p)); return !isFinite(a) || a === 0 || a >= 1 ? 2 : Math.min(12, 3 - Math.floor(Math.log10(a))); };
+const px = (v) => (v === null || v === undefined || isNaN(v) ? '–' : num(v, pxDec(v)));
+const cashIn = (v, currency = 'TRY') => {
+  if (v === null || v === undefined || !Number.isFinite(Number(v))) return '–';
+  if (currency !== 'USD') return money(Number(v));
+  const a = Math.abs(v), s = v < 0 ? '−' : '';
+  if (a >= 1e9) return `${s}$${num(a / 1e9, 1)} mr`;
+  if (a >= 1e6) return `${s}$${num(a / 1e6, 1)} mn`;
+  return `${s}$${num(a, a >= 1000 ? 0 : 2)}`;
+};
 const MONTHS = ['Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara'];
 const fdate = (s, time = false) => {
   if (!s) return '–';
@@ -109,8 +131,8 @@ Chart.defaults.animation.duration = 900;
 Chart.defaults.animation.easing = 'easeOutQuart';
 const tooltip = { backgroundColor: '#18181b', borderColor: '#2e2e32', borderWidth: 1, titleColor: '#f4f4f2', bodyColor: '#a3a29d', padding: 10, displayColors: false, cornerRadius: 8 };
 const charts = {};
-const INSTRUMENTS = new Set(['ALTIN', 'XAUUSD', 'GUMUS', 'XAGUSD', 'USDTRY', 'EURTRY', 'XU100']);
-const USD_QUOTED = new Set(['XAUUSD', 'XAGUSD']);
+const INSTRUMENTS = new Set(['ALTIN', 'XAUUSD', 'GUMUS', 'XAGUSD', 'USDTRY', 'EURTRY', 'XU100', 'SPX']);
+const USD_QUOTED = new Set(['XAUUSD', 'XAGUSD', 'SPX']);
 const GOLDISH = new Set(['ALTIN', 'XAUUSD', 'GUMUS', 'XAGUSD']);
 function spark(values, w = 120, h = 34) {
   if (!values?.length) return '';
@@ -143,7 +165,7 @@ function moverRows(rows) {
   if (!rows?.length) return '<div class="empty">Veri yok</div>';
   return `<div class="rows">${rows.map((r) => `<a class="row" href="#/hisse/${esc(r.symbol)}">
       <span class="sym">${esc(r.symbol)}</span><span class="name">${esc(cleanTitle(r.title))}</span>
-      <span class="px num">${num(r.close)}</span>${chg(r.pct_change)}</a>`).join('')}</div>`;
+      <span class="px num">${px(r.close)}</span>${chg(r.pct_change)}</a>`).join('')}</div>`;
 }
 const cleanTitle = (t) => (t || '').replace(/\s*\(örnek veri\)/, '');
 function meter(score) {
@@ -176,6 +198,7 @@ function newsItem(d, showSym = true) {
 
 // ------------------------------------------------------------------ page: market
 async function pageMarket(v) {
+  if (MARKET !== 'bist') return window.pageWorld(v, MARKET);
   v.innerHTML = `
     <div class="page-head"><div><h1>Piyasa</h1><div class="sub" id="mk-sub">Borsa İstanbul günlük görünüm</div></div></div>
     <div class="grid g-hero">
@@ -280,7 +303,7 @@ function miniMeter(s) {
 let lw = null;
 async function pageStock(v, sym) {
   if (!sym) {
-    const list = await api('/symbols');
+    const list = await api(`/symbols?market=${MARKET}`);
     sym = (list[0] && list[0].symbol) || 'ASELS';
     location.replace(`#/hisse/${sym}`); return;
   }
@@ -313,7 +336,7 @@ async function pageStock(v, sym) {
       <div class="chips" id="draw-list" style="margin-top:8px"></div>
       <div class="chart-note"><span><span class="line-key" style="background:#d4d3ce"></span><span id="ma1-l">50 günlük ort.</span></span>
         <span><span class="line-key" style="background:#6e6d68"></span><span id="ma2-l">200 günlük ort.</span></span>
-        <span>▲▼ KAP bildirimi (yeşil olumlu, kırmızı olumsuz)</span>
+        <span id="kap-key">▲▼ KAP bildirimi (yeşil olumlu, kırmızı olumsuz)</span>
         <span style="margin-left:auto">Grafik: <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts</a></span></div>
     </div>
     <div class="card reveal" id="fc-card" style="margin-top:16px;animation-delay:.08s"><div class="card-head"><h2>Sırada ne olabilir?</h2><span class="hint">Tüm BIST verisiyle eğitilmiş model · kalibre olasılıklar</span></div><div id="fc-model"></div><div id="fc">${skel(150)}</div></div>
@@ -337,14 +360,16 @@ async function pageStock(v, sym) {
     if (t === 'clear') { if (confirm('Bu hissedeki tüm çizimler silinsin mi?')) window.__draw?.clear(); return; }
     window.__draw?.setTool(t === 'select' ? null : t);
   });
-  const st = { range: '1y', interval: '1d', currency: USD_QUOTED.has(sym) ? 'USD' : 'TRY' };
-  if (st.currency === 'USD') $$('#st-cur button').forEach((x) => x.classList.toggle('on', x.dataset.c === 'USD'));
+  // the currency is the symbol's own until the user picks one: the server knows which symbols are priced in dollars
+  const st = { range: '1y', interval: '1d', currency: null };
   const load = async () => {
     const intraday = ['15m', '1h', '4h'].includes(st.interval);
     $('#st-range').style.display = intraday ? 'none' : '';
     $('#st-chart').style.opacity = '.35';
     try {
-      const m = await api(`/market/${sym}?range=${st.range}&interval=${st.interval}&currency=${st.currency}`);
+      const m = await api(`/market/${sym}?range=${st.range}&interval=${st.interval}${st.currency ? `&currency=${st.currency}` : ''}`);
+      st.currency = m.currency;
+      $$('#st-cur button').forEach((x) => x.classList.toggle('on', x.dataset.c === st.currency));
       drawPrice(m);
       window.dispatchEvent(new Event('finsent:chart'));
       return m;
@@ -391,7 +416,16 @@ async function pageStock(v, sym) {
   renderStats(m.stats);
   $('#asof').textContent = `Son kapanış: ${fdate(m.to)}`;
 
-  loadQuote(sym, m.stats);
+  const market = m.market || 'bist';
+  if (market !== MARKET && !INSTRUMENTS.has(sym)) setMarket(market, false);     // a link into another market: the selector follows
+  loadQuote(sym, m.stats, m.usd_quoted ? '$' : '');
+  if (market !== 'bist') {   // crypto / US: none of the Borsa İstanbul cards (KAP, custody, broker distribution, funds, the model)
+    ['fc-card', 'tk-card', 'akd-card', 'fh-card', 'kap-key'].forEach((id) => document.getElementById(id)?.remove());
+    document.querySelectorAll('#soc-go, #ins-go').forEach((b) => b.closest('.grid')?.remove());
+    document.getElementById('sig')?.closest('.grid')?.remove();
+    window.renderWorldAsset?.(sym, m);
+    return;
+  }
   if (INSTRUMENTS.has(sym)) {   // gold / FX / index: no KAP, forecast or X cards - show cross-asset analysis instead
     $('#fc-card').outerHTML = `<div class="card reveal" id="gold-card" style="margin-top:16px"><div class="card-head"><h2>${GOLDISH.has(sym) ? 'Altın analizi' : 'Karşılaştırmalı görünüm'}</h2>
       <span class="hint">Gram altın, ons, döviz ve borsa</span></div><div id="gold">${skel(260)}</div></div>`;
@@ -435,7 +469,7 @@ async function pageStock(v, sym) {
 
 
 const GOLD_FC = new Set(['ALTIN', 'XAUUSD', 'GUMUS', 'XAGUSD']);
-const priceDec = (p, currency) => (currency === 'USD' && Math.abs(p) < 100 ? 3 : 2);
+const priceDec = (p, currency) => (Math.abs(p) < 1 ? pxDec(p) : currency === 'USD' && Math.abs(p) < 100 ? 3 : 2);
 const HZ_NAME = { 1: 'Yarın', 5: '1 hafta', 20: '1 ay' };
 // Probability bands (p05/p16/p50/p84/p95 per horizon): shared by the gold and stock forecast cards.
 function rangeBlock(horizons, close, cur, d, btnId) {
@@ -543,7 +577,7 @@ function renderStats(s) {
   const ret = (l, v) => `<div class="stat"><div class="l">${l}</div><div class="v num ${dirCls(v)}">${arrow(v)} ${pct(v, 1)}</div></div>`;
   $('#st-stats').innerHTML = `${ret('1 hafta', s.change_1w)}${ret('1 ay', s.change_1m)}${ret('3 ay', s.change_3m)}${ret('1 yıl', s.change_1y)}
     <div class="stat"><div class="l">52 hafta aralığı</div><div class="range-bar"><i style="left:${Math.max(0, Math.min(1, pos52)) * 100}%"></i></div>
-      <div class="d num">${num(s.low_52w)} – ${num(s.high_52w)}</div></div>
+      <div class="d num">${px(s.low_52w)} – ${px(s.high_52w)}</div></div>
     <div class="stat"><div class="l">RSI · trend</div><div class="v num">${num(rsi, 0)} <span class="small muted" style="font-weight:400">${rsiTxt}</span></div><div class="d">${trend}</div></div>`;
 }
 
@@ -597,6 +631,11 @@ function drawPrice(m) {
   const up = css('--up'), down = css('--down');
   const bars = m.bars.filter((b) => b.close !== null);
   const candle = lw.addCandlestickSeries({ upColor: up, downColor: down, borderVisible: false, wickUpColor: up, wickDownColor: down, priceLineColor: 'rgba(255,255,255,.25)' });
+  const small = Number(bars.at(-1)?.close);
+  if (small > 0 && small < 1) {   // a price below one: the scale needs the decimals the price has
+    const dec = pxDec(small);
+    candle.applyOptions({ priceFormat: { type: 'price', precision: dec, minMove: Math.pow(10, -dec) } });
+  }
   const T = bars.map((b) => barTime(b, intraday));
   candle.setData(bars.map((b, i) => {
     const close = Number(b.close), open = b.open !== null ? Number(b.open) : close;
@@ -647,13 +686,13 @@ function drawPrice(m) {
   lw.subscribeCrosshairMove((p) => { if (p.time) show(p.seriesData.get(candle), p.time); });
 }
 
-async function loadQuote(sym, stats) {
+async function loadQuote(sym, stats, unit = '') {
   try {
     const q = await api(`/quote/${sym}`);
-    $('#st-price').textContent = num(q.price);
+    $('#st-price').textContent = unit + px(q.price);
     $('#st-chg').innerHTML = `${chg((q.change_pct ?? 0) / 100)}<span class="muted small">${esc(q.source)} · ${fdate(q.market_time, true)}</span>`;
   } catch {
-    $('#st-price').textContent = num(stats.close);
+    $('#st-price').textContent = unit + px(stats.close);
     $('#st-chg').innerHTML = `${chg(stats.change_1d)}<span class="muted small">günlük kapanış</span>`;
   }
 }
@@ -1133,13 +1172,37 @@ async function pageSystem(v) {
 
 // ------------------------------------------------------------------ search
 let SYMBOLS = [];
+async function loadSymbols() {
+  try { SYMBOLS = await api(`/symbols?market=${MARKET}`); } catch { SYMBOLS = []; }
+}
+// The market selector: which symbols the search knows, which pages the sidebar offers.
+function applyMarket() {
+  const m = MARKETS[MARKET];
+  $$('#market-seg button').forEach((b) => b.classList.toggle('on', b.dataset.m === MARKET));
+  $$('.sidebar nav a').forEach((a) => { a.hidden = MARKET !== 'bist' && BIST_ONLY.has(a.dataset.route); });
+  const pair = document.querySelector('.sidebar nav a[data-route="cift"]');
+  if (pair) pair.href = `#/cift/${m.pair}`;
+  const asset = document.querySelector('.sidebar nav a[data-route="hisse"] span');
+  if (asset) asset.textContent = m.asset;
+  $('#search').placeholder = m.search;
+  document.title = `FinSent · ${m.long}`;
+}
+async function setMarket(m, navigate = true) {
+  if (!MARKETS[m] || m === MARKET) return;
+  MARKET = m;
+  try { localStorage.setItem('finsent.market', m); } catch { /* private mode */ }
+  applyMarket();
+  await loadSymbols();
+  if (!navigate) return;
+  if (location.hash === '#/piyasa') route(); else location.hash = '#/piyasa';
+}
 async function initSearch() {
-  try { SYMBOLS = await api('/symbols'); } catch { SYMBOLS = []; }
+  await loadSymbols();
   const input = $('#search'), box = $('#search-results');
   let hl = 0, hits = [];
   const render = () => {
     box.innerHTML = hits.map((s, i) => `<a href="#/hisse/${esc(s.symbol)}" class="${i === hl ? 'hl' : ''}"><span><b>${esc(s.symbol)}</b>
-      <span class="muted small"> ${esc(cleanTitle(s.title))}</span></span><span class="num ${dirCls(s.pct_change)}">${num(s.close)}</span></a>`).join('');
+      <span class="muted small"> ${esc(cleanTitle(s.title))}</span></span><span class="num ${dirCls(s.pct_change)}">${px(s.close)}</span></a>`).join('');
     box.classList.toggle('open', hits.length > 0);
   };
   input.oninput = () => {
@@ -1161,10 +1224,12 @@ async function initSearch() {
 const ROUTES = { piyasa: pageMarket, hisse: pageStock, cift: (v, a) => pagePair(v, a, location.hash.split('/')[3]), bildirimler: (v, a) => pageNews(v, a), sinyaller: pageSignals, analiz: pageAnalyze, sistem: pageSystem,
   strateji: (v, a) => window.pageLab(v, a), stratejiler: (v) => window.pageStrategies(v),
   portfoy: (v, a) => window.pagePaper(v, a),
-  model: (v) => window.pageModel(v), takas: (v, a) => window.pageTakas(v, a), akd: (v, a) => window.pageAkd(v, a), fonlar: (v, a) => window.pageFunds(v, a) };
+  model: (v) => window.pageModel(v), takas: (v, a) => window.pageTakas(v, a), akd: (v, a) => window.pageAkd(v, a), fonlar: (v, a) => window.pageFunds(v, a),
+  tarama: (v) => window.pageScan(v) };
 async function route() {
   const [, name = 'piyasa', arg] = location.hash.split('/');
   const page = ROUTES[name] || pageMarket;
+  if (BIST_ONLY.has(name) && MARKET !== 'bist') await setMarket('bist', false);     // these pages exist for Borsa İstanbul only
   $$('.sidebar nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === (ROUTES[name] ? (name === 'stratejiler' ? 'strateji' : name) : 'piyasa')));
   if (window.__pageCleanup) { try { window.__pageCleanup(); } catch { /* ignore */ } window.__pageCleanup = null; }
   if (lw && name !== 'hisse') { lw.remove(); lw = null; }
@@ -1187,6 +1252,8 @@ const scriptsReady = new Promise((done) => (document.readyState === 'loading'
     $('#llm-status').innerHTML = `<span class="dot"></span>Sistem çalışıyor<br><b>${h.llm_provider === 'xai' ? 'Grok' : h.llm_provider === 'anthropic' ? 'Claude' : 'Sözlük'}</b> ${h.llm_provider !== 'lexicon' ? esc(h.llm) : ''}`;
   } catch { $('#llm-status').textContent = 'API erişilemiyor'; }
   await scriptsReady;
+  applyMarket();
+  $$('#market-seg button').forEach((b) => (b.onclick = () => setMarket(b.dataset.m)));
   initSearch();
   route();
 })();

@@ -4,7 +4,7 @@
 > 🤝 **Agent handoff:** [AGENT_HANDOFF.md](AGENT_HANDOFF.md) gives the current state, decisions, findings and open tasks.
 > ⚠️ Research and education project. Nothing here is investment advice.
 
-FinSent brings Borsa Istanbul market data and KAP (Kamuyu Aydınlatma Platformu) company disclosures into one analysis application. It has four parts:
+FinSent brings Borsa Istanbul market data and KAP (Kamuyu Aydınlatma Platformu) company disclosures into one analysis application; crypto pairs and US stocks sit next to it with the pages that need prices only ([Crypto and US stocks](#crypto-and-us-stocks-finsentworld-market-selector-tarama)). It has four parts:
 
 | Layer | What it does | Where |
 |---|---|---|
@@ -45,6 +45,8 @@ docker compose exec airflow finsent seed          # downloads the data snapshot 
 ```
 
 On a **Linux** host, Airflow must be able to write the bind-mounted `data/` folder. Before `up`, either run `echo "AIRFLOW_UID=$(id -u)" >> .env` or run `sudo chown -R 50000:0 data`. Without one of them, `finsent seed` fails with `PermissionError: /opt/finsent/data/...`. Docker Desktop on Windows and macOS does not need either.
+
+**Opening it afterwards, in one step:** double-click `finsent.bat` on Windows, or run `./finsent.sh` in Git Bash, on macOS or on Linux. It starts Docker Desktop if it is not running, brings the services up, waits until the app answers and opens it in the browser (about half a minute when Docker has to start, a few seconds when everything is already up). On Windows it starts Docker Desktop through the desktop shell, the way a click on its icon does: started as a child of a tool that keeps its processes in a container of its own, Docker's backend cannot open the socket files of its last session and shows its error window instead of starting.
 
 Open http://localhost:8080. Everything except the live LLM features works without an API key: the agent panel, rescoring, X search and the market brief need `XAI_API_KEY`.
 
@@ -276,6 +278,41 @@ These are licensed market figures, as custody is: fine for personal research at 
 - **Following the members by their record** (walk-forward, 45 months): rank correlation 0.026, t 2.1, t 0.8 with controls. Not evidence.
 - **Single sessions (65 of them): nothing.** As run, the pilot showed a strong opposite sign; that was the limit-down queues of the autumn 2026 sell-off (a locked stock's few trades are almost all between members, and the next day is down again). Without the stock-days that closed at a price limit, nothing is left.
 - **In the app:** the table of the thirteen tests on the AKD page with the bands and the stocks that sit in the lowest band today, one sentence on a stock's card when the month window puts it there, and the same evidence in the assistant's `get_akd`. A warning mark, not a buy signal; picked after seeing the twelve results and not confirmed on other data.
+
+## Crypto and US stocks (`finsent.world`, market selector, `#/tarama`)
+
+The sidebar starts with a market: **BIST · Kripto · ABD**. Borsa İstanbul keeps every page. The other two get the pages that need prices only: a market page, the chart card, pairs, the strategy lab, paper portfolios and the scan. Full note with every table: [docs/piyasalar.md](docs/piyasalar.md); every source of the project: [docs/veri_kaynaklari.md](docs/veri_kaynaklari.md).
+
+- **Data** (`pipeline/finsent/world.py`, local store `data/market/world.db`): crypto is every USDT pair of Binance spot from its public market-data API (no key), the delisted pairs included, since 2017; a bar carries the traded value, the number of trades and the value in which the buyer crossed the spread. US is the S&P 500's members from Wikipedia's list and their bars from Yahoo's chart endpoint since 2000 (split-adjusted prices, dividends, volume). An honest User-Agent, spaced requests, and a "slow down" answer stops the run.
+- **What is left out of crypto:** stablecoins and fiat, pegged and leveraged tokens, and the tokens that track stocks and ETFs (118 since June 2026). A list of names goes stale, so the last two kinds are found from the data (`classify_crypto`).
+- **Returns** (`world.returns`): US returns count the dividend; a spin-off whose price and distribution do not add up is left out. In crypto a bar after a break in trading starts a new series, which is how every token swap in the data shows (a real collapse trades every day).
+- **In the app:** the same price table (`market_daily`, `source` = `crypto` / `us`, prices in USD); every market-wide BIST query sees BIST rows only (`FinSent\Markets`). Live price from Binance's public ticker (crypto) or Yahoo (US). A paper portfolio belongs to one market: virtual TL against BIST 100, virtual dollars against Bitcoin with fractions of a coin, or virtual dollars against the S&P 500. No order leaves the application.
+- **Survivorship:** the US universe is today's members only, so US results are flattered; the pages say so.
+
+### The same measures in three markets (`scripts/world_scan.py`)
+
+Fourteen price-and-volume measures from the literature (plus three only crypto bars carry and one only the US data carries) against the return of the next 5 and 20 bars from the close *after* the signal day; long-only baskets after costs; the walk-forward ranking model behind the BIST model basket, fitted in each market on its own past; the four standard trend rules on each benchmark. Measures, expected signs, universes, costs and the threshold (|t| ≥ 3) were committed before the first run.
+
+| | BIST (2012 – 2026) | US (2005 – 2026, today's members) | Crypto (Sep 2019 – 2026) |
+|---|---|---|---|
+| Volatility, rank correlation with the next 20 bars | −0.076 (t −7.3, 15/15 years) | +0.025 (t 1.9) | −0.155 (t −6.7, 8/8 years) |
+| Nearness to the 252-bar high | +0.077 (t 5.8) | −0.023 (t −1.8) | +0.098 (t 4.3) |
+| "Buy last week's losers" basket against the universe, a year | −12.6 % (t −6.5, ahead in 0/15 years) | +1.6 % (t 1.4) | −25.1 % (t −4.7, 1/8) |
+| The model: rank correlation | +0.098 (t 7.2, 10/10 years) | +0.018 (t 1.4) | +0.162 (t 7.1, 6/6 years) |
+| The model's worst fifth, per 20 bars against the mean | −1.4 % | −0.2 % | −2.9 % |
+| The model's basket against the universe, a year | +8.2 % (t 2.1) | +7.1 % (t 2.4) | +37.4 % (t 3.3) |
+| The basket itself, a year / worst fall | +47 % (TL) / −61 % | +26 % / −45 % | +11 % / −86 % |
+
+- **Borsa İstanbul and crypto show the same pattern, crypto twice as strongly:** volatile, lottery-like assets far from their high fall behind. The model, fitted only on crypto's own past, ranks coins in the right direction every year. In both markets what it knows is the loser, not the winner.
+- **It does not turn into "buy and win" in crypto.** The basket beats a universe that lost 19 % a year; it made 11 % a year itself and fell 86 % from its peak, while holding Bitcoin made 13 %. It beat Bitcoin clearly in one year (2021).
+- **A follow-up added after the first results** (and marked so): the same basket behind the trend rules made 43 % a year in crypto, almost all of it in 2021; without that year the other five add up to +4 % against +30 % for holding Bitcoin. Not a finding.
+- **Nothing in US large caps** that the data can support: the two measures that pass ("small did better") are what a universe of today's members produces.
+
+```bash
+finsent world-update                 # both markets: new bars, then the serving rows (the DAG's world_markets task)
+finsent world-status
+python scripts/world_scan.py --save  # rerun the scan and store it for the page
+```
 
 ## Funds: what each fund holds (`#/fonlar`, `finsent.funds`)
 
@@ -510,7 +547,10 @@ python -m venv .venv && .venv/Scripts/pip install -e "pipeline[test]"
 |---|---|
 | `GET /api/health` | DB status and active LLM |
 | `GET /api/overview` | KPIs, label distribution, recent directional disclosures |
-| `GET /api/symbols?q=` | Symbols with last close and disclosure sentiment |
+| `GET /api/symbols?q=&market=bist\|crypto\|us` | Symbols of a market with last close (BIST: with disclosure sentiment) |
+| `GET /api/markets` | The three markets: benchmark, currency, newest day, number of symbols |
+| `GET /api/world/{market}` | A crypto / US market on its newest day: benchmark series, breadth, movers, a row per asset with its returns |
+| `GET /api/world-scan` | The same measures in three markets (`scripts/world_scan.py --save`) |
 | `GET /api/quote/{symbol}` | Delayed intraday quote from Yahoo Finance |
 | `GET /api/forecast/{symbol}` | Direction forecast: probabilities, analog paths and model reliability |
 | `GET /api/market-summary` | BIST 100 series, breadth and movers on the latest day |
@@ -547,6 +587,7 @@ python -m venv .venv && .venv/Scripts/pip install -e "pipeline[test]"
 | `GET /api/funds/stock/{symbol}` | The funds that hold a stock |
 | `GET /api/funds/founder/{key}` | A management company's funds and what they hold together |
 | `POST /api/funds/basket` `{items: [{code, weight}]}` | Look through a basket of funds: exposure, overlap, concentration, liquidity |
+| `POST /api/paper` `{name, initial_cash, market}` | A paper portfolio of one market: `bist` (virtual TL), `crypto` or `us` (virtual USD) |
 | `POST /api/paper/{id}/link` `{strategy_id}` or `{model_basket: true}` | What a paper portfolio follows |
 
 ## Layout

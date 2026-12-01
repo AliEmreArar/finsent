@@ -70,6 +70,11 @@ READY_AT = clock(18, 45)         # Istanbul: the closing session is over; before
 ISTANBUL = ZoneInfo("Europe/Istanbul")
 IDLE_AFTER = 5                   # a member without a single share trade in this many asked sessions is not asked first
 BALANCE_ROUNDS, BALANCE_STOCKS = 3, 8
+# Stocks whose ticker changed. The source keeps three of them under today's code for their whole
+# history while the price data has the old code up to the change; the fourth is the other way
+# round. Joined under today's code (``rename_prices``, ``month_flows``), a stock is one series.
+PRICE_RENAMES = {"KOZAL": "TRALT", "KOZAA": "TRMET", "IPEKE": "TRENJ"}      # the price data's old code -> today's
+SOURCE_RENAMES = {"PEHOL": "TEHOL"}                                          # the source's old code -> today's
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS trade (            -- one member's dealings in one stock on one session
@@ -455,12 +460,95 @@ def months(settings: Settings, start: str, end: str, now: datetime | None = None
     return out
 
 
+def month_from_sessions(settings: Settings, year: int, month: int, now: datetime | None = None) -> dict:
+    """Write a calendar month from the sessions already stored: nothing is asked of the source.
+
+    The source's own month is the sum of its sessions (October 2026 taken both ways is equal in
+    every row), so once each weekday of a month is stored and balanced, or known to be a holiday,
+    the month is their sum. Returns what was written, or why nothing was."""
+    now = now or datetime.now(ISTANBUL)
+    span = _Span.month(year, month)
+    days = _weekdays(span.start, span.end)
+    if not days or not ready(days[-1], now):
+        return {"date": span.key, "built": False, "reason": "the month is not over"}
+    first, last = span.start.isoformat(), span.end.isoformat()
+    conn = connect(settings)
+    try:
+        whole = {d for (d,) in conn.execute("SELECT date FROM day WHERE unbalanced = 0 AND date BETWEEN ? AND ?", (first, last))}
+        closed = {d for (d,) in conn.execute("SELECT date FROM closed WHERE date BETWEEN ? AND ?", (first, last))}
+        missing = [d.isoformat() for d in days if d.isoformat() not in whole | closed]
+        if missing or not whole:
+            return {"date": span.key, "built": False, "reason": "sessions are missing", "missing": missing[:10]}
+        stamp = datetime.now().isoformat(timespec="seconds")
+        conn.execute(f"DELETE FROM {span.trade} WHERE date = ?", (span.key,))
+        conn.execute(f"DELETE FROM {span.asked} WHERE date = ?", (span.key,))
+        conn.execute(f"""INSERT INTO {span.trade}
+                         SELECT ?, symbol, broker, SUM(buy_lots), SUM(sell_lots), SUM(buy_value), SUM(sell_value)
+                           FROM trade WHERE date BETWEEN ? AND ? GROUP BY symbol, broker""", (span.key, first, last))
+        conn.execute(f"INSERT INTO {span.asked} SELECT ?, broker, COUNT(*), ? FROM {span.trade} WHERE date = ? GROUP BY broker",
+                     (span.key, stamp, span.key))
+        brokers, symbols, lots, value = conn.execute(
+            f"SELECT COUNT(DISTINCT broker), COUNT(DISTINCT symbol), SUM(buy_lots), SUM(buy_value) FROM {span.trade} WHERE date = ?",
+            (span.key,)).fetchone()
+        gaps = _gaps(conn, span)
+        conn.execute(f"INSERT OR REPLACE INTO {span.whole} VALUES (?,?,?,?,?,?,?)",
+                     (span.key, brokers or 0, symbols or 0, lots or 0.0, value or 0.0, len(gaps), stamp))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"date": span.key, "built": True, "sessions": len(whole), "brokers": brokers or 0, "symbols": symbols or 0,
+            "unbalanced": len(gaps)}
+
+
+def complete_months(settings: Settings, now: datetime | None = None) -> list[str]:
+    """The months the stored sessions cover from first to last weekday and the monthly tables do
+    not hold yet, written from those sessions. This is how the months after the history taken with
+    ``months`` arrive: the daily job stores the sessions, and a month completes itself."""
+    if not db_path(settings).exists():
+        return []
+    with connect(settings) as conn:
+        covered = {d[:7] for (d,) in conn.execute("SELECT date FROM day")}
+        have = {d for (d,) in conn.execute("SELECT date FROM month WHERE unbalanced = 0")}
+    built = []
+    for key in sorted(covered - have):
+        if month_from_sessions(settings, int(key[:4]), int(key[5:7]), now).get("built"):
+            built.append(key)
+    if built:
+        log.info("akd: months written from their sessions: %s", ", ".join(built))
+    return built
+
+
+def rename_prices(wide: dict) -> dict:
+    """A price panel (``alpha.load_wide``) with each renamed stock under today's code: the old
+    code's column continues in the new one's. Frames that are not sessions x symbols pass through."""
+    out = {}
+    for name, frame in wide.items():
+        if isinstance(frame, pd.DataFrame):
+            frame = frame.copy()
+            for old, new in PRICE_RENAMES.items():
+                if old in frame.columns:
+                    frame[new] = frame[new].combine_first(frame[old]) if new in frame.columns else frame[old]
+                    frame = frame.drop(columns=old)
+            frame = frame.sort_index(axis=1)
+        out[name] = frame
+    return out
+
+
+def _today_codes(f: pd.DataFrame) -> pd.DataFrame:
+    """Flows with a renamed stock's old code replaced by today's (the two never share a period)."""
+    if not f["symbol"].isin(list(SOURCE_RENAMES)).any():
+        return f
+    f["symbol"] = f["symbol"].replace(SOURCE_RENAMES)
+    return f.groupby(["month", "symbol", "broker"], as_index=False, sort=False)[["buy_lots", "sell_lots", "buy_value", "sell_value"]].sum()
+
+
 def month_flows(settings: Settings) -> pd.DataFrame:
-    """Every stored month: per stock and member the lots and value bought and sold in it."""
+    """Every stored month: per stock and member the lots and value bought and sold in it. A stock
+    the source knew under another code is given under today's."""
     with connect(settings, readonly=True) as conn:
         whole = {d for (d,) in conn.execute("SELECT date FROM month")}
         f = pd.read_sql_query("SELECT date AS month, symbol, broker, buy_lots, sell_lots, buy_value, sell_value FROM month_trade", conn)
-    return f[f["month"].isin(whole)].reset_index(drop=True)
+    return _today_codes(f[f["month"].isin(whole)].reset_index(drop=True))
 
 
 def day_flows(settings: Settings) -> pd.DataFrame:
@@ -468,7 +556,7 @@ def day_flows(settings: Settings) -> pd.DataFrame:
     with connect(settings, readonly=True) as conn:
         whole = {d for (d,) in conn.execute("SELECT date FROM day")}
         f = pd.read_sql_query("SELECT date AS month, symbol, broker, buy_lots, sell_lots, buy_value, sell_value FROM trade", conn)
-    return f[f["month"].isin(whole)].reset_index(drop=True)
+    return _today_codes(f[f["month"].isin(whole)].reset_index(drop=True))
 
 
 def month_features(flows: pd.DataFrame, top: int = 5) -> pd.DataFrame:
@@ -713,6 +801,10 @@ def run(settings: Settings | None = None, end: date | None = None) -> dict:
     if backfill_running(settings) or takas.backfill_running(settings):
         return {"skipped": "a backfill is using the source; the daily update waits for it"}
     stats = update(settings, end)
+    try:
+        stats["months_built"] = complete_months(settings)       # a month whose last session has just been stored
+    except Exception as exc:  # noqa: BLE001 - the sessions are stored; the month is written on the next run
+        log.warning("akd: a month could not be written from its sessions: %s", exc)
     try:
         stats["serving"] = load_serving_db(settings)
     except Exception as exc:  # noqa: BLE001 - the local store is the source of truth; serving can be reloaded

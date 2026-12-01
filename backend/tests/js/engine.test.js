@@ -531,3 +531,14 @@ test('gold rotation switches between the two assets and needs two symbols', () =
   assert.ok(after.filter((x) => x > 0.9).length / after.length > 0.95, 'always invested in one of the two');
   assert.throws(() => E.backtest({ code, data: { XU100: risk } }), /iki sembol/);
 });
+
+test('a fractional lot size lets a small account hold part of an expensive asset (crypto)', () => {
+  const data = { A: makeSeries([60000, 60000, 63000, 63000]) };
+  const cfg = { initialCapital: 10000, commissionBps: 0, slippageBps: 0 };
+  const whole = E.backtest({ code: BUY_FIRST_DAY, data, config: cfg });
+  assert.equal(whole.fills.length, 0);                                  // one unit costs six times the account
+  const frac = E.backtest({ code: BUY_FIRST_DAY, data, config: { ...cfg, lotSize: 1e-6 } });
+  assert.equal(frac.fills.length, 1);
+  close(frac.fills[0].shares, 10000 / 60000, 1e-6);
+  assert.ok(frac.finalCash >= 0 && frac.finalCash < 0.1);
+});
