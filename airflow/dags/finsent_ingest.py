@@ -277,8 +277,10 @@ def finsent_ingest():
     def cloud_push() -> dict:
         """What the run produced goes to the always-on copy's database (finsent.cloud): the parts of
         the shared tables that changed. Does nothing when no cloud database is configured."""
-        from finsent import cloud
-
+        try:
+            from finsent import cloud
+        except ImportError:          # the DAG file is mounted, the package is part of the image: an image built before this step
+            return {"skipped": "this pipeline image has no finsent.cloud yet: rebuild it (docker compose build airflow)"}
         return cloud.run()
 
     @task(retries=2, trigger_rule="all_done")
