@@ -708,7 +708,7 @@ final class AgentTools
     {
         $rows = Db::all('SELECT DATE(d.published_at) AS day, d.subject, d.summary, LEFT(d.body, 400) AS body, s.label, ROUND(s.score, 2) AS score,
                                 s.event_type, s.key_points, ROUND(e.car_1d * 100, 2) AS car_1d_pct, ROUND(e.car_3d * 100, 2) AS car_3d_pct
-                           FROM disclosures d LEFT JOIN v_sentiment s USING (disclosure_id) LEFT JOIN event_returns e USING (disclosure_id)
+                           FROM disclosures d ' . \FinSent\Sentiment::join('d') . ' LEFT JOIN event_returns e ON e.disclosure_id = d.disclosure_id
                           WHERE d.symbol = ? AND d.published_at > DATE_SUB(NOW(), INTERVAL ? DAY)'
                          . ($important ? " AND s.label <> 'neutral'" : '') . ' ORDER BY d.published_at DESC LIMIT 25',
                          [$symbol, max(1, min(3650, $days))]);
@@ -733,15 +733,17 @@ final class AgentTools
         if ($symbol) { $where[] = 'd.symbol = ?'; $p[] = $symbol; }
         if ($eventType) { $where[] = 's.event_type = ?'; $p[] = $eventType; }
         $w = implode(' AND ', $where);
+        // one symbol: its disclosures by key; all of them: the view (FinSent\Sentiment says why)
+        $from = 'FROM event_returns e JOIN disclosures d ON d.disclosure_id = e.disclosure_id '
+            . ($symbol ? \FinSent\Sentiment::join('e', true) : 'JOIN v_sentiment s ON s.disclosure_id = e.disclosure_id');
         $byLabel = Db::all("SELECT s.label, COUNT(*) AS n, ROUND(AVG(e.car_1d)*100, 2) AS avg_car_1d_pct, ROUND(AVG(e.car_3d)*100, 2) AS avg_car_3d_pct,
                                    ROUND(AVG(e.car_5d)*100, 2) AS avg_car_5d_pct, ROUND(AVG(e.car_3d > 0)*100, 1) AS pct_positive_3d
-                              FROM event_returns e JOIN v_sentiment s USING (disclosure_id) JOIN disclosures d USING (disclosure_id)
+                              $from
                              WHERE $w GROUP BY s.label", $p);
         $byType = Db::all("SELECT s.event_type, s.label, COUNT(*) AS n, ROUND(AVG(e.car_3d)*100, 2) AS avg_car_3d_pct
-                             FROM event_returns e JOIN v_sentiment s USING (disclosure_id) JOIN disclosures d USING (disclosure_id)
+                             $from
                             WHERE $w GROUP BY s.event_type, s.label HAVING n >= 10 ORDER BY n DESC LIMIT 25", $p);
-        $span = Db::one("SELECT MIN(d.published_at) AS f, MAX(d.published_at) AS t FROM event_returns e JOIN disclosures d USING (disclosure_id)
-                          JOIN v_sentiment s USING (disclosure_id) WHERE $w", $p);
+        $span = Db::one("SELECT MIN(d.published_at) AS f, MAX(d.published_at) AS t $from WHERE $w", $p);
         $topics = Db::one('SELECT payload FROM research_results WHERE rkey = ?', ['kap_topics']);
         $topicRows = $topics ? array_values(array_filter(json_decode((string) $topics['payload'], true)['rows'] ?? [], fn($r) => $r['label'] === null)) : [];
         $extra = $topicRows ? ['topic_study' => [

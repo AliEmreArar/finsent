@@ -33,13 +33,13 @@ final class NewsAlert
         $rows = Db::all(
             'SELECT d.disclosure_id, d.published_at, d.subject, d.summary, d.url, s.score, s.event_type, s.key_points,
                     COALESCE(e.event_date, DATE(d.published_at)) AS event_date
-               FROM disclosures d JOIN v_sentiment s USING (disclosure_id) LEFT JOIN event_returns e USING (disclosure_id)
+               FROM disclosures d ' . \FinSent\Sentiment::join('d', true) . ' LEFT JOIN event_returns e ON e.disclosure_id = d.disclosure_id
               WHERE d.symbol = ? AND s.label = "negative" AND s.provider <> "lexicon" AND s.score <= ?
                 AND COALESCE(e.event_date, DATE(d.published_at)) > ?
               ORDER BY d.published_at DESC, s.score ASC LIMIT 20',
             [$symbol, self::THRESHOLD, $from]
         );
-        // v_sentiment has one row per LLM provider: keep each disclosure once (its most negative score)
+        // a disclosure has one row per LLM provider that scored it: keep each once (its most negative score)
         $seen = [];
         $rows = array_slice(array_values(array_filter($rows, function ($r) use (&$seen) {
             if (isset($seen[$r['disclosure_id']])) {
