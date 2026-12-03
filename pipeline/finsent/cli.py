@@ -187,6 +187,9 @@ def main(argv: list[str] | None = None) -> None:
     cp.add_argument("--tables", help="only these tables, comma-separated")
     cp.add_argument("--dry-run", action="store_true", help="say what would be sent, send nothing")
     sub.add_parser("cloud-status", help="what a push would send now and how much the cloud database holds")
+    co = sub.add_parser("cloud-owner-link", help="a one-time sign-in link for the owner on the always-on copy (no mail service needed)")
+    co.add_argument("--url", required=True, help="the copy's address, e.g. https://finsent-abcd.onrender.com")
+    co.add_argument("--email", required=True, help="the owner's e-mail address (must be in that copy's FINSENT_OWNER_EMAILS)")
 
     fr = sub.add_parser("funds-reports", help="fetch a month's fund portfolio reports from KAP (holdings per fund); resumable")
     fr.add_argument("--period", required=True, help="report month, YYYY-MM")
@@ -248,6 +251,11 @@ def main(argv: list[str] | None = None) -> None:
         try:
             if args.cmd == "cloud-init":
                 out = cloud.init(settings)
+            elif args.cmd == "cloud-owner-link":
+                try:
+                    out = cloud.owner_link(args.url, args.email)
+                except ValueError as exc:
+                    raise SystemExit(str(exc))
             elif args.cmd == "cloud-push":
                 out = cloud.push(settings, tables=[t.strip() for t in args.tables.split(",")] if args.tables else None,
                                  since=args.since, dry_run=args.dry_run)

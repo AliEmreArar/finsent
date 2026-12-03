@@ -88,3 +88,23 @@ def test_the_schema_is_found_in_a_checkout_and_where_the_container_mounts_it(tmp
     assert cloud.schema_file({"FINSENT_SCHEMA_SQL": str(mounted)}, here=installed) == mounted
     with pytest.raises(RuntimeError, match="FINSENT_SCHEMA_SQL"):
         cloud.schema_file({"FINSENT_SCHEMA_SQL": str(tmp_path / "nowhere.sql")}, here=installed)
+
+
+def test_an_owner_sign_in_link_is_checked_before_it_is_written():
+    """The link written from this machine has the shape the app expects: its hash is stored, never the token."""
+    import hashlib
+
+    import pytest
+
+    token = "ab" * 32
+    url, email, digest = cloud.owner_request(" https://finsent-abcd.onrender.com/ ", " Owner@Example.com ", token)
+    assert (url, email) == ("https://finsent-abcd.onrender.com", "owner@example.com")
+    assert digest == hashlib.sha256(token.encode()).hexdigest() and token not in digest
+    for bad_url in ("http://finsent.onrender.com", "finsent.onrender.com", "https://x.example.com/path", "https://<servis-adı>.onrender.com", "bekle"):
+        with pytest.raises(ValueError):
+            cloud.owner_request(bad_url, "owner@example.com", token)
+    for bad_mail in ("owner", "owner@", "a b@example.com"):
+        with pytest.raises(ValueError):
+            cloud.owner_request("https://finsent.onrender.com", bad_mail, token)
+    with pytest.raises(ValueError):
+        cloud.owner_request("https://finsent.onrender.com", "owner@example.com", "short")

@@ -223,15 +223,33 @@ değerleri sorar:
 | `MYSQL_HOST`, `MYSQL_USER`, `MYSQL_PASSWORD` | 1. adımdaki üç değer |
 | `FINSENT_OWNER_EMAILS` | senin e-posta adresin |
 | `FINSENT_INVITE_CODE` | kendi seçeceğin bir davet kodu (en az 10 harf ve rakam); bağlantının içinde gider |
-| `RESEND_API_KEY` | onay e-postaları için ([onay e-postası](#onay-e-postası)); boş bırakılabilir |
+| `RESEND_API_KEY` | onay e-postaları için ([onay e-postası](#onay-e-postası)); boş bırakılabilir (o zaman 4. adımdaki komutla girersin) |
 | `XAI_API_KEY` | asistan ve yapay zekâ özellikleri için; boş bırakılırsa kapalı kalır |
-| `FINSENT_PUBLIC_URL` | servisin adresi: `https://<servis-adı>.onrender.com` |
+| `FINSENT_PUBLIC_URL` | **şimdilik boş bırak** (boş kabul etmezse `bekle` yaz) |
 
-İlk kurulum birkaç dakika sürer. Adres: `https://<servis-adı>.onrender.com/?davet=<kod>`.
+`FINSENT_PUBLIC_URL` servisin kendi adresidir ve onu Render verir: adın içinde `finsent` geçer ama
+adres benzersiz olmak zorunda olduğu için sonuna ek karakterler gelebilir. Uydurma bir adres yazma:
+yanlış çıkarsa e-postalardaki onay bağlantıları başkasının sitesine gider. Geçerli bir adres
+yazılmadıkça uygulama isteğin geldiği gerçek adresi kullanır. Servis kurulunca Render adresi servis
+sayfasında gösterir; o zaman servis → **Environment** → `FINSENT_PUBLIC_URL` → gerçek adres →
+**Save and deploy**.
 
-**4. Kendin gir.** Adresi aç, kendi e-postanı yaz: giriş bağlantısı e-postana gelir (Resend
-ayarlıysa). İçeride Sistem → Paylaşım bölümü bekleyenleri ve kişileri gösterir; arkadaşlarına
-verilecek bağlantı da oradadır.
+İlk kurulum birkaç dakika sürer. Arkadaşlarına vereceğin bağlantı: `<servisin adresi>/?davet=<kod>`.
+
+**4. Kendin gir.** İki yol var:
+
+- *E-postayla* (Resend ayarlıysa): adresi aç, davet kodunu ve kendi e-postanı yaz; giriş bağlantısı
+  e-postana gelir.
+- *E-posta olmadan:* bilgisayarında şu komut tek kullanımlık bir giriş bağlantısı yazar (30 dakika
+  geçerli). Bağlantıyı giriş yapmak istediğin tarayıcıda aç ve düğmeye bas. E-posta, Render'daki
+  `FINSENT_OWNER_EMAILS` değeriyle aynı olmalı.
+
+  ```
+  docker compose exec airflow finsent cloud-owner-link --url https://<servisin adresi> --email senin@adresin.com
+  ```
+
+İçeride Sistem → Paylaşım bölümü bekleyenleri ve kişileri gösterir; arkadaşlarına verilecek
+bağlantı da oradadır. Resend ayarlı değilse onay istekleri e-postayla gelmez, yalnızca orada görünür.
 
 **Güncellemeler.** `main`'e birleştirilen her değişiklik Render'da kendiliğinden kurulur ve
 yayınlanır (birkaç dakika). Açık sayfalarda "yeni sürüm" bildirimi çıkar. `paylasim yayinla` bu

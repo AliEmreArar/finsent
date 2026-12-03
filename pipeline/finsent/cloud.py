@@ -7,6 +7,7 @@ running here, on the owner's machine, and after each run this module sends what 
     finsent cloud-init      create the tables there (backend/sql/schema.sql, adapted)
     finsent cloud-push      send what changed since the last push; safe to stop and run again
     finsent cloud-status    what is there and what would be sent
+    finsent cloud-owner-link --url https://… --email you@…    a one-time sign-in link for the owner there
 
 Only the shared tables travel: prices, disclosures, studies, custody, broker flows, funds. What
 belongs to a person (portfolios, strategies, alarms, drawings, feedback, who was let in) is never
@@ -23,9 +24,11 @@ _PASSWORD, _NAME. TLS is on unless FINSENT_CLOUD_DB_TLS=0 (a local test database
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
+import secrets
 from datetime import date
 from pathlib import Path
 
@@ -327,6 +330,43 @@ def status(settings: Settings | None = None) -> dict:
     out["pending_rows"] = sum(s["rows"] for s in out["tables"].values())
     out["tables"] = {t: s for t, s in out["tables"].items() if s["send"] or s["drop"]}
     return out
+
+
+def owner_request(url: str, email: str, token: str) -> tuple[str, str, str]:
+    """The address, the e-mail and the stored hash of a one-time owner sign-in link, checked (pure; tested)."""
+    url = url.strip().rstrip("/")
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?", url):
+        raise ValueError("--url must be the copy's address, like https://finsent-abcd.onrender.com")
+    email = email.strip().lower()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise ValueError("--email must be the owner's e-mail address")
+    if not re.fullmatch(r"[a-f0-9]{64}", token):
+        raise ValueError("the token must be 64 hex characters")
+    return url, email, hashlib.sha256(token.encode()).hexdigest()
+
+
+def owner_link(url: str, email: str, minutes: int = 30) -> dict:
+    """A one-time sign-in link for the owner on the always-on copy, made from this machine.
+
+    There the owner signs in with a link sent by mail. Without a mail service, or when a mail does
+    not arrive, there would be no way in at all, and nobody to approve anyone. Whoever holds the
+    cloud database's password is the owner anyway: this writes the sign-in request the app would
+    have written and prints its link. The link works once, for ``minutes`` minutes, and only for an
+    address listed in that copy's FINSENT_OWNER_EMAILS."""
+    token = secrets.token_hex(32)
+    url, email, digest = owner_request(url, email, token)
+    conn = connect_target(target_settings())
+    try:
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO access_requests (email, kind, status, code, link_hash, device, expires_at) "
+                        "VALUES (%s, 'owner', 'pending', '000000', %s, 'bilgisayardan üretildi', DATE_ADD(NOW(), INTERVAL %s MINUTE))",
+                        (email, digest, int(minutes)))
+            request_id = cur.lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+    return {"link": f"{url}/gir/{request_id}.{token}", "valid_minutes": int(minutes), "for": email,
+            "note": "Open it in the browser you want to be signed in with. It works once, and only if this address is in that copy's FINSENT_OWNER_EMAILS."}
 
 
 def run(settings: Settings | None = None) -> dict:
