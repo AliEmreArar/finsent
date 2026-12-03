@@ -28,9 +28,9 @@ services:
         sync: false
       - key: RESEND_API_KEY
         sync: false
-      # The address Render gives this service. It is known only once the service exists: leave it empty
-      # at first (anything that is not an https address is ignored and the request's own host is used),
-      # then set it in the dashboard. Never a guess: the links in the owner's mail would follow it.
+      # Only for a domain of your own: leave it empty otherwise (anything that is not an https address
+      # is ignored). Render tells the service its address itself (RENDER_EXTERNAL_URL) and the app
+      # reads it there. Never a guess: the links in the owner's mail would follow it.
       - key: FINSENT_PUBLIC_URL
         sync: false
       # the visitor's address arrives in a header set by Render's proxy
