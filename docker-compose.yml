@@ -194,6 +194,7 @@ services:
       FINSENT_CLOUD_DB_USER: ${FINSENT_CLOUD_DB_USER:-}
       FINSENT_CLOUD_DB_PASSWORD: ${FINSENT_CLOUD_DB_PASSWORD:-}
       FINSENT_CLOUD_DB_NAME: ${FINSENT_CLOUD_DB_NAME:-finsent}
+      FINSENT_CLOUD_URL: ${FINSENT_CLOUD_URL:-}                  # the copy's address, when it should not be read from its database
       FINSENT_SCHEMA_SQL: /opt/finsent/backend/sql/schema.sql    # what `finsent cloud-init` applies there
       FINSENT_TAKAS_INTERVAL_S: ${FINSENT_TAKAS_INTERVAL_S:-0.5}
       FINSENT_KAP_MODE: ${FINSENT_KAP_MODE:-live}

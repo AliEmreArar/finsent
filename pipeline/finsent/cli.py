@@ -187,8 +187,10 @@ def main(argv: list[str] | None = None) -> None:
     cp.add_argument("--tables", help="only these tables, comma-separated")
     cp.add_argument("--dry-run", action="store_true", help="say what would be sent, send nothing")
     sub.add_parser("cloud-status", help="what a push would send now and how much the cloud database holds")
+    cw = sub.add_parser("cloud-warm", help="have the always-on copy prepare its heavy pages (done after every push; run it after a deploy)")
+    cw.add_argument("--url", help="the copy's address; default: FINSENT_CLOUD_URL, else what the copy recorded in its database")
     co = sub.add_parser("cloud-owner-link", help="a one-time sign-in link for the owner on the always-on copy (no mail service needed)")
-    co.add_argument("--url", required=True, help="the copy's address, e.g. https://finsent-abcd.onrender.com")
+    co.add_argument("--url", help="the copy's address, e.g. https://finsent-abcd.onrender.com; default: what the copy recorded in its database")
     co.add_argument("--email", required=True, help="the owner's e-mail address (must be in that copy's FINSENT_OWNER_EMAILS)")
 
     fr = sub.add_parser("funds-reports", help="fetch a month's fund portfolio reports from KAP (holdings per fund); resumable")
@@ -254,6 +256,11 @@ def main(argv: list[str] | None = None) -> None:
             elif args.cmd == "cloud-owner-link":
                 try:
                     out = cloud.owner_link(args.url, args.email)
+                except ValueError as exc:
+                    raise SystemExit(str(exc))
+            elif args.cmd == "cloud-warm":
+                try:
+                    out = cloud.warm(args.url)
                 except ValueError as exc:
                     raise SystemExit(str(exc))
             elif args.cmd == "cloud-push":
