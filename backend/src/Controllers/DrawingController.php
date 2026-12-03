@@ -4,26 +4,49 @@ declare(strict_types=1);
 
 namespace FinSent\Controllers;
 
+use FinSent\Auth;
 use FinSent\Db;
 use FinSent\Http;
 use FinSent\HttpError;
 
-/** Chart drawings per symbol (stored as anchors: time in naive-UTC ms + price). */
+/** Chart drawings per person and symbol (stored as anchors: time in naive-UTC ms + price). */
 final class DrawingController
 {
     private const TYPES = ['trend', 'hline', 'channel', 'fib', 'rect'];
+    private static bool $ensured = false;
+
+    /** Each person has their own drawings: older databases kept one set per symbol, which stays the owner's. */
+    private static function ensureTable(): void
+    {
+        if (self::$ensured) {
+            return;
+        }
+        if (!Db::one("SHOW COLUMNS FROM drawings LIKE 'owner'")) {
+            try {
+                Db::exec("ALTER TABLE drawings ADD COLUMN owner VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '' FIRST,
+                          DROP PRIMARY KEY, ADD PRIMARY KEY (owner, symbol)");
+            } catch (\PDOException $e) {
+                if (!str_contains($e->getMessage(), 'Duplicate column')) {     // another request changed it a moment ago
+                    throw $e;
+                }
+            }
+        }
+        self::$ensured = true;
+    }
 
     /** @return array<string,mixed> */
     public static function show(string $symbol): array
     {
+        self::ensureTable();
         $symbol = Http::symbol($symbol);
-        $row = Db::one('SELECT payload, updated_at FROM drawings WHERE symbol = ?', [$symbol]);
+        $row = Db::one('SELECT payload, updated_at FROM drawings WHERE owner = ? AND symbol = ?', [Auth::owner(), $symbol]);
         return ['symbol' => $symbol, 'drawings' => $row ? json_decode((string) $row['payload'], true) : [], 'updated_at' => $row['updated_at'] ?? null];
     }
 
     /** @return array<string,mixed> */
     public static function save(string $symbol): array
     {
+        self::ensureTable();
         $symbol = Http::symbol($symbol);
         $list = Http::body()['drawings'] ?? null;
         if (!is_array($list) || count($list) > 200) {
@@ -43,7 +66,7 @@ final class DrawingController
                         'ccy' => ($d['ccy'] ?? 'TRY') === 'USD' ? 'USD' : 'TRY', 'src' => ($d['src'] ?? 'user') === 'agent' ? 'agent' : 'user',
                         'label' => isset($d['label']) ? mb_substr((string) $d['label'], 0, 60) : null];
         }
-        Db::exec('REPLACE INTO drawings (symbol, payload) VALUES (?, ?)', [$symbol, json_encode($clean, JSON_UNESCAPED_UNICODE)]);
+        Db::exec('REPLACE INTO drawings (owner, symbol, payload) VALUES (?, ?, ?)', [Auth::owner(), $symbol, json_encode($clean, JSON_UNESCAPED_UNICODE)]);
         return ['symbol' => $symbol, 'saved' => count($clean)];
     }
 

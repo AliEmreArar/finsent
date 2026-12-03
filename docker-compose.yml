@@ -4,6 +4,10 @@
 #   mlflow            http://localhost:5000
 #   mysql             localhost:3307          (finsent / finsent)
 #   s3 (SeaweedFS)    http://localhost:8333   (S3 API; finsent / finsent-dev-secret)
+# Sharing with invited people (started by paylasim.bat / paylasim.sh; docs/paylasim.md):
+#   web-public        http://127.0.0.1:8090   (the published copy; answers only signed-in requests)
+#   tunnel            the outbound connection to Cloudflare that makes web-public reachable (your own domain)
+#   tunnel-quick      the same without an account or a domain: a temporary trycloudflare.com address
 name: finsent
 
 x-common-env: &common-env
@@ -31,6 +35,9 @@ services:
   mysql:
     image: mysql:8.0
     mem_limit: 1536m
+    # comes back by itself when Docker restarts (if it was running): the shared copy and the tunnel
+    # do the same, and without the database the people the app is shared with would see errors
+    restart: unless-stopped
     command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_turkish_ci",
               "--explicit-defaults-for-timestamp=1", "--innodb-buffer-pool-size=512M"]
     environment:
@@ -88,6 +95,65 @@ services:
     depends_on:
       mysql: {condition: service_healthy}
 
+  # --- sharing with invited people (docs/paylasim.md) -------------------------------------------
+  # The published copy of the web app. It serves the code in the release folder (.release: a git
+  # worktree at the published commit, moved forward by "paylasim yayinla"), so half-finished work
+  # in this folder never reaches the people the app is shared with. It shares the database with
+  # `web`, but answers nothing to somebody who was not let in (FINSENT_REQUIRE_LOGIN): by the
+  # owner's approval (FINSENT_SIGNIN=approval, the default) or through Cloudflare Access
+  # (FINSENT_SIGNIN=access). Reachable from outside only through a tunnel; on this machine it
+  # listens on 127.0.0.1:8090 for the self-check of the start script.
+  web-public:
+    profiles: ["share", "share-quick"]
+    build: ./backend
+    environment:
+      <<: *common-env
+      FINSENT_RESOURCES: /var/www/resources
+      FINSENT_REQUIRE_LOGIN: "1"
+      FINSENT_SIGNIN: ${FINSENT_SIGNIN:-approval}
+      FINSENT_INVITE_CODE: ${FINSENT_INVITE_CODE:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      FINSENT_MAIL_FROM: ${FINSENT_MAIL_FROM:-}
+      FINSENT_ACCESS_TEAM: ${FINSENT_ACCESS_TEAM:-}
+      FINSENT_ACCESS_AUD: ${FINSENT_ACCESS_AUD:-}
+      FINSENT_OWNER_EMAILS: ${FINSENT_OWNER_EMAILS:-}
+      FINSENT_PUBLIC_URL: ${FINSENT_PUBLIC_URL:-}
+      FINSENT_GUEST_LLM_PER_DAY: ${FINSENT_GUEST_LLM_PER_DAY:-30}
+      FINSENT_GUEST_LLM_TOTAL_PER_DAY: ${FINSENT_GUEST_LLM_TOTAL_PER_DAY:-200}
+    ports: ["127.0.0.1:8090:80"]
+    volumes:
+      - ${FINSENT_RELEASE_DIR:-./.release}/pipeline/finsent/resources:/var/www/resources:ro
+      - ${FINSENT_RELEASE_DIR:-./.release}/backend/public:/var/www/html/public:ro
+      - ${FINSENT_RELEASE_DIR:-./.release}/backend/src:/var/www/html/src:ro
+    depends_on:
+      mysql: {condition: service_healthy}
+    restart: unless-stopped
+
+  # Cloudflare Quick Tunnel: no account, no domain. An outbound connection that gives the published
+  # copy a temporary https://….trycloudflare.com address. Cloudflare offers it for trying things
+  # out: the address changes on every start and there is no uptime promise. No restart policy on
+  # purpose: a silent restart would silently change the address.
+  tunnel-quick:
+    profiles: ["share-quick"]
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate --url http://web-public:80
+    depends_on:
+      web-public: {condition: service_started}
+
+  # Cloudflare Tunnel on a domain of your own: an outbound connection from this machine to
+  # Cloudflare, so no port is opened on the router. The tunnel's route (a hostname ->
+  # http://web-public:80) lives in the Cloudflare dashboard; the token that lets this container
+  # run the tunnel comes from .env and is never printed.
+  tunnel:
+    profiles: ["share"]
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      web-public: {condition: service_started}
+    restart: unless-stopped
+
   airflow:
     mem_limit: 5g          # a runaway job is OOM-killed inside the container instead of freezing the Docker VM
     # Linux hosts: ./data is a bind mount, so the container user must be able to write it. Set
@@ -122,6 +188,12 @@ services:
       FINSENT_FUNDS_DB: /opt/finsent/data/market/funds.db
       FINSENT_AKD_DB: /opt/finsent/data/market/akd.db
       FINSENT_WORLD_DB: /opt/finsent/data/market/world.db    # crypto and US bars (finsent world-update)
+      # the always-on copy's database (finsent cloud-push; empty = no cloud copy)
+      FINSENT_CLOUD_DB_HOST: ${FINSENT_CLOUD_DB_HOST:-}
+      FINSENT_CLOUD_DB_PORT: ${FINSENT_CLOUD_DB_PORT:-4000}
+      FINSENT_CLOUD_DB_USER: ${FINSENT_CLOUD_DB_USER:-}
+      FINSENT_CLOUD_DB_PASSWORD: ${FINSENT_CLOUD_DB_PASSWORD:-}
+      FINSENT_CLOUD_DB_NAME: ${FINSENT_CLOUD_DB_NAME:-finsent}
       FINSENT_TAKAS_INTERVAL_S: ${FINSENT_TAKAS_INTERVAL_S:-0.5}
       FINSENT_KAP_MODE: ${FINSENT_KAP_MODE:-live}
       FINSENT_KAP_SAMPLE: /opt/finsent/data/samples/kap_disclosures_sample.jsonl

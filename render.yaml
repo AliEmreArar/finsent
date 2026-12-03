@@ -1,0 +1,60 @@
+# Render blueprint: the always-on copy of FinSent that invited people reach (docs/paylasim.md).
+#
+# One free web service built from deploy/render/Dockerfile. It has no disk: its data is in a
+# MySQL-compatible database elsewhere (TiDB Cloud), kept in step from the owner's machine by
+# `finsent cloud-push`. Render rebuilds and redeploys it on every push to main.
+#
+# The values marked "sync: false" are asked for in the Render dashboard when the blueprint is
+# first applied; they are never in this file.
+services:
+  - type: web
+    name: finsent
+    runtime: docker
+    plan: free
+    region: frankfurt
+    branch: main
+    dockerfilePath: ./deploy/render/Dockerfile
+    dockerContext: .
+    healthCheckPath: /giris.html
+    autoDeployTrigger: commit
+    envVars:
+      # who gets in: people the owner approves from a mail or from the app
+      - key: FINSENT_SIGNIN
+        value: approval
+      - key: FINSENT_OWNER_EMAILS
+        sync: false
+      # the code in the link the owner hands out (letters and digits, ten or more); without it nobody can ask
+      - key: FINSENT_INVITE_CODE
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      # the address of this service, https://<name>.onrender.com: the links in the owner's mail use it
+      - key: FINSENT_PUBLIC_URL
+        sync: false
+      # the visitor's address arrives in a header set by Render's proxy
+      - key: FINSENT_TRUST_PROXY
+        value: "1"
+      # the database (TiDB Cloud: host, user and password from its "Connect" dialog)
+      - key: MYSQL_HOST
+        sync: false
+      - key: MYSQL_PORT
+        value: "4000"
+      - key: MYSQL_USER
+        sync: false
+      - key: MYSQL_PASSWORD
+        sync: false
+      - key: MYSQL_DATABASE
+        value: finsent
+      - key: MYSQL_TIME_ZONE
+        value: "+03:00"
+      # the assistant and the other model features (optional; without a key they fall back or are off)
+      - key: XAI_API_KEY
+        sync: false
+      - key: XAI_MODEL
+        value: grok-4.7
+      - key: FINSENT_LLM_PROVIDER
+        value: auto
+      - key: FINSENT_GUEST_LLM_PER_DAY
+        value: "30"
+      - key: FINSENT_GUEST_LLM_TOTAL_PER_DAY
+        value: "200"

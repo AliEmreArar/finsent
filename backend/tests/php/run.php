@@ -329,5 +329,182 @@ check('columnar keeps the decimals of a price below one', function () {
     eq($c['volume'], [44400000]);
 });
 
+// ------------------------------------------------------------------ sharing: the sign-in token
+/** A key of our own standing in for Cloudflare's: [private key, certificate PEM]. */
+function testKey(string $cn): array
+{
+    $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+    $csr = openssl_csr_new(['commonName' => $cn], $key, ['digest_alg' => 'sha256']);
+    openssl_x509_export(openssl_csr_sign($csr, null, $key, 2, ['digest_alg' => 'sha256']), $pem);
+    return [$key, $pem];
+}
+function b64u(string $raw): string
+{
+    return rtrim(strtr(base64_encode($raw), '+/', '-_'), '=');
+}
+function testToken(array $claims, $key, string $kid = 'k1', string $alg = 'RS256'): string
+{
+    $head = b64u(json_encode(['alg' => $alg, 'kid' => $kid]));
+    $body = b64u(json_encode($claims));
+    $sig = '';
+    if ($key !== null) {
+        openssl_sign("$head.$body", $sig, $key, OPENSSL_ALGO_SHA256);
+    }
+    return "$head.$body." . b64u($sig);
+}
+function refused(callable $fn, ?bool $unknownKey = null): void
+{
+    try {
+        $fn();
+    } catch (\FinSent\AccessDenied $e) {
+        if ($unknownKey !== null) {
+            eq($e->unknownKey, $unknownKey, 'unknownKey');
+        }
+        return;
+    }
+    throw new \RuntimeException('expected the token to be refused');
+}
+
+check('access token: a token Cloudflare signed for this application is accepted, anything else refused', function () {
+    $T = \FinSent\AccessToken::class;
+    [$key, $cert] = testKey('team');
+    [$other] = testKey('someone else');
+    $iss = 'https://ekibim.cloudflareaccess.com';
+    $aud = str_repeat('ab12', 16);
+    $now = 1_800_000_000;
+    $claims = ['iss' => $iss, 'aud' => [$aud], 'exp' => $now + 600, 'iat' => $now - 5, 'nbf' => $now - 5, 'email' => 'Ayse@Example.com', 'type' => 'app'];
+    $certs = ['k1' => $cert];
+    $ok = fn(array $c = [], $k = null, string $kid = 'k1', string $alg = 'RS256') => $T::verify(testToken($c + $claims, $k ?? $key, $kid, $alg), $certs, $iss, $aud, $now);
+
+    eq($ok()['email'], 'Ayse@Example.com');
+    eq($ok(['aud' => $aud])['email'], 'Ayse@Example.com');                          // a single audience as a string
+    eq($ok(['exp' => $now - 30])['email'], 'Ayse@Example.com');                     // within the clock leeway
+    refused(fn() => $ok(['exp' => $now - 3600]));                                   // expired
+    refused(fn() => $ok(['nbf' => $now + 3600]));                                   // not yet valid
+    refused(fn() => $ok(['aud' => [str_repeat('00', 32)]]));                        // another application
+    refused(fn() => $ok(['iss' => 'https://baskasi.cloudflareaccess.com']));        // another team
+    refused(fn() => $ok([], $other), false);                                        // signed by another key under our key id
+    refused(fn() => $ok([], null, 'k2'), true);                                     // a key id we do not hold: worth one fresh fetch
+    refused(fn() => $T::verify(testToken($claims, null, 'k1', 'none'), $certs, $iss, $aud, $now));           // unsigned
+    refused(fn() => $T::verify(testToken($claims, $key, 'k1', 'HS256'), $certs, $iss, $aud, $now));          // another algorithm
+    refused(fn() => $ok(['email' => '']));                                          // a service token has no e-mail
+    refused(fn() => $T::verify(testToken(array_diff_key($claims, ['email' => 1]), $key), $certs, $iss, $aud, $now));
+    refused(fn() => $ok(['exp' => (string) ($now + 600)]));                         // a number that is not a number
+    refused(fn() => $T::verify('not.a.token', $certs, $iss, $aud, $now));
+    refused(fn() => $T::verify('', $certs, $iss, $aud, $now));
+    refused(fn() => $T::verify(testToken($claims, $key), $certs, $iss, '', $now));  // no audience configured: nothing passes
+    // the payload swapped under a valid signature
+    $parts = explode('.', testToken($claims, $key));
+    $parts[1] = b64u(json_encode(['email' => 'owner@example.com'] + $claims));
+    refused(fn() => $T::verify(implode('.', $parts), $certs, $iss, $aud, $now));
+});
+
+check('access token: the team address and the certificate list are read strictly', function () {
+    $T = \FinSent\AccessToken::class;
+    eq($T::issuer('ekibim'), 'https://ekibim.cloudflareaccess.com');
+    eq($T::issuer(' Ekibim.cloudflareaccess.com/ '), 'https://ekibim.cloudflareaccess.com');
+    eq($T::issuer('https://ekibim.cloudflareaccess.com'), 'https://ekibim.cloudflareaccess.com');
+    eq($T::issuer(''), null);
+    eq($T::issuer('ekibim.example.com'), null);                                     // certificates come from Cloudflare's domain only
+    eq($T::issuer('ekibim.cloudflareaccess.com.evil.example'), null);
+    eq($T::issuer('evil.example/x.cloudflareaccess.com'), null);
+    [, $cert] = testKey('team');
+    eq($T::certs(['public_certs' => [['kid' => 'a', 'cert' => $cert], ['kid' => 'b', 'cert' => 'nope'], ['cert' => $cert], 'x'], 'keys' => []]), ['a' => $cert]);
+    eq($T::certs([]), []);
+});
+
+check('writes must come from the app\'s own pages', function () {
+    $ok = [\FinSent\Auth::class, 'originAllowed'];
+    eq($ok('http://localhost:8080', 'same-origin', 'localhost:8080'), true);
+    eq($ok('https://finsent.example.com', null, 'finsent.example.com'), true);
+    eq($ok('https://FinSent.Example.com', null, 'finsent.example.com'), true);
+    eq($ok(null, null, 'web'), true);                                               // the pipeline: not a browser, no origin
+    eq($ok('https://evil.example', null, 'finsent.example.com'), false);
+    eq($ok('https://finsent.example.com.evil.example', null, 'finsent.example.com'), false);
+    eq($ok('http://localhost:9999', null, 'localhost:8080'), false);                // another port is another site
+    eq($ok('null', null, 'localhost:8080'), false);                                 // a sandboxed frame or a local file
+    eq($ok('http://localhost:8080', 'cross-site', 'localhost:8080'), false);        // the browser says so itself
+    eq($ok(null, 'same-site', 'finsent.example.com'), false);                       // a sibling subdomain is not this app
+    // behind a proxy that rewrites the Host header, the published address still counts
+    eq($ok('https://finsent.example.com', null, 'web-public', 'https://finsent.example.com'), true);
+    eq($ok('http://finsent.example.com', null, 'web-public', 'https://finsent.example.com'), false);
+});
+
+check('a guest\'s daily allowance of paid model calls', function () {
+    $r = [\FinSent\Usage::class, 'refusal'];
+    eq($r(0, 0, 30, 200), null);
+    eq($r(29, 199, 30, 200), null);
+    eq(str_contains((string) $r(30, 40, 30, 200), '30/30'), true);
+    eq(str_contains((string) $r(3, 200, 30, 200), 'ortak'), true);                  // all guests together
+    eq(str_contains((string) $r(0, 0, 0, 200), 'kapalı'), true);                    // 0 turns the features off for guests
+});
+
+check('feedback keeps only the fields it knows from the page\'s description', function () {
+    $c = [\FinSent\Controllers\FeedbackController::class, 'cleanMeta'];
+    eq($c(['market' => 'bist', 'viewport' => '390x844', 'version' => 1796130541, 'evil' => '<script>', 'symbol' => 'THYAO<img>']),
+       ['market' => 'bist', 'symbol' => 'THYAOimg', 'viewport' => '390x844', 'version' => '1796130541']);
+    eq($c('x'), []);
+    eq($c(['market' => ['a']]), []);
+    eq(mb_strlen($c(['market' => str_repeat('a', 500)])['market']), 12);
+});
+
+// ------------------------------------------------------------------ sharing: sign-in by the owner's approval
+check('sign-in: codes as people type them, names as one clean line', function () {
+    $S = \FinSent\SignIn::class;
+    eq($S::normCode(' abcd-efgh 23 '), 'ABCDEFGH23');
+    eq($S::normCode("abc\n<script>"), 'ABCSCRIPT');
+    eq($S::normCode(''), '');
+    $code = $S::newCode();
+    eq(strlen($code), 10);
+    eq(preg_match('/^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{10}$/', $code), 1);      // none of 0 O 1 I L
+    eq($S::newCode() === $code, false);
+    eq($S::showCode('040760'), '040 760');
+    eq($S::cleanName("  Ayşe \t Yılmaz \n"), 'Ayşe Yılmaz');
+    eq($S::cleanName('<b>Mehmet</b> "M"'), 'b Mehmet /b M');                 // what could be markup is gone before it is stored
+    eq($S::cleanName("a\u{0000}b\u{202E}c"), 'a b c');                        // control and direction characters too
+    eq(mb_strlen($S::cleanName(str_repeat('ş', 200))), 60);
+});
+
+check('sign-in: a device as the owner reads it in the request', function () {
+    $d = [\FinSent\SignIn::class, 'deviceLabel'];
+    eq($d('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'), 'Chrome · Android');
+    eq($d('Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1'), 'Safari · iPhone');
+    eq($d('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0'), 'Edge · Windows');
+    eq($d('Mozilla/5.0 (Macintosh; Intel Mac OS X 14.7; rv:133.0) Gecko/20100101 Firefox/133.0'), 'Firefox · Mac');
+    eq($d('Mozilla/5.0 (Linux; Android 14; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/27.0 Chrome/125.0.0.0 Mobile Safari/537.36'), 'Samsung Internet · Android');
+    eq($d('curl/8.5.0'), 'Bilinmeyen tarayıcı · bilinmeyen cihaz');
+    eq($d(''), 'Bilinmeyen tarayıcı · bilinmeyen cihaz');
+});
+
+check('sign-in: the mail to the owner is text in the app\'s colours, never the visitor\'s markup', function () {
+    $html = \FinSent\Mailer::layout('<img src=x> erişim istiyor', 'Bir "satır"', ['Ad' => '<b>Ayşe</b>', 'Kod' => '040 760'], 'İsteği aç',
+        'https://finsent.example.com/onay/7.' . str_repeat('ab', 32) . '"><script>', 'not');
+    eq(str_contains($html, '<img'), false);
+    eq(str_contains($html, '<b>Ayşe'), false);
+    eq(str_contains($html, '<script>'), false);
+    eq(str_contains($html, '&lt;b&gt;Ayşe&lt;/b&gt;'), true);
+    eq(str_contains($html, '040 760'), true);
+    eq(\FinSent\Mailer::send('not an address', 'x', 'y', 'z') !== null, true);
+});
+
+check('assistant: a study is cut down to what a model can read, with the true lengths kept', function () {
+    $c = [\FinSent\Services\AgentTools::class, 'compact'];
+    eq($c(0.123456789), 0.1235);
+    eq($c(['a' => 1, 'b' => [1.23456, 'x']]), ['a' => 1, 'b' => [1.2346, 'x']]);
+    eq($c(range(1, 100), 10), ['count' => 100, 'first_3_and_last_3' => [1, 2, 3, 98, 99, 100]]);                    // a long series: both ends
+    $rows = array_map(fn($i) => ['signal' => "s$i", 't' => $i / 3], range(1, 40));
+    $out = $c(['table' => $rows], 5);
+    eq($out['table']['count'], 40);
+    eq(count($out['table']['first']), 5);
+    eq($out['table']['first'][0], ['signal' => 's1', 't' => 0.3333]);
+    eq(mb_strlen($c(str_repeat('ş', 2000))), 601);
+    eq($c([1, 2, 3], 10), [1, 2, 3]);                                                                                 // short lists are left alone
+    eq(in_array('world_scan', \FinSent\Services\AgentTools::STUDIES, true), true);
+    // below the given depth a branch is named, not shown: the model asks for it by its path
+    $deep = ['markets' => ['bist' => ['tests' => ['vol_20' => ['ic' => -0.076, 't' => -7.3], 'rev_5' => ['ic' => 0.01]]]]];
+    eq($c($deep, 24, 0, 3), ['markets' => ['bist' => ['tests' => ['_more' => ['vol_20', 'rev_5']]]]]);
+    eq($c($deep, 24, 0, 9)['markets']['bist']['tests']['vol_20'], ['ic' => -0.076, 't' => -7.3]);
+});
+
 echo "\n$passed passed, $failed failed\n";
 exit($failed ? 1 : 0);

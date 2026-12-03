@@ -56,7 +56,13 @@ WIKI = ("https://en.wikipedia.org/w/api.php?action=parse&page=List_of_S%26P_500_
 QUOTE = "USDT"
 BINANCE_INTERVAL_S = 0.12        # ~8 request starts a second, weight 2 each: a sixth of the published limit
 YAHOO_INTERVAL_S = 0.35
-US_FROM = date(2000, 1, 1)
+US_FROM = date(1927, 12, 1)       # as far back as the source goes: 1962 for the oldest listings, the end of 1927 for the index
+BITSTAMP = "https://www.bitstamp.net/api/v2/ohlc/"
+# Days before a coin came to Binance, from an exchange that was already there: its pair (in US
+# dollars, not Tether) and its first day. Only Bitcoin gains years this way; the other old coins
+# reached that exchange within months of Binance.
+PREHISTORY = {"BTCUSDT": ("btcusd", date(2011, 8, 18))}
+PREHISTORY_INTERVAL_S = 1.0
 US_INDEX = {"SPX": ("^GSPC", "S&P 500 endeksi")}
 SERVING_CRYPTO = 150             # pairs the app shows: the most traded listed ones
 SERVING_US_FROM = date(2015, 1, 1)
@@ -101,6 +107,15 @@ CREATE TABLE IF NOT EXISTS bar (              -- one finished day; value = trade
     PRIMARY KEY (market, symbol, date)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_bar_date ON bar(market, date);
 """
+
+
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def utc_day(seconds: int) -> str:
+    """The UTC date of a Unix timestamp, also before 1970 (where ``datetime.fromtimestamp`` fails on
+    Windows: the oldest US listings go back to 1962, the index to 1927)."""
+    return (EPOCH + timedelta(seconds=int(seconds))).date().isoformat()
 
 
 class RateLimited(RuntimeError):
@@ -203,8 +218,20 @@ def _klines(http: Http, symbol: str, start_ms: int, now_ms: int) -> list[tuple]:
 def _collect(conn: sqlite3.Connection, market: str, jobs: dict, fetch, store, workers: int, stats: dict) -> None:
     """Run ``fetch(*args)`` for every symbol a few at a time and ``store`` each answer as it comes."""
     pool = ThreadPoolExecutor(max_workers=workers)
+    stop = threading.Event()
+
+    def guarded(*args):
+        # "slow down" ends the run in the thread that hears it: no request that was already queued starts after it
+        if stop.is_set():
+            raise RateLimited("stopped after a slow-down answer")
+        try:
+            return fetch(*args)
+        except RateLimited:
+            stop.set()
+            raise
+
     try:
-        futures = {pool.submit(fetch, *args): sym for sym, args in jobs.items()}
+        futures = {pool.submit(guarded, *args): sym for sym, args in jobs.items()}
         for n, fut in enumerate(as_completed(futures), 1):
             sym = futures[fut]
             try:
@@ -297,6 +324,58 @@ def update_crypto(settings: Settings, full: bool = False, http: Http | None = No
     return stats
 
 
+def parse_bitstamp(payload: dict, before: str) -> list[tuple]:
+    """Daily bars of a Bitstamp OHLC answer dated before ``before``: (date, open, high, low, close, volume, value)."""
+    out = []
+    for r in (payload.get("data") or {}).get("ohlc") or []:
+        day = utc_day(r["timestamp"])
+        close, volume = float(r["close"]), float(r["volume"])
+        if day < before and close > 0:
+            out.append((day, float(r["open"]), float(r["high"]), float(r["low"]), close, volume, volume * close))
+    return out
+
+
+def update_prehistory(settings: Settings, http: Http | None = None) -> dict:
+    """A coin's days before its first bar on Binance, from the older exchange in ``PREHISTORY``.
+
+    These bars are in US dollars and from another venue; they carry no trade count and no taker
+    value, which is also how they can be told apart (``trades IS NULL``). Asked once: when the
+    store already begins near the older exchange's first day, nothing is requested.
+    Returns the symbols that got older bars, for the serving table to be rewritten for them."""
+    http = http or Http(settings.world_user_agent, PREHISTORY_INTERVAL_S)
+    stats: dict = {"added": 0, "rewritten": []}
+    conn = connect(settings)
+    try:
+        for sym, (pair, first) in PREHISTORY.items():
+            listed = conn.execute("SELECT MIN(date) FROM bar WHERE market = 'crypto' AND symbol = ? AND trades IS NOT NULL", (sym,)).fetchone()[0]
+            have = conn.execute("SELECT MIN(date) FROM bar WHERE market = 'crypto' AND symbol = ?", (sym,)).fetchone()[0]
+            if not listed or have <= (first + timedelta(days=30)).isoformat():
+                continue
+            start = int(datetime.combine(first, datetime.min.time(), tzinfo=timezone.utc).timestamp())
+            end = int(datetime.combine(date.fromisoformat(listed), datetime.min.time(), tzinfo=timezone.utc).timestamp())
+            added = 0
+            while start < end:
+                payload = json.loads(http.get(f"{BITSTAMP}{pair}/?step=86400&limit=1000&start={start}"))
+                stamps = [int(r["timestamp"]) for r in (payload.get("data") or {}).get("ohlc") or []]
+                rows = parse_bitstamp(payload, listed)
+                conn.executemany("INSERT OR IGNORE INTO bar (market, symbol, date, open, high, low, close, volume, value) "
+                                 "VALUES ('crypto',?,?,?,?,?,?,?,?)", [(sym, *r) for r in rows])
+                conn.commit()
+                added += len(rows)
+                if not stamps or max(stamps) < start:
+                    break
+                start = max(stamps) + 86400
+            if added:
+                stats["added"] += added
+                stats["rewritten"].append(sym)
+        if stats["added"]:
+            _mark_dates(conn, "crypto")
+    finally:
+        conn.close()
+    log.info("world prehistory: %s", stats)
+    return stats
+
+
 # --------------------------------------------------------------------------- US (S&P 500 members, Yahoo bars)
 def _cells(block: str) -> list[str]:
     """The cells of one wikitext table row. Cells are separated by line starts and by "||"; a pipe
@@ -351,7 +430,7 @@ def parse_chart(payload: dict, now: datetime) -> tuple[list[tuple], list[str]]:
     offset = int(meta.get("gmtoffset") or 0)
 
     def day(ts) -> str:
-        return datetime.fromtimestamp(int(ts) + offset, tz=timezone.utc).date().isoformat()
+        return utc_day(int(ts) + offset)
 
     events = res.get("events") or {}
     dividends = {day(v["date"]): float(v["amount"]) for v in (events.get("dividends") or {}).values()}
@@ -708,6 +787,15 @@ def run(settings: Settings | None = None, markets: tuple[str, ...] = MARKETS, fu
         except Exception as exc:  # noqa: BLE001 - the other market still gets its bars
             log.warning("world %s update failed: %s", market, exc)
             out[market] = {"error": str(exc)[:200]}
+    if "crypto" in markets:
+        try:
+            older = update_prehistory(settings)             # a no-op once the older days are in
+            rewritten |= set(older.pop("rewritten", []))
+            if older["added"]:
+                out["prehistory"] = older
+        except Exception as exc:  # noqa: BLE001 - older days are an extra; the update itself stands
+            log.warning("world prehistory failed: %s", exc)
+            out["prehistory"] = {"error": str(exc)[:200]}
     if serving:
         try:
             out["serving"] = load_serving_db(settings, markets, rewrite=rewritten, full=full)

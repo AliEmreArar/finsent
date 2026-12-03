@@ -33,7 +33,7 @@
   // ---------------------------------------------------------------- context
   function context() {
     const [, page = 'piyasa', a, b] = location.hash.split('/');
-    const ctx = { page };
+    const ctx = { page, market: typeof MARKET === 'string' ? MARKET : 'bist' };      // bist | crypto | us: the market selected in the sidebar
     if (page === 'hisse' && a) {
       Object.assign(ctx, { symbol: a.toUpperCase() }, window.__stock?.st || {});
       const dr = window.__draw?.summary?.() || [];
@@ -166,7 +166,7 @@
             const label = ev.label || TOOL[ev.name] || ev.name;
             const arg = ev.args ? [ev.args.symbol, ev.args.a && `${ev.args.a}/${ev.args.b}`, ev.args.interval, ev.args.strategy].filter(Boolean).join(' · ') : '';
             const el = document.createElement('div'); el.className = 'step';
-            el.innerHTML = `<span class="s-ic"><span class="spinner" style="width:10px;height:10px;border-width:1.5px"></span></span><span>${label}</span><span class="s-arg">${arg}</span>`;
+            el.innerHTML = `<span class="s-ic"><span class="spinner" style="width:10px;height:10px;border-width:1.5px"></span></span><span>${esc(label)}</span><span class="s-arg">${esc(arg)}</span>`;
             steps.appendChild(el); stepEls[ev.name] = el; scroll();
             if (ev.server) setTimeout(() => { el.classList.add('done'); el.querySelector('.s-ic').textContent = '✓'; }, 400);
           } else if (ev.type === 'tool_done') {
@@ -184,7 +184,7 @@
             const meta = `${ev.usage?.tool_calls || 0} araç · ${secs} sn · ${ev.model || 'Grok'}`;
             answer.innerHTML = md(ev.text) + (ev.citations?.length ? `<div class="cites">${ev.citations.slice(0, 6).map((c) => {
               let host = c.url; try { host = new URL(c.url).hostname.replace('www.', ''); } catch { /* keep url */ }
-              return `<a href="${c.url}" target="_blank" rel="noopener" title="${c.title || ''}">${host}</a>`; }).join('')}</div>` : '')
+              return /^https?:\/\//i.test(c.url || '') ? `<a href="${esc(c.url)}" target="_blank" rel="noopener" title="${esc(c.title || '')}">${esc(host)}</a>` : ''; }).join('')}</div>` : '')
               + `<div class="meta-line">${meta}</div>`;
             history.push({ role: 'assistant', content: ev.text, meta }); save();
             done = true;
@@ -201,6 +201,7 @@
     busy = false;
     $a('#agent-send').disabled = false;
     scroll();
+    window.dispatchEvent(new Event('finsent:llm'));     // one more of the day's paid calls is used
   }
 
   // ---------------------------------------------------------------- wiring
@@ -238,9 +239,9 @@
     n.textContent = r.unseen || ''; n.classList.toggle('on', r.unseen > 0);
     const menu = $a('#bell-menu');
     menu.innerHTML = r.alerts.length ? r.alerts.map((a) => `<div class="al ${a.triggered_at ? 'fired' : ''}"><span class="ai"></span>
-        <div><div><a href="#/hisse/${a.symbol}"><b>${a.symbol}</b></a> ${KIND_ICON[a.kind] || ''} ${a.text.replace(a.symbol + ' ', '')}</div>
-        <div class="muted small">${a.triggered_at ? `Tetiklendi: ${a.triggered_at.slice(0, 16)} · değer ${a.triggered_value}` : 'Bekliyor'}${a.note ? ` · ${a.note}` : ''}</div></div>
-        <button class="x" data-id="${a.id}" title="Sil">✕</button></div>`).join('')
+        <div><div><a href="#/hisse/${esc(a.symbol)}"><b>${esc(a.symbol)}</b></a> ${KIND_ICON[a.kind] || ''} ${esc(a.text.replace(a.symbol + ' ', ''))}</div>
+        <div class="muted small">${a.triggered_at ? `Tetiklendi: ${esc(a.triggered_at.slice(0, 16))} · değer ${esc(a.triggered_value)}` : 'Bekliyor'}${a.note ? ` · ${esc(a.note)}` : ''}</div></div>
+        <button class="x" data-id="${Number(a.id)}" title="Sil">✕</button></div>`).join('')
       : `<div class="empty">Alarm yok. Asistana "THYAO 310 TL'yi geçerse haber ver" diyebilirsin.</div>`;
     menu.querySelectorAll('.x').forEach((b) => b.onclick = async (e) => { e.stopPropagation(); await fetch(`/api/alerts/${b.dataset.id}/delete`, { method: 'POST' }); refreshAlerts(); });
   }

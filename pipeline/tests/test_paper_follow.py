@@ -79,7 +79,7 @@ class FakeHttp:
         self.account, self.strategy, self.posted, self.data_params = account, strategy, [], None
 
     def get(self, url, params=None, timeout=None):
-        if url.endswith("/api/paper"):
+        if url.endswith("/api/paper?all=1"):        # everyone's portfolios: a guest's linked portfolio is followed too
             return FakeResp({"accounts": [{"id": 1, "strategy_id": 7}, {"id": 2, "strategy_id": None}]})
         if "/api/paper/" in url:
             return FakeResp(self.account)

@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>FinSent · Giriş</title>
+<link rel="stylesheet" href="/assets/app.css">
+<style>
+  body { display: grid; place-items: center; min-height: 100vh; margin: 0; padding: 16px; }
+  .door { width: min(420px, 100%); }
+  .door .brand { padding: 0; margin-bottom: 18px; }
+  .door h1 { font-size: 20px; margin-bottom: 6px; }
+  .door form { display: grid; gap: 10px; margin-top: 16px; }
+  .door label { font-size: 12px; color: var(--muted); display: grid; gap: 5px; }
+  .door .field { width: 100%; }
+  .door .btn { justify-content: center; }
+  .door [hidden] { display: none; }
+  .code { font-size: 34px; font-weight: 650; letter-spacing: .06em; font-variant-numeric: tabular-nums; margin: 14px 0 6px; }
+  .wait { display: flex; align-items: center; gap: 10px; color: var(--text-2); margin-top: 14px; font-size: 13px; }
+  .spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line-2); border-top-color: var(--accent); animation: turn 1s linear infinite; flex: none; }
+  @keyframes turn { to { transform: rotate(360deg); } }
+  .err { color: var(--down); font-size: 13px; min-height: 18px; }
+  .foot { margin-top: 14px; font-size: 12px; color: var(--muted); text-align: center; }
+</style>
+</head>
+<body>
+<main class="door">
+  <div class="card">
+    <a class="brand" href="/"><span class="brand-mark"></span>FinSent</a>
+
+    <section id="ask">
+      <h1>Giriş</h1>
+      <p class="sub">Bu uygulama yalnızca davet edilen kişilere açık. Adını ve e-postanı yaz; isteğin uygulamanın sahibine gider, onaylayınca bu cihazdan girebilirsin.</p>
+      <form id="form" novalidate>
+        <label>Adın <input class="field" id="name" maxlength="60" autocomplete="name" required></label>
+        <label>E-posta <input class="field" id="email" type="email" maxlength="190" autocomplete="email" inputmode="email" required></label>
+        <label id="invite-row">Davet kodu <input class="field" id="invite" maxlength="24" autocomplete="off" autocapitalize="characters" spellcheck="false" required></label>
+        <div class="err" id="err" role="alert"></div>
+        <button class="btn primary" type="submit" id="send">Erişim iste</button>
+      </form>
+    </section>
+
+    <section id="waiting" hidden>
+      <h1>İsteğin iletildi</h1>
+      <p class="sub" id="wait-text">Onaylanınca bu sayfa kendiliğinden açılır. Sekmeyi kapatabilirsin; aynı cihazdan bağlantıyı yeniden açman yeterli.</p>
+      <div id="code-box">
+        <div class="code" id="code"></div>
+        <p class="note">Doğrulama kodun. Uygulamanın sahibi sorarsa söyle: isteğin senden geldiğini böyle anlar.</p>
+      </div>
+      <div class="wait"><span class="spin"></span><span id="wait-state">Onay bekleniyor…</span></div>
+    </section>
+
+    <section id="denied" hidden>
+      <h1>İsteğin onaylanmadı</h1>
+      <p class="sub">Bir yanlışlık olduğunu düşünüyorsan uygulamanın sahibine yaz, sonra yeniden iste.</p>
+      <button class="btn" type="button" id="again">Yeniden iste</button>
+    </section>
+  </div>
+  <p class="foot">Yatırım tavsiyesi değildir. Veriler kişisel kullanım içindir.</p>
+</main>
+<script>
+'use strict';
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const show = (id) => ['ask', 'waiting', 'denied'].forEach((s) => { $(s).hidden = s !== id; });
+  const call = async (path, body) => {
+    const res = await fetch(`/api/giris/${path}`, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Bir hata oluştu. Biraz sonra yeniden dene.');
+    return data;
+  };
+
+  // the invite code travels in the link the owner sent: ?davet=…
+  const fromLink = new URLSearchParams(location.search).get('davet') || '';
+  let invite = fromLink;
+  try { if (fromLink) localStorage.setItem('finsent.davet', fromLink); else invite = localStorage.getItem('finsent.davet') || ''; } catch { /* private mode */ }
+  $('invite').value = invite;
+  $('invite-row').hidden = !!invite;
+
+  let timer = null;
+  function waiting(r) {
+    const owner = r.kind === 'owner';
+    $('code').textContent = r.code || '';
+    $('code-box').hidden = owner;
+    $('wait-text').textContent = owner
+      ? 'Giriş bağlantın e-postana gönderildi. Bağlantıyı hangi tarayıcıda açarsan orada giriş yapılır; bu sekmeyi kapatabilirsin.'
+      : 'Onaylanınca bu sayfa kendiliğinden açılır. Sekmeyi kapatabilirsin; aynı cihazdan bağlantıyı yeniden açman yeterli.';
+    $('wait-state').textContent = owner ? 'E-postanı kontrol et…' : 'Onay bekleniyor…';
+    show('waiting');
+    clearInterval(timer);
+    timer = setInterval(poll, 4000);
+  }
+  async function poll() {
+    let r;
+    try { r = await call('durum'); } catch { return; }
+    if (r.status === 'approved') { clearInterval(timer); location.replace('/'); return; }
+    if (r.status === 'pending') { if ($('waiting').hidden) waiting(r); return; }
+    clearInterval(timer);
+    show(r.status === 'denied' ? 'denied' : 'ask');
+  }
+
+  $('form').onsubmit = async (e) => {
+    e.preventDefault();
+    $('err').textContent = '';
+    const body = { name: $('name').value.trim(), email: $('email').value.trim(), invite: $('invite').value.trim() };
+    if (!body.email) { $('err').textContent = 'E-posta adresini yaz.'; return; }
+    $('send').disabled = true;
+    try { waiting(await call('iste', body)); } catch (err) {
+      $('err').textContent = err.message;
+      $('invite-row').hidden = false;          // a wrong or missing code: let them type it
+    }
+    $('send').disabled = false;
+  };
+  $('again').onclick = () => show('ask');
+  poll();
+})();
+</script>
+</body>
+</html>

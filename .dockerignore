@@ -7,3 +7,4 @@
 **/build
 backend/vendor
 data
+.release

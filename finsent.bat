@@ -5,6 +5,7 @@ title FinSent
 rem Opens FinSent with one double-click: starts Docker Desktop if it is not running, brings the
 rem services up, waits until the app answers and opens it in the default browser.
 rem The window closes by itself when all went well and stays open with the reason when not.
+rem "finsent.bat sessiz" does the same without opening the browser (paylasim.bat uses it).
 cd /d "%~dp0"
 
 set "URL=http://localhost:8080/app.html"
@@ -71,6 +72,7 @@ ping -n 3 127.0.0.1 >nul
 goto :wait_web
 
 :open
+if /i "%~1"=="sessiz" exit /b 0
 echo Açılıyor: %URL%
 start "" "%URL%"
 exit /b 0

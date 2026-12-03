@@ -30,3 +30,6 @@ backend/composer.lock
 
 # local API key file
 grok
+
+# the published copy of the app (a git worktree at the released commit; see docs/paylasim.md)
+.release/

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace FinSent\Controllers;
 
+use FinSent\Auth;
 use FinSent\Db;
 use FinSent\Http;
 use FinSent\HttpError;
@@ -17,10 +18,14 @@ use FinSent\Markets;
  * A portfolio belongs to one market: Borsa İstanbul (virtual TL, against BIST 100), crypto
  * (virtual dollars, against Bitcoin, fractions of a coin) or US stocks (virtual dollars, against
  * the S&P 500). No order ever leaves this application: nothing here talks to a broker or an exchange.
+ *
+ * A portfolio belongs to whoever opened it. The owner of the app reaches every portfolio by its
+ * id, because the daily pipeline (strategy and model-basket followers) acts as the owner.
  */
 final class PaperController
 {
     public const DEFAULT_FEE_BPS = 10.0;
+    private const MAX_ACCOUNTS = 20;
     private static bool $ensured = false;
 
     public static function ensureTables(): void
@@ -58,6 +63,8 @@ final class PaperController
         if (!Db::one("SHOW COLUMNS FROM paper_accounts LIKE 'market'")) {
             Db::exec("ALTER TABLE paper_accounts ADD COLUMN market VARCHAR(8) NOT NULL DEFAULT 'bist'");
         }
+        // ... and to a person (sharing came later; the existing ones are the owner's)
+        Auth::ownerColumn('paper_accounts');
         self::$ensured = true;
     }
 
@@ -172,12 +179,19 @@ final class PaperController
     }
 
     // ------------------------------------------------------------------ endpoints
-    /** @return array<string,mixed> */
+    /**
+     * The visitor's own portfolios. `?all=1` (owner only) lists everyone's: the daily followers use it.
+     * @return array<string,mixed>
+     */
     public static function list(): array
     {
         self::ensureTables();
+        $everyone = Http::query('all') === '1' && Auth::isOwner();
+        $rows = $everyone
+            ? Db::all('SELECT * FROM paper_accounts ORDER BY created_at DESC')
+            : Db::all('SELECT * FROM paper_accounts WHERE owner = ? ORDER BY created_at DESC', [Auth::owner()]);
         $out = [];
-        foreach (Db::all('SELECT * FROM paper_accounts ORDER BY created_at DESC') as $a) {
+        foreach ($rows as $a) {
             $out[] = self::summary($a, false);
         }
         return ['accounts' => $out];
@@ -202,8 +216,16 @@ final class PaperController
         if ($basket && $market !== 'bist') {
             throw new HttpError(400, 'model sepeti yalnızca BIST portföyleri içindir');
         }
-        Db::exec('INSERT INTO paper_accounts (name, initial_cash, fee_bps, strategy_id, model_basket, market) VALUES (?, ?, ?, ?, ?, ?)',
-            [mb_substr($name, 0, 120), $cash, $fee, !$basket && isset($b['strategy_id']) ? (int) $b['strategy_id'] : null, $basket ? 1 : 0, $market]);
+        $owner = Auth::owner();
+        if ((int) Db::one('SELECT COUNT(*) AS n FROM paper_accounts WHERE owner = ?', [$owner])['n'] >= self::MAX_ACCOUNTS) {
+            throw new HttpError(400, 'En çok ' . self::MAX_ACCOUNTS . ' sanal portföy açılabilir; önce birini silin.');
+        }
+        $sid = !$basket && isset($b['strategy_id']) ? (int) $b['strategy_id'] : null;
+        if ($sid !== null) {
+            self::ownStrategy($sid);
+        }
+        Db::exec('INSERT INTO paper_accounts (owner, name, initial_cash, fee_bps, strategy_id, model_basket, market) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            [$owner, mb_substr($name, 0, 120), $cash, $fee, $sid, $basket ? 1 : 0, $market]);
         return ['id' => (int) Db::pdo()->lastInsertId(), 'market' => $market];
     }
 
@@ -212,10 +234,19 @@ final class PaperController
     {
         self::ensureTables();
         $a = Db::one('SELECT * FROM paper_accounts WHERE id = ?', [(int) $id]);
-        if (!$a) {
+        if (!$a || !Auth::canAccess($a['owner'] ?? '')) {
             throw new HttpError(404, 'portföy bulunamadı');
         }
         return $a;
+    }
+
+    /** A portfolio follows a strategy of the same person only. */
+    private static function ownStrategy(int $sid, ?string $owner = null): void
+    {
+        StrategyController::ensureTable();
+        if (!Db::one('SELECT 1 FROM strategies WHERE id = ? AND owner = ?', [$sid, $owner ?? Auth::owner()])) {
+            throw new HttpError(404, 'strateji bulunamadı');
+        }
     }
 
     /** @return list<array<string,mixed>> */
@@ -392,10 +423,7 @@ final class PaperController
         if ($basket) {
             $sid = null;
         } elseif ($sid !== null) {
-            StrategyController::ensureTable();
-            if (!Db::one('SELECT 1 FROM strategies WHERE id = ?', [$sid])) {
-                throw new HttpError(404, 'strateji bulunamadı');
-            }
+            self::ownStrategy($sid, (string) ($a['owner'] ?? ''));
         }
         Db::exec('UPDATE paper_accounts SET strategy_id = ?, model_basket = ? WHERE id = ?', [$sid, $basket ? 1 : 0, (int) $a['id']]);
         return ['id' => (int) $a['id'], 'strategy_id' => $sid, 'model_basket' => $basket];
@@ -405,7 +433,11 @@ final class PaperController
     public static function delete(string $id): array
     {
         self::ensureTables();
-        return ['deleted' => Db::exec('DELETE FROM paper_accounts WHERE id = ?', [(int) $id]) > 0];
+        $a = Db::one('SELECT id, owner FROM paper_accounts WHERE id = ?', [(int) $id]);
+        if (!$a || !Auth::canAccess($a['owner'])) {
+            return ['deleted' => false];
+        }
+        return ['deleted' => Db::exec('DELETE FROM paper_accounts WHERE id = ?', [(int) $a['id']]) > 0];
     }
 
     /** Clears all trades: back to the initial cash. @return array<string,mixed> */

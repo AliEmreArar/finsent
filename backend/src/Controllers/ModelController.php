@@ -68,7 +68,7 @@ final class ModelController
             }
         }
         PaperController::ensureTables();
-        $p['followers'] = Db::all('SELECT id, name FROM paper_accounts WHERE model_basket = 1 ORDER BY id');
+        $p['followers'] = Db::all('SELECT id, name FROM paper_accounts WHERE model_basket = 1 AND owner = ? ORDER BY id', [\FinSent\Auth::owner()]);
         return $p;
     }
 

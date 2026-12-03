@@ -117,7 +117,8 @@ def run(base: str | None = None, today: date | None = None) -> dict:
         return {"skipped": "no model basket yet"}
     resp.raise_for_status()
     plan = resp.json()
-    accounts = [a for a in http.get(f"{base}/api/paper", timeout=60).json().get("accounts", []) if a.get("model_basket")]
+    # everyone's portfolios, the guests' included (the caller is the owner on the home copy)
+    accounts = [a for a in http.get(f"{base}/api/paper?all=1", timeout=60).json().get("accounts", []) if a.get("model_basket")]
     results = []
     for a in accounts:
         try:

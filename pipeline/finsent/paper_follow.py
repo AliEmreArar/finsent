@@ -152,7 +152,8 @@ def run(base: str | None = None, directory: Path | None = None, today: date | No
     directory = directory or jobs_dir()
     today = today or date.today()
     http = requests.Session()
-    accounts = http.get(f"{base}/api/paper", timeout=60).json().get("accounts", [])
+    # everyone's portfolios, the guests' included: the web app at FINSENT_WEB_URL is the home copy, where the caller is the owner
+    accounts = http.get(f"{base}/api/paper?all=1", timeout=60).json().get("accounts", [])
     results = []
     for a in accounts:
         if not a.get("strategy_id"):

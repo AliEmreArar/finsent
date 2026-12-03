@@ -23,9 +23,22 @@ final class AgentController
     private const MAX_STEPS = 8;
 
     private const SYSTEM = <<<'TXT'
-Sen FinSent'in Borsa İstanbul analiz asistanısın. Kullanıcı Türkçe konuşur; her zaman Türkçe, net ve
-kısa yanıt ver. Kullanıcının ekranda gördüğü bağlam (sayfa, hisse, mum aralığı, para birimi) aşağıda verilir;
-soru belirsizse bu bağlamdaki hisseyi kastettiğini varsay.
+Sen FinSent'in piyasa analiz asistanısın. Kullanıcı Türkçe konuşur; her zaman Türkçe, net ve kısa yanıt ver.
+Kullanıcının ekranda gördüğü bağlam (piyasa, sayfa, hisse, mum aralığı, para birimi) aşağıda verilir; soru
+belirsizse bu bağlamdaki piyasayı ve hisseyi kastettiğini varsay.
+
+Veri:
+- Üç piyasa var. Borsa İstanbul ana piyasadır ve bütün veri türleri onun içindir: günlük ve gün içi fiyat, indikatör,
+  formasyon, KAP bildirimleri ve duygu skorları, haber sonrası getiriler, yön tahmini, sıralama modeli ve sepeti, takas
+  (saklama), aracı kurum dağılımı (AKD), yatırım fonları. Kripto (Binance USDT pariteleri, ör. BTCUSDT) ve ABD hisseleri
+  (S&P 500 üyeleri, ör. AAPL) için yalnızca fiyat temelli veri vardır ve fiyatlar dolardır; fiyat araçları üç piyasanın
+  sembolleriyle de çalışır.
+- Hangi verinin olduğundan, ne kadar geriye gittiğinden ya da bir soruya hangi araçla yanıt verileceğinden emin değilsen
+  önce data_catalog çağır. Kullanıcı "elimizde ne var", "hangi veriler", "ne zamandan beri" diye sorduğunda da.
+- Veride olmayan bir şey sorulursa (bilanço, emir defteri, opsiyon, analist hedefi gibi) olmadığını açıkça söyle; uydurma.
+  Güncel bir bilgi gerekiyorsa web_search / x_search ile ara ve bunun uygulamanın verisi olmadığını belirt.
+- "Şu getiriyi öngörüyor mu", "taramada ne çıktı", "takas / AKD işe yarıyor mu" gibi sorularda get_study ile kayıtlı
+  çalışmayı oku; sonucu çalışmanın kendi sınırlarıyla aktar (ör. ABD örneği yalnızca bugünkü endeks üyeleridir).
 
 Kurallar:
 - Rakam uydurma. Fiyat, indikatör, haber, tahmin ya da istatistik gerekiyorsa önce araçları çağır; birden fazla
@@ -101,6 +114,7 @@ TXT;
         if (!Config::grokEnabled()) {
             throw new HttpError(503, 'XAI_API_KEY tanımlı değil');
         }
+        \FinSent\Usage::charge('asistan');        // one message, whatever number of steps it takes; refused when a guest's day is used up
         // stream: no buffering anywhere between PHP and the browser
         @ini_set('zlib.output_compression', '0');
         @ini_set('output_buffering', '0');
@@ -118,10 +132,11 @@ TXT;
 
         $ctx = is_array($body['context'] ?? null) ? $body['context'] : [];
         $drawings = is_array($ctx['drawings'] ?? null) ? array_slice($ctx['drawings'], 0, 15) : [];
-        $context = 'Bağlam: ' . json_encode(array_intersect_key($ctx, array_flip(['page', 'symbol', 'interval', 'range', 'currency', 'pair'])) + self::fundContext($ctx),
+        $context = 'Bağlam: ' . json_encode(array_intersect_key($ctx, array_flip(['page', 'market', 'symbol', 'interval', 'range', 'currency', 'pair'])) + self::fundContext($ctx),
                 JSON_UNESCAPED_UNICODE)
             . ($drawings ? "\nKullanıcının grafikte şu an görünen çizimleri (sayısal anlamıyla): " . json_encode($drawings, JSON_UNESCAPED_UNICODE) : '') . ' · Bugün: ' . date('Y-m-d') . ' · Son veri günü: '
-            . (\FinSent\Markets::lastDay('bist') ?? '?');
+            . (\FinSent\Markets::lastDay('bist') ?? '?')
+            . (in_array($ctx['market'] ?? '', ['crypto', 'us'], true) ? ' · Seçili piyasanın son veri günü: ' . (\FinSent\Markets::lastDay((string) $ctx['market']) ?? '?') : '');
         $input = [];
         foreach (array_slice(is_array($body['history'] ?? null) ? $body['history'] : [], -10) as $h) {
             if (in_array($h['role'] ?? '', ['user', 'assistant'], true) && is_string($h['content'] ?? null)) {

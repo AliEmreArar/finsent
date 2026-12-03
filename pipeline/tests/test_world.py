@@ -290,3 +290,54 @@ def test_stablecoins_and_stock_tokens_are_found_from_the_bars(settings):
     assert got == {"BTCUSDT": "listed", "NEWUSDUSDT": "pegged", "ONEUSDT": "listed", "NVDABUSDT": "stock", "ARBUSDT": "listed", "FRESHBUSDT": "stock"}
     assert world.serving_symbols(settings, "crypto") == ["ARBUSDT", "BTCUSDT", "ONEUSDT"]
     assert list(world.wide(settings, "crypto")["close"].columns) == ["ARBUSDT", "BTCUSDT", "ONEUSDT"]
+
+
+def test_days_before_the_exchange_come_from_an_older_one_once(settings):
+    """Bitcoin traded for six years before Binance listed it: those days are taken from the older
+    exchange, only the days before the first Binance bar, and only once."""
+    conn = world.connect(settings)
+    conn.execute("INSERT INTO asset (market, symbol, code, name, status, updated_at) VALUES ('crypto','BTCUSDT','BTCUSDT','Bitcoin','listed','x')")
+    conn.executemany("INSERT INTO bar (market, symbol, date, open, high, low, close, volume, value, trades, taker_value) VALUES ('crypto','BTCUSDT',?,?,?,?,?,?,?,?,?)",
+                     [("2017-08-17", 4261.0, 4485.0, 4200.0, 4285.0, 795.0, 3.4e6, 3427, 1.6e6), ("2017-08-18", 4285.0, 4371.0, 3938.0, 4108.0, 1199.0, 5.0e6, 5233, 2.2e6)])
+    conn.commit()
+    conn.close()
+
+    day = 86400
+    first = 1313625600                                           # 2011-08-18
+    asked = []
+
+    class OlderExchange:
+        def get(self, url, timeout=30.0, tries=3):
+            assert url.startswith(world.BITSTAMP + "btcusd/") and "step=86400" in url
+            start = int(url.split("start=")[1])
+            asked.append(start)
+            if start == first:                                   # two old days, then the exchange's own bars of the listing days
+                rows = [(first, "10.9", "11.0", "10.5", "10.9", "100"), (first + day, "10.9", "11.9", "10.8", "11.7", "50"),
+                        (1502928000, "4200", "4400", "4100", "4300", "9"), (1503014400, "4300", "4350", "3900", "4100", "9")]
+            else:
+                rows = []
+            return json.dumps({"data": {"pair": "BTC/USD", "ohlc": [dict(zip(("timestamp", "open", "high", "low", "close", "volume"), map(str, r))) for r in rows]}})
+
+    out = world.update_prehistory(settings, http=OlderExchange())
+    assert out == {"added": 2, "rewritten": ["BTCUSDT"]}
+    with world.connect(settings, readonly=True) as conn:
+        bars = conn.execute("SELECT date, close, value, trades FROM bar WHERE market='crypto' AND symbol='BTCUSDT' ORDER BY date").fetchall()
+        assert conn.execute("SELECT first_date FROM asset WHERE symbol='BTCUSDT'").fetchone()[0] == "2011-08-18"
+    assert [b[0] for b in bars] == ["2011-08-18", "2011-08-19", "2017-08-17", "2017-08-18"]
+    assert bars[1][1:] == (11.7, pytest.approx(585.0), None)                  # dollars traded = coins x close; no trade count: not a Binance bar
+    assert bars[2][1] == 4285.0 and bars[2][3] == 3427                        # the Binance days are left as they were
+    # the store now begins at the older exchange's first day: nothing is asked again
+    n = len(asked)
+    assert world.update_prehistory(settings, http=OlderExchange()) == {"added": 0, "rewritten": []}
+    assert len(asked) == n
+
+
+def test_a_chart_that_begins_before_1970_is_read_on_every_platform():
+    """The oldest listings begin in 1962 and the index in 1927: timestamps below zero."""
+    first = -252322200                                        # 2 Jan 1962, 14:30 UTC
+    payload = {"chart": {"result": [{"meta": {"gmtoffset": -18000}, "timestamp": [first, first + 86400, 86400 * 365],
+                                     "indicators": {"quote": [{"open": [1.0, 1.1, 2.0], "high": [1.2, 1.2, 2.1], "low": [0.9, 1.0, 1.9],
+                                                               "close": [1.1, 1.15, 2.05], "volume": [1000, 1200, 900]}]}}]}}
+    rows, splits = world.parse_chart(payload, NOW)
+    assert [r[0] for r in rows] == ["1962-01-02", "1962-01-03", "1970-12-31"] and splits == []
+    assert world.utc_day(-1325635200) == "1927-12-30" and world.utc_day(0) == "1970-01-01"

@@ -48,7 +48,11 @@ log = logging.getLogger(__name__)
 TABLES = ["companies", "market_daily", "disclosures", "disclosure_sentiment", "event_returns", "patterns",
           "forecasts", "llm_insights", "social_sentiment", "market_briefs", "research_results",
           "model_evaluations", "pipeline_runs", "dq_reports"]
-PERSONAL = {"alerts", "drawings"}   # never exported: the user's own chart drawings and alerts
+# Never exported: what belongs to a person. The owner's alarms and drawings, and since the app is
+# shared with invited people (docs/paylasim.md) their portfolios, strategies and messages, with
+# their e-mail addresses in the `owner` column. TABLES above is the whole list of what is published.
+PERSONAL = {"alerts", "drawings", "paper_accounts", "paper_trades", "strategies", "feedback", "app_users", "llm_usage",
+            "access_people", "access_requests", "access_sessions", "app_settings"}   # who was let in, their sessions, the invite code
 CHUNK = 200_000
 DATA_REPO = os.environ.get("FINSENT_DATA_REPO", "AliEmreArar/finsent")
 

@@ -273,6 +273,16 @@ def finsent_ingest():
 
         return world.run(get_settings())
 
+    @task(retries=2, retry_delay=timedelta(minutes=5), execution_timeout=timedelta(hours=2), trigger_rule="all_done")
+    def cloud_push() -> dict:
+        """What the run produced goes to the always-on copy's database (finsent.cloud): the parts of
+        the shared tables that changed. Does nothing when no cloud database is configured."""
+        try:
+            from finsent import cloud
+        except ImportError:          # the DAG file is mounted, the package is part of the image: an image built before this step
+            return {"skipped": "this pipeline image has no finsent.cloud yet: rebuild it (docker compose build airflow)"}
+        return cloud.run()
+
     @task(retries=2, trigger_rule="all_done")
     def jarvis_push() -> dict:
         # runs after the day's outputs even if a Grok-search step was skipped or failed
@@ -355,7 +365,10 @@ def finsent_ingest():
     gate = grok_search_enabled(win)
     soc, brief = social_sentiment(win), market_brief(win)
     loaded >> gate >> [soc, brief]
-    [fc, gfc, soc, brief] >> jarvis_push()
+    jp = jarvis_push()
+    [fc, gfc, soc, brief] >> jp
+    # after everything that writes the serving tables: the always-on copy gets the day in one go
+    [akd_done, wm, jp] >> cloud_push()
 
 
 finsent_ingest()

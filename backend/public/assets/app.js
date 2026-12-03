@@ -53,8 +53,18 @@ const fdate = (s, time = false) => {
 };
 
 async function api(path, opts = {}) {
-  const res = await fetch(`/api${path}`, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  let res;
+  try {
+    res = await fetch(`/api${path}`, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  } catch (e) {
+    // on a shared copy this is how an ended sign-in looks: the request is sent off to the sign-in page of another site
+    window.dispatchEvent(new Event('finsent:unreachable'));
+    throw e;
+  }
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401) window.dispatchEvent(new Event('finsent:signedout'));
+  // a paid model call was (or would have been) made: the day's count on screen is out of date
+  if (opts.method === 'POST' && /^\/(strategy\/(generate|fix|review)|analyze|insights\/|social\/)/.test(path)) window.dispatchEvent(new Event('finsent:llm'));
   if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status });
   return data;
 }
@@ -1129,7 +1139,8 @@ async function pageSystem(v) {
   v.innerHTML = `<div class="page-head"><div><h1>Sistem</h1><div class="sub">Veri akışı, veri kalitesi ve model başarımı</div></div></div>
     <div class="grid g-2"><div class="card"><div class="card-head"><h2>Model başarımı</h2><span class="hint">MLflow</span></div><div id="y-eval">${skel(200)}</div></div>
       <div class="card"><div class="card-head"><h2>Son veri güncellemeleri</h2></div><div id="y-runs">${skel(200)}</div></div></div>
-    <div class="card" style="margin-top:16px"><div class="card-head"><h2>Veri kalitesi kontrolleri</h2><span class="hint">Hatalı veri yüklenmeden durdurulur</span></div><div id="y-dq">${skel(240)}</div></div>`;
+    <div class="card" style="margin-top:16px"><div class="card-head"><h2>Veri kalitesi kontrolleri</h2><span class="hint">Hatalı veri yüklenmeden durdurulur</span></div><div id="y-dq">${skel(240)}</div></div>
+    <div id="y-share"></div>`;
   const r = await api('/pipeline');
   const e = r.evaluation;
   if (e) {
@@ -1168,6 +1179,7 @@ async function pageSystem(v) {
         return `<div class="check"><span class="ci ${st}">${st === 'ok' ? '✓' : st === 'warn' ? '!' : '✕'}</span>
           <span style="flex:1">${esc(name)}${desc ? `<div class="muted small">${esc(desc)}</div>` : ''}</span><span class="muted small num">${c.passed && !c.value ? '' : val}</span></div>`;
       }).join('')}</div>`).join('')}</div>` : '<div class="empty">Henüz kalite raporu yok</div>';
+  if (window.renderSharing && document.getElementById('y-share')) window.renderSharing($('#y-share'));     // the owner's view of who the app is shared with
 }
 
 // ------------------------------------------------------------------ search
@@ -1231,6 +1243,8 @@ async function route() {
   const page = ROUTES[name] || pageMarket;
   if (BIST_ONLY.has(name) && MARKET !== 'bist') await setMarket('bist', false);     // these pages exist for Borsa İstanbul only
   $$('.sidebar nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === (ROUTES[name] ? (name === 'stratejiler' ? 'strateji' : name) : 'piyasa')));
+  // on a phone the menu is one scrolling row at the bottom: keep the page being shown in sight
+  if (window.matchMedia('(max-width: 900px)').matches) document.querySelector('.sidebar nav a.active')?.scrollIntoView({ block: 'nearest', inline: 'center' });
   if (window.__pageCleanup) { try { window.__pageCleanup(); } catch { /* ignore */ } window.__pageCleanup = null; }
   if (lw && name !== 'hisse') { lw.remove(); lw = null; }
   if (name !== 'hisse') { window.__stock = null; window.__chartRefs = null; }
@@ -1252,6 +1266,7 @@ const scriptsReady = new Promise((done) => (document.readyState === 'loading'
     $('#llm-status').innerHTML = `<span class="dot"></span>Sistem çalışıyor<br><b>${h.llm_provider === 'xai' ? 'Grok' : h.llm_provider === 'anthropic' ? 'Claude' : 'Sözlük'}</b> ${h.llm_provider !== 'lexicon' ? esc(h.llm) : ''}`;
   } catch { $('#llm-status').textContent = 'API erişilemiyor'; }
   await scriptsReady;
+  if (window.initShare) await window.initShare();     // who is signed in (a shared copy), feedback, notices
   applyMarket();
   $$('#market-seg button').forEach((b) => (b.onclick = () => setMarket(b.dataset.m)));
   initSearch();

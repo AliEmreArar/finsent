@@ -2,6 +2,7 @@
 # Opens FinSent with one command: starts Docker Desktop if it is not running, brings the services
 # up, waits until the app answers and opens it in the browser. Works in Git Bash, on macOS and on
 # Linux. On Windows the same thing with a double-click: finsent.bat
+# "./finsent.sh sessiz" does the same without opening the browser.
 set -u
 cd "$(dirname "$0")" || exit 1
 
@@ -52,6 +53,7 @@ until curl -s -f -o /dev/null -m 3 "$HEALTH"; do
   sleep 2
 done
 
+[ "${1:-}" = "sessiz" ] && exit 0       # paylasim.sh: bring the app up, open no browser
 echo "Açılıyor: $URL"
 case "$OS" in
   Darwin) open "$URL" ;;
