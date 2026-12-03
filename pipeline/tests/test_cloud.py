@@ -72,3 +72,19 @@ def test_without_a_cloud_database_the_daily_run_says_so_and_does_nothing(monkeyp
     cfg = cloud.target_settings({"FINSENT_CLOUD_DB_HOST": " gateway.example.com ", "FINSENT_CLOUD_DB_USER": "abc.root"})
     assert cfg == {"host": "gateway.example.com", "port": 4000, "user": "abc.root", "password": "", "database": "finsent", "tls": True}
     assert cloud.target_settings({"FINSENT_CLOUD_DB_HOST": "h", "FINSENT_CLOUD_DB_TLS": "0"})["tls"] is False
+
+
+def test_the_schema_is_found_in_a_checkout_and_where_the_container_mounts_it(tmp_path):
+    """In the pipeline container the package is installed away from the repository: the schema
+    must be found where it is mounted, not only two folders above the package."""
+    import pytest
+
+    assert cloud.schema_file({}).name == "schema.sql" and cloud.schema_file({}).is_file()             # this checkout
+    mounted = tmp_path / "mounted" / "schema.sql"
+    mounted.parent.mkdir()
+    mounted.write_text("-- schema", encoding="utf-8")
+    installed = tmp_path / "site-packages" / "finsent" / "cloud.py"                                   # no backend/ two folders up
+    installed.parent.mkdir(parents=True)
+    assert cloud.schema_file({"FINSENT_SCHEMA_SQL": str(mounted)}, here=installed) == mounted
+    with pytest.raises(RuntimeError, match="FINSENT_SCHEMA_SQL"):
+        cloud.schema_file({"FINSENT_SCHEMA_SQL": str(tmp_path / "nowhere.sql")}, here=installed)

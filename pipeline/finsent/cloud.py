@@ -207,11 +207,27 @@ def match_columns(src, dst, table: str) -> list[str]:
     return [c for c, _ in cols]
 
 
+def schema_file(env: dict | None = None, here: Path | None = None) -> Path:
+    """Where backend/sql/schema.sql is. In a checkout it sits two folders above this package; in
+    the pipeline container the package is installed elsewhere and the file is mounted at
+    FINSENT_SCHEMA_SQL (docker-compose.yml). The first run of cloud-init in the container looked
+    only in the first place and did not find it."""
+    env = os.environ if env is None else env
+    here = here or Path(__file__).resolve()
+    named = (env.get("FINSENT_SCHEMA_SQL") or "").strip()
+    tried = ([Path(named)] if named else []) + [here.parents[2] / "backend" / "sql" / "schema.sql", Path("/opt/finsent/backend/sql/schema.sql")]
+    for path in tried:
+        if path.is_file():
+            return path
+    raise RuntimeError("backend/sql/schema.sql was not found (looked in: " + ", ".join(str(p) for p in tried)
+                       + "). Set FINSENT_SCHEMA_SQL to its path.")
+
+
 # --------------------------------------------------------------------------- the commands
 def init(settings: Settings | None = None, schema_path: Path | None = None) -> dict:
     """Creates the database and its tables in the cloud. Running it again changes nothing."""
     cfg = target_settings()
-    schema_path = schema_path or Path(__file__).resolve().parents[2] / "backend" / "sql" / "schema.sql"
+    schema_path = schema_path or schema_file()
     db = cfg["database"]
     if not re.fullmatch(r"[A-Za-z0-9_]+", db):
         raise RuntimeError("FINSENT_CLOUD_DB_NAME may hold letters, digits and _ only")
