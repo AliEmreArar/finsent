@@ -170,12 +170,12 @@ final class SignIn
 
     /**
      * The address the shared copy is reached at, for the links in the owner's mail. From the
-     * settings when known (FINSENT_PUBLIC_URL, or what the start script recorded); the request's own
-     * host only as a last resort, because a link in a mail must not follow a forged Host header.
+     * settings when known (addresses()); the request's own host only as a last resort, because a
+     * link in a mail must not follow a forged Host header.
      */
     public static function baseUrl(): string
     {
-        foreach ([Config::get('FINSENT_PUBLIC_URL'), self::recordedUrl()] as $u) {
+        foreach (self::addresses() as $u) {
             if ($u !== null && preg_match('#^https?://[A-Za-z0-9.-]+(:\d+)?$#', rtrim($u, '/'))) {
                 return rtrim($u, '/');
             }
@@ -187,6 +187,47 @@ final class SignIn
         $https = ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https' || (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
             || str_contains((string) ($_SERVER['HTTP_CF_VISITOR'] ?? ''), '"scheme":"https"');
         return ($https ? 'https://' : 'http://') . $host;
+    }
+
+    /**
+     * Where the copy says it is, most trusted first: what the owner set (FINSENT_PUBLIC_URL), what
+     * the host gives the service (RENDER_EXTERNAL_URL: on Render the address is known without anybody
+     * typing it), what a command on this machine recorded (a tunnel's address). The last one is a
+     * read of the database: it is made only when the settings did not say.
+     * @return iterable<?string>
+     */
+    private static function addresses(): iterable
+    {
+        yield Config::get('FINSENT_PUBLIC_URL');
+        yield Config::get('RENDER_EXTERNAL_URL');
+        yield self::recordedUrl();
+    }
+
+    /**
+     * Leaves the address the host gave this copy in the database: when the host starts the service,
+     * and looked at again once an hour (a file check in between). The owner's machine reads it
+     * there (pipeline: finsent.cloud.copy_url): to warm the copy after a push and to write the
+     * owner's sign-in link without being told the address. Only the host's own word counts, never
+     * an address a request named.
+     */
+    public static function rememberUrl(): void
+    {
+        $u = rtrim((string) Config::get('RENDER_EXTERNAL_URL', ''), '/');
+        if (!preg_match('#^https://[A-Za-z0-9.-]+$#', $u)) {
+            return;
+        }
+        $mark = sys_get_temp_dir() . '/finsent_url_' . md5($u);
+        if (is_file($mark) && time() - (int) @filemtime($mark) < 3600) {
+            return;
+        }
+        try {
+            if (Settings::get('copy_url') !== $u) {
+                Settings::set('copy_url', $u);
+            }
+            @touch($mark);
+        } catch (\Throwable $e) {
+            error_log('[finsent] could not record the address of this copy: ' . $e->getMessage());
+        }
     }
 
     private static function recordedUrl(): ?string
@@ -211,7 +252,7 @@ final class SignIn
             return true;
         }
         $host = strtolower((string) ($_SERVER['HTTP_HOST'] ?? ''));
-        foreach ([Config::get('FINSENT_PUBLIC_URL'), self::recordedUrl()] as $u) {
+        foreach (self::addresses() as $u) {
             if ($u !== null && $host !== '' && strtolower(rtrim($u, '/')) === 'https://' . $host) {
                 return true;
             }

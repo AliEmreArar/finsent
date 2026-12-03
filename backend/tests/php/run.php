@@ -506,5 +506,126 @@ check('assistant: a study is cut down to what a model can read, with the true le
     eq($c($deep, 24, 0, 9)['markets']['bist']['tests']['vol_20'], ['ic' => -0.076, 't' => -7.3]);
 });
 
+// ------------------------------------------------------------------ answers kept on the always-on copy
+check('kept answers: one name for one question, whatever the order of its parameters', function () {
+    $k = [\FinSent\Cache::class, 'key'];
+    eq($k('/api/disclosures', ['offset' => '0', 'limit' => '25']), '/api/disclosures?limit=25&offset=0');
+    eq($k('/api/disclosures', ['limit' => '25', 'offset' => '0']), '/api/disclosures?limit=25&offset=0');
+    eq($k('/api/overview', []), '/api/overview');
+    eq($k('/api/market/THYAO', ['range' => '1y', 'interval' => '1d']), '/api/market/THYAO?interval=1d&range=1y');
+    eq($k('/api/x', ['q' => 'a b&c']), '/api/x?q=a+b%26c');                   // values are encoded: two questions never share a name
+    eq($k('/api/x', ['a' => ['1']]), null);                                   // a list is not a question that is kept
+    eq($k('/api/' . str_repeat('a', 200), []), null);
+    $long = $k('/api/strategy/universe', ['symbols' => str_repeat('THYAO,', 60)]);
+    eq(strlen($long) <= 180, true);
+    eq(str_starts_with($long, '/api/strategy/universe?#'), true);
+    eq($long === $k('/api/strategy/universe', ['symbols' => str_repeat('THYAO,', 61)]), false);
+    eq(\FinSent\Http::encode(['a' => 'ş', 'n' => 1.0, 'u' => 'a/b']), '{"a":"ş","n":1.0,"u":"a/b"}');
+});
+
+check('kept answers: computing one fails when it asks who the visitor is', function () {
+    $A = \FinSent\Auth::class;
+    $A::actAs('guest@example.com', false);
+    eq($A::sealed(fn() => 41 + 1), 42);
+    foreach (['email', 'isOwner', 'owner', 'requireOwner'] as $ask) {
+        $threw = false;
+        try {
+            $A::sealed(fn() => $A::$ask());
+        } catch (\LogicException $e) {
+            $threw = true;
+        }
+        eq($threw, true, $ask);
+    }
+    eq($A::email(), 'guest@example.com');                                     // open again afterwards, also after a failure
+    $threw = false;
+    try {
+        $A::sealed(function () use ($A) {
+            $A::sealed(fn() => 1);
+            return $A::owner();                                               // an inner seal that ended does not open the outer one
+        });
+    } catch (\LogicException $e) {
+        $threw = true;
+    }
+    eq($threw, true);
+    $A::actAs('', true);
+});
+
+check('kept answers: which addresses are shared, and none of their handlers reads the visitor', function () {
+    $routes = \FinSent\Routes::build()->routes();
+    $shared = array_values(array_filter($routes, fn($r) => $r['shared']));
+    eq(count($shared) >= 30, true);
+    $patterns = array_column($shared, 'pattern');
+    foreach (['/api/overview', '/api/market/{symbol}', '/api/disclosures', '/api/takas/{symbol}', '/api/funds/{code}', '/api/world/{market}'] as $p) {
+        eq(in_array($p, $patterns, true), true, $p);
+    }
+    // personal, read from outside at the time of asking, or written by the copy itself: never kept
+    $never = '#^/api/(health|me|users|feedback|access|giris|quote|social|brief|drawings|alerts|analyze|insights|strategies|paper|model-basket|model-score'
+           . '|strategy/(status|data|generate|fix|review)|funds/basket)(/|$)#';
+    $seen = 0;
+    foreach ($routes as $r) {
+        if ($r['method'] !== 'GET' || preg_match($never, $r['pattern'])) {
+            eq($r['shared'], false, $r['pattern']);
+            $seen++;
+        }
+    }
+    eq($seen >= 40, true);
+    foreach ($shared as $r) {
+        [$class, $method] = $r['handler'];
+        $m = new \ReflectionMethod($class, $method);
+        $body = implode('', array_slice(file((string) $m->getFileName()), $m->getStartLine() - 1, $m->getEndLine() - $m->getStartLine() + 1));
+        eq(preg_match('/\b(Auth|Usage)::/', $body), 0, "$class::$method");
+    }
+});
+
+check('kept answers: a route is found with its placeholders, and its own test decides for one request', function () {
+    $r = new \FinSent\Router();
+    $r->get('/api/a/{id}', fn(string $id) => ['id' => $id]);
+    $r->shared('/api/b/{symbol}', fn(string $symbol) => [$symbol], fn() => false);
+    $r->post('/api/c', fn() => []);
+    [$handler, $args, $shared, $when] = $r->find('GET', '/api/b/THYAO');
+    eq($args, ['symbol' => 'THYAO']);
+    eq($shared, true);
+    eq($when(), false);
+    eq($handler(...$args), ['THYAO']);
+    eq($r->find('GET', '/api/a/7')[2], false);
+    eq($r->find('GET', '/api/a/7')[3], null);
+    throwsHttp(fn() => $r->find('GET', '/api/nope'), 404);
+    throwsHttp(fn() => $r->find('GET', '/api/c'), 405);
+    throwsHttp(fn() => $r->find('POST', '/api/b/THYAO'), 405);
+});
+
+check('news scores read from the table: the reading that is not the word list, where there is one', function () {
+    $j = [\FinSent\Sentiment::class, 'join'];
+    eq($j('d'), "LEFT JOIN disclosure_sentiment sx ON sx.disclosure_id = d.disclosure_id AND sx.provider <> 'lexicon' "
+        . "LEFT JOIN disclosure_sentiment s ON s.disclosure_id = d.disclosure_id AND s.provider = COALESCE(sx.provider, 'lexicon')");
+    eq(str_ends_with($j('e', true), " JOIN disclosure_sentiment s ON s.disclosure_id = e.disclosure_id AND s.provider = COALESCE(sx.provider, 'lexicon')"), true);
+    eq(substr_count($j('e', true), 'LEFT JOIN'), 1);                           // only the look for a better reading is optional
+    $threw = false;
+    try {
+        $j('d; DROP TABLE x');
+    } catch (\InvalidArgumentException $e) {
+        $threw = true;
+    }
+    eq($threw, true);
+});
+
+check('sign-in: on a host that tells the service its address, nobody has to type it', function () {
+    $was = [getenv('FINSENT_PUBLIC_URL'), getenv('RENDER_EXTERNAL_URL')];
+    try {
+        putenv('FINSENT_PUBLIC_URL=');
+        putenv('RENDER_EXTERNAL_URL=https://finsent-abcd.onrender.com/');
+        eq(\FinSent\SignIn::baseUrl(), 'https://finsent-abcd.onrender.com');
+        $_SERVER['HTTP_HOST'] = 'finsent-abcd.onrender.com';
+        unset($_SERVER['HTTP_X_FORWARDED_PROTO'], $_SERVER['HTTPS'], $_SERVER['HTTP_CF_VISITOR']);
+        eq(\FinSent\SignIn::secure(), true);                                  // cookies are marked for https there
+        putenv('FINSENT_PUBLIC_URL=https://finsent.example.com');             // what the owner set comes first
+        eq(\FinSent\SignIn::baseUrl(), 'https://finsent.example.com');
+    } finally {
+        putenv('FINSENT_PUBLIC_URL' . ($was[0] === false ? '' : '=' . $was[0]));
+        putenv('RENDER_EXTERNAL_URL' . ($was[1] === false ? '' : '=' . $was[1]));
+        unset($_SERVER['HTTP_HOST']);
+    }
+});
+
 echo "\n$passed passed, $failed failed\n";
 exit($failed ? 1 : 0);

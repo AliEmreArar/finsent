@@ -95,9 +95,33 @@ final class Auth
         self::$user = ['email' => $email, 'owner' => in_array($email, self::ownerEmails(), true)];
     }
 
+    private static bool $sealed = false;
+
+    /**
+     * Runs `$fn` with the visitor's identity out of reach. An answer that is the same for every
+     * visitor (Router::shared) may be kept and handed to the next one: a handler that asks who is
+     * there while computing it fails here, loudly, instead of giving one person's answer to all.
+     * @template T
+     * @param callable():T $fn
+     * @return T
+     */
+    public static function sealed(callable $fn): mixed
+    {
+        $was = self::$sealed;
+        self::$sealed = true;
+        try {
+            return $fn();
+        } finally {
+            self::$sealed = $was;
+        }
+    }
+
     /** @return array{email: string, owner: bool} */
     private static function user(): array
     {
+        if (self::$sealed) {
+            throw new \LogicException('a shared answer asked who the visitor is: register its route with get(), not shared()');
+        }
         if (self::$user === null) {
             if (self::required()) {
                 throw new HttpError(401, 'Giriş gerekli.');

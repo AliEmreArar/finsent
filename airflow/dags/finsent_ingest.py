@@ -276,7 +276,9 @@ def finsent_ingest():
     @task(retries=2, retry_delay=timedelta(minutes=5), execution_timeout=timedelta(hours=2), trigger_rule="all_done")
     def cloud_push() -> dict:
         """What the run produced goes to the always-on copy's database (finsent.cloud): the parts of
-        the shared tables that changed. Does nothing when no cloud database is configured."""
+        the shared tables that changed. Then the copy is asked for its heavy pages once, so that the
+        first visitor does not wait for them; a copy that is asleep or unreachable is a note in the
+        result, not a failure. Does nothing when no cloud database is configured."""
         try:
             from finsent import cloud
         except ImportError:          # the DAG file is mounted, the package is part of the image: an image built before this step

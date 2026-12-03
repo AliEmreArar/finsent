@@ -28,7 +28,9 @@ services:
         sync: false
       - key: RESEND_API_KEY
         sync: false
-      # the address of this service, https://<name>.onrender.com: the links in the owner's mail use it
+      # Only for a domain of your own: leave it empty otherwise (anything that is not an https address
+      # is ignored). Render tells the service its address itself (RENDER_EXTERNAL_URL) and the app
+      # reads it there. Never a guess: the links in the owner's mail would follow it.
       - key: FINSENT_PUBLIC_URL
         sync: false
       # the visitor's address arrives in a header set by Render's proxy

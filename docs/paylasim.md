@@ -187,7 +187,7 @@ Cloud'da (ücretsiz, MySQL uyumlu veritabanı) durur. Veri hattı bilgisayarınd
 ve her akşam değişeni oraya gönderir. İkisi de kart istemez.
 
 ```
-bilgisayarın: veri hattı ──(her akşam: finsent cloud-push)──> TiDB Cloud  <── Render'daki uygulama <── arkadaşların
+bilgisayarın: veri hattı ──(her akşam: gönder, sonra ağır sayfaları hazırlat)──> TiDB Cloud  <── Render'daki uygulama <── arkadaşların
 GitHub main ──(her birleştirmede kendiliğinden)──> Render yeniden kurar ve yayınlar
 ```
 
@@ -211,8 +211,10 @@ docker compose exec airflow finsent cloud-push
 
 İkinci komut son iki yılı birkaç dakikada gönderir, site o noktada kullanılabilir; üçüncüsü geri
 kalanını tamamlar (ilk seferde uzun sürer; yarıda kesilirse kaldığı yerden devam eder). Sonraki
-günlerde bir şey yapman gerekmez: günlük akışın son adımı (`cloud_push`) yalnızca değişeni gönderir.
-`finsent cloud-status` neyin bekleyeceğini ve veritabanının ne kadar dolduğunu gösterir.
+günlerde bir şey yapman gerekmez: günlük akışın son adımı (`cloud_push`) yalnızca değişeni gönderir,
+ardından sitenin ağır sayfalarını önceden hazırlatır ([hız](#hız-saklanan-cevaplar)).
+`finsent cloud-status` neyin bekleyeceğini ve veritabanının ne kadar dolduğunu gösterir. Şemaya yeni
+bir tablo eklendiğinde `cloud-init`'i yeniden çalıştırman gerekmez: gönderim bunu kendisi fark eder.
 
 **3. Uygulama (Render).** [render.com](https://render.com)'da GitHub hesabınla giriş yap,
 **New → Blueprint**, `finsent` deposunu seç. Render depodaki `render.yaml` dosyasını okur ve şu
@@ -223,24 +225,66 @@ değerleri sorar:
 | `MYSQL_HOST`, `MYSQL_USER`, `MYSQL_PASSWORD` | 1. adımdaki üç değer |
 | `FINSENT_OWNER_EMAILS` | senin e-posta adresin |
 | `FINSENT_INVITE_CODE` | kendi seçeceğin bir davet kodu (en az 10 harf ve rakam); bağlantının içinde gider |
-| `RESEND_API_KEY` | onay e-postaları için ([onay e-postası](#onay-e-postası)); boş bırakılabilir |
+| `RESEND_API_KEY` | onay e-postaları için ([onay e-postası](#onay-e-postası)); boş bırakılabilir (o zaman 4. adımdaki komutla girersin) |
 | `XAI_API_KEY` | asistan ve yapay zekâ özellikleri için; boş bırakılırsa kapalı kalır |
-| `FINSENT_PUBLIC_URL` | servisin adresi: `https://<servis-adı>.onrender.com` |
+| `FINSENT_PUBLIC_URL` | **boş bırak** (boş kabul etmezse `bekle` yaz) |
 
-İlk kurulum birkaç dakika sürer. Adres: `https://<servis-adı>.onrender.com/?davet=<kod>`.
+Servisin adresini Render verir (adın içinde `finsent` geçer, benzersiz olsun diye sonuna ek
+karakterler gelebilir) ve servise kendisi bildirir: uygulama adresini oradan öğrenir, e-postalardaki
+bağlantıları ona göre yazar. `FINSENT_PUBLIC_URL`'yi yalnızca siteyi kendi alan adınla yayınlarsan
+doldurursun. Uydurma bir adres yazma: yanlış çıkarsa onay bağlantıları başkasının sitesine gider.
 
-**4. Kendin gir.** Adresi aç, kendi e-postanı yaz: giriş bağlantısı e-postana gelir (Resend
-ayarlıysa). İçeride Sistem → Paylaşım bölümü bekleyenleri ve kişileri gösterir; arkadaşlarına
-verilecek bağlantı da oradadır.
+İlk kurulum birkaç dakika sürer. Arkadaşlarına vereceğin bağlantı: `<servisin adresi>/?davet=<kod>`.
+
+**4. Kendin gir.** İki yol var:
+
+- *E-postayla* (Resend ayarlıysa): adresi aç, davet kodunu ve kendi e-postanı yaz; giriş bağlantısı
+  e-postana gelir.
+- *E-posta olmadan:* bilgisayarında şu komut tek kullanımlık bir giriş bağlantısı yazar (30 dakika
+  geçerli). Bağlantıyı giriş yapmak istediğin tarayıcıda aç ve düğmeye bas. E-posta, Render'daki
+  `FINSENT_OWNER_EMAILS` değeriyle aynı olmalı.
+
+  ```
+  docker compose exec airflow finsent cloud-owner-link --email senin@adresin.com
+  ```
+
+  Kopya adresini açılırken kendi veritabanına yazar, komut oradan okur. "Adres henüz bilinmiyor"
+  derse (servis hiç açılmadıysa) sonuna `--url https://<servisin adresi>` ekle.
+
+İçeride Sistem → Paylaşım bölümü bekleyenleri ve kişileri gösterir; arkadaşlarına verilecek
+bağlantı da oradadır. Resend ayarlı değilse onay istekleri e-postayla gelmez, yalnızca orada görünür.
 
 **Güncellemeler.** `main`'e birleştirilen her değişiklik Render'da kendiliğinden kurulur ve
 yayınlanır (birkaç dakika). Açık sayfalarda "yeni sürüm" bildirimi çıkar. `paylasim yayinla` bu
 kopya için gerekmez.
 
+### Hız: saklanan cevaplar
+
+Bulut veritabanı, bütün satırlara bakan sorularda yavaştır: 3 Aralık 2026'da ölçüldüğünde açılış
+sayfasının verisi 18 saniyede, hisse listesi 5 ila 12 saniyede, haber etkisi 13 ila 18 saniyede
+hesaplanıyordu. Oysa veri yalnızca bilgisayarın gönderdiğinde değişir. Bu yüzden kopya, herkese
+aynı olan cevapları (fiyatlar, bildirimler, çalışmalar, takas, aracı kurum, fonlar) bir kez
+hesaplar ve bir sonraki gönderime kadar saklar; sonraki ziyaretçiye hazır olanı verir. Aynı
+ölçümde saklanan her cevap 0,5 saniyenin altında geldi; bunun çoğu bilgisayarla Frankfurt
+arasındaki yoldu (Render veritabanıyla aynı şehirde). Render'ın kendisinde henüz ölçülmedi.
+
+- **Kişisel hiçbir şey saklanmaz:** portföyler, stratejiler, alarmlar, çizimler, geri bildirim,
+  kim olduğun, kotan her seferinde sorulur. Canlı fiyat, gün içi mumlar, sosyal nabız ve metin
+  aramaları da saklanmaz.
+- **Her gönderimden sonra** veri hattı ağır sayfaları kendisi ister (25 adres, bir iki dakika):
+  günün ilk ziyaretçisi beklemez. Bir hissenin kendi sayfası ilk açılışta hesaplanır (birkaç
+  saniye), sonra o da saklanır.
+- **Her yeni sürümden sonra** (`main`'e birleştirme) saklananlar yeniden hesaplanır. Beklemeden
+  hazırlatmak için: `docker compose exec airflow finsent cloud-warm`. Yapmazsan akşamki gönderim yapar.
+- Kopya uyuyorsa hazırlama onu uyandırır (bir dakika kadar bekler). Kopya eski sürümdeyse ya da
+  ulaşılamıyorsa günlük akış bozulmaz; sonucu akışın çıktısında not olarak görünür.
+- Evdeki kopya hiçbir şey saklamaz: orada veri gün boyu değişir ve veritabanı yanı başındadır.
+
 **Bu kopyanın sınırları**
 
 - **Uyur.** 15 dakika kimse girmezse durur; ilk giren yaklaşık bir dakika bekler. İşlemcisi
-  küçüktür (0,1 çekirdek): sayfalar bilgisayarındakinden yavaş açılır.
+  küçüktür (0,1 çekirdek): saklanmamış bir sayfa bilgisayarındakinden yavaş açılır
+  ([hız](#hız-saklanan-cevaplar)).
 - **Veri, bilgisayarın veri hattını çalıştırdıkça tazelenir.** Bilgisayar günlerce kapalı
   kalırsa site açık kalır ama son gönderilen günde durur.
 - **Kişisel veriler ayrıdır.** Bu kopyadaki portföyler, stratejiler, alarmlar, geri bildirimler ve
@@ -249,8 +293,9 @@ kopya için gerekmez.
 - **Stratejiye bağlı portföyler burada günlük izlenmez** (izleyen görev bilgisayarındaki kopyaya
   bakar). Elle emir ve strateji testi çalışır.
 - **Ücretsiz kotalar.** Veritabanı 5 GiB ve ayda 50 milyon istek birimi; kota dolarsa ay sonuna
-  kadar bağlantı kabul etmez. Bugünkü veri yaklaşık 1,5 GB. Render ayda 750 saat verir (tek servis
-  için yeter).
+  kadar bağlantı kabul etmez. Bugünkü veri yaklaşık 1 GB. Ağır bir sayfayı hesaplamak binlerce birim
+  tutar (açılış sayfası 15 ila 20 bin); saklanan cevabı vermek tek satır okumaktır. Render ayda
+  750 saat verir (tek servis için yeter).
 - **Canlı fiyatlar** Render'ın adresinden istenir; kaynak o adresi kısıtlarsa son kapanış gösterilir.
 - **Veri başka şirketlerin sunucusundadır** (yukarıdaki lisans notu).
 

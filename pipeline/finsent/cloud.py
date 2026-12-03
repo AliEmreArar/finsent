@@ -7,6 +7,8 @@ running here, on the owner's machine, and after each run this module sends what 
     finsent cloud-init      create the tables there (backend/sql/schema.sql, adapted)
     finsent cloud-push      send what changed since the last push; safe to stop and run again
     finsent cloud-status    what is there and what would be sent
+    finsent cloud-warm      ask the copy for its heavy pages once, so the first visitor does not wait
+    finsent cloud-owner-link --email you@…    a one-time sign-in link for the owner there
 
 Only the shared tables travel: prices, disclosures, studies, custody, broker flows, funds. What
 belongs to a person (portfolios, strategies, alarms, drawings, feedback, who was let in) is never
@@ -18,15 +20,24 @@ the other side, next to the data they describe. A part whose fingerprint changed
 one transaction: its rows are deleted and written again, so a correction of old prices travels
 like a new day does, and a push that stops halfway leaves every part either old or new.
 
+The copy keeps the answers that are the same for every visitor until the data changes
+(backend/src/Cache.php). So a push that changed something leaves a new ``data_version`` there, and
+then asks the copy for the heavy answers once (``warm``): the first visitor of the day finds them
+ready. Where the copy is, it says itself: it writes its address into its database when it starts.
+
 Where the cloud database is comes from the environment (.env): FINSENT_CLOUD_DB_HOST, _PORT, _USER,
-_PASSWORD, _NAME. TLS is on unless FINSENT_CLOUD_DB_TLS=0 (a local test database).
+_PASSWORD, _NAME. TLS is on unless FINSENT_CLOUD_DB_TLS=0 (a local test database). FINSENT_CLOUD_URL
+names the copy's address when it should not be read from the database.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
-from datetime import date
+import secrets
+import time
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pymysql
@@ -37,8 +48,34 @@ from .config import Settings, get_settings
 log = logging.getLogger(__name__)
 
 STATE = "cloud_sync"
-SKIP = snapshot.PERSONAL | {STATE}
+CACHE = "api_cache"                    # the answers a copy keeps for itself (backend/src/Cache.php): never sent
+SKIP = snapshot.PERSONAL | {STATE, CACHE}
 BATCH = 500
+# A few values in the cloud database's app_settings that the copy and this module leave for each other.
+SETTINGS = "app_settings"
+VERSION_KEY = "data_version"           # changes when a push changed the data: what the copy kept before is computed again
+OPEN_KEY = "push_open"                 # there while a push is changing data; still there later = that push did not finish
+WARM_KEY = "warm_key"                  # SHA-256 of the key of the warm-up in progress, and when it ends
+URL_KEY = "copy_url"                   # where the copy is, written by the copy itself (SignIn::rememberUrl)
+SCHEMA_KEY = "schema_hash"             # the schema.sql the cloud tables were last built from
+# The addresses asked for after a push, written exactly as the pages ask for them
+# (backend/public/assets/*.js): an answer is kept under its address. These are the ones that read
+# every row of a large table, seconds each on the cloud database. A stock's own page reads a few
+# hundred rows by key; it is quick without this and is kept when somebody opens it.
+WARM = (
+    "/api/overview", "/api/market-summary", "/api/event-study", "/api/instruments", "/api/symbols?market=bist",     # the opening page
+    "/api/disclosures?limit=25&offset=0", "/api/news-impact", "/api/kap-topics",                                    # news
+    "/api/patterns?limit=200&min_strength=0.5",                                                                     # signals
+    "/api/takas", "/api/takas-study", "/api/akd?w=5", "/api/akd-study",                                             # custody, broker flows
+    "/api/funds", "/api/funds/list?sort=nav&dir=desc&limit=120&held=1",                                             # funds
+    "/api/world/crypto", "/api/world/us", "/api/world-scan", "/api/symbols?market=crypto", "/api/symbols?market=us",
+    "/api/market/XU100?range=1y&interval=1d", "/api/market/BTCUSDT?range=1m", "/api/market/SPX?range=1m",           # the benchmarks
+    "/api/gold-analysis", "/api/pipeline",
+)
+WARM_MINUTES = 30                      # how long a warm-up's key is good for
+WAKE_TRIES = 8                         # a sleeping free host needs about a minute: asked again this many times, WAKE_WAIT apart
+WAKE_WAIT = 30.0
+USER_AGENT = "finsent-pipeline/1.0 (warm-up of the owner's own copy after a data push)"
 # How a table is cut into parts: (column, "month"), (column, "value") or (column, "prefixN": the first N
 # characters of a key). Tables not named here are one part. A part's rows must be cheap to find on both
 # sides: a range on an indexed column, not an expression that reads the whole table once per part.
@@ -153,6 +190,80 @@ def plan(source: dict[str, tuple[int, int]], sent: dict[str, tuple[int, int]], s
     return send, drop
 
 
+def clean_url(url: str | None) -> str | None:
+    """A copy's address as this module will use it, or None when it is not one: https and a host
+    name, nothing after it. Plain http only for a copy on this machine (a test)."""
+    u = (url or "").strip().rstrip("/")
+    if re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?", u) or re.fullmatch(r"http://(127\.0\.0\.1|localhost|host\.docker\.internal)(:\d+)?", u):
+        return u
+    return None
+
+
+def new_version(now: datetime | None = None) -> str:
+    return (now or datetime.now(timezone.utc)).strftime("%Y%m%d%H%M%S")
+
+
+def _post(url: str, headers: dict, payload: dict, timeout: float = 180.0) -> tuple[int, dict | None]:
+    """One POST: (status, the JSON object answered or None). Status 0 = no answer at all."""
+    import requests
+
+    try:
+        # never follow a redirect: the key in the header is for the copy and nobody else
+        r = requests.post(url, headers=headers, json=payload, timeout=(20, timeout), allow_redirects=False)
+    except requests.RequestException as exc:
+        log.info("cloud: warm: no answer from %s (%s)", url, type(exc).__name__)
+        return 0, None
+    try:
+        body = r.json()
+    except ValueError:
+        body = None
+    return r.status_code, body if isinstance(body, dict) else None
+
+
+def warm_paths(url: str, key: str, paths, post=_post, wait=time.sleep) -> dict:
+    """Asks the copy at ``url`` to compute and keep each of ``paths`` (POST /api/warm, one address a
+    call, with the key this machine left in the copy's database). The host may be asleep: until it
+    has answered once, "no answer" and "not ready" are asked again. Stops early, saying why, when
+    going on cannot help: the copy runs code from before answers were kept, or refuses the key."""
+    out: dict = {"url": url, "stored": 0, "already": 0, "failed": {}, "ms": {}}
+    headers = {"X-FinSent-Warm": key, "User-Agent": USER_AGENT, "Accept": "application/json"}
+    started, awake = time.monotonic(), False
+    for path in paths:
+        tries = 0
+        while True:
+            tries += 1
+            status, body = post(f"{url}/api/warm", headers, {"path": path})
+            asleep = status in (0, 502, 503, 504) or (status == 200 and body is None)      # a waking host answers with a page of its own
+            if not asleep or tries >= (2 if awake else WAKE_TRIES):
+                break
+            wait(5.0 if awake else WAKE_WAIT)
+        if status == 200 and body is not None and body.get("kept") in ("stored", "already"):
+            awake = True
+            out[body["kept"]] += 1
+            if "ms" in body:
+                out["ms"][path] = body["ms"]
+            continue
+        if asleep and not awake:
+            out["stopped"] = f"the copy did not answer (asleep, deploying or down): asked {tries} times. `finsent cloud-warm` tries again."
+            break
+        awake = True
+        if status in (404, 405):
+            out["stopped"] = "the copy does not know /api/warm: it runs code from before answers were kept. Deploy the new code, then `finsent cloud-warm`."
+            break
+        if status in (401, 403):
+            out["stopped"] = "the copy refused the key: it must read the same database this machine pushes to, and keep answers (FINSENT_CACHE=1)."
+            break
+        if status == 429 or 300 <= status < 400:
+            out["stopped"] = f"the host answered {status}: " + ("slow down" if status == 429 else "the address moved; name the final one in FINSENT_CLOUD_URL")
+            break
+        out["failed"][path] = (body or {}).get("error") or ("no answer" if status == 0 else f"HTTP {status}")
+        if status == 409 or len(out["failed"]) >= 5:
+            out["stopped"] = "the copy has no data version" if status == 409 else "five addresses failed: something is wrong with the copy, see its log"
+            break
+    out["seconds"] = round(time.monotonic() - started, 1)
+    return out
+
+
 # --------------------------------------------------------------------------- reading both sides
 def shared_tables(conn) -> list[str]:
     with conn.cursor() as cur:
@@ -207,11 +318,112 @@ def match_columns(src, dst, table: str) -> list[str]:
     return [c for c, _ in cols]
 
 
+def _missing_table(exc: Exception) -> bool:
+    return isinstance(exc, pymysql.err.ProgrammingError) and bool(exc.args) and exc.args[0] == 1146
+
+
+def setting(conn, key: str) -> str | None:
+    """A value of the cloud database's app_settings; None when it, or the table, is not there."""
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"SELECT v FROM `{SETTINGS}` WHERE k = %s", (key,))
+            row = cur.fetchone()
+    except pymysql.err.ProgrammingError as exc:
+        if not _missing_table(exc):
+            raise
+        row = None
+    conn.commit()                              # ends the read's snapshot: the next read sees what others wrote since
+    return None if row is None else str(row[0])
+
+
+def set_setting(conn, key: str, value: str | None) -> None:
+    with conn.cursor() as cur:
+        if value is None:
+            cur.execute(f"DELETE FROM `{SETTINGS}` WHERE k = %s", (key,))
+        else:
+            cur.execute(f"INSERT INTO `{SETTINGS}` (k, v) VALUES (%s, %s) ON DUPLICATE KEY UPDATE v = VALUES(v)", (key, value))
+    conn.commit()
+
+
+def mark_changed(conn, finished: bool = True) -> str:
+    """Tells the copy its data changed: a new data version, under which nothing it kept before is
+    served again. The kept rows are removed too (they would only take room). ``finished`` false =
+    the push stopped halfway: the version changes, the mark of an open push stays, and the next
+    push announces a change again even when it has nothing left to send."""
+    version = new_version()
+    set_setting(conn, VERSION_KEY, version)
+    try:
+        with conn.cursor() as cur:
+            for _ in range(400):               # in small pieces: a distributed database bounds the size of one transaction
+                if not cur.execute(f"DELETE FROM `{CACHE}` LIMIT 100"):
+                    break
+                conn.commit()
+        conn.commit()
+    except pymysql.err.MySQLError as exc:
+        conn.rollback()
+        if not _missing_table(exc):            # no such table yet: the copy makes it when it first keeps an answer
+            log.warning("cloud: the kept answers were not removed (none of them is served again; the copy bounds their number): %s", exc)
+    if finished:
+        set_setting(conn, OPEN_KEY, None)
+    return version
+
+
+def ensure_schema(conn, schema_path: Path | None = None) -> bool:
+    """Brings the cloud tables in step with backend/sql/schema.sql when the file changed since they
+    were last built: a table added on this machine must not stop the nightly push until somebody
+    runs cloud-init by hand. The statements are the ones cloud-init runs, each harmless to repeat.
+    True when they ran."""
+    try:
+        text = (schema_path or schema_file()).read_text(encoding="utf-8")
+    except (RuntimeError, OSError) as exc:
+        log.warning("cloud: the schema was not checked: %s", exc)
+        return False
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if setting(conn, SCHEMA_KEY) == digest:
+        return False
+    with conn.cursor() as cur:
+        for stmt in statements(text):
+            cur.execute(stmt)
+    conn.commit()
+    set_setting(conn, SCHEMA_KEY, digest)
+    log.info("cloud: tables brought in step with schema.sql")
+    return True
+
+
+def copy_url(conn=None, url: str | None = None, env: dict | None = None) -> str | None:
+    """Where the always-on copy is: the address passed, else FINSENT_CLOUD_URL, else what the copy
+    wrote into its own database when it started. None when nobody has said yet."""
+    env = os.environ if env is None else env
+    for named in (url, env.get("FINSENT_CLOUD_URL")):
+        if (named or "").strip():
+            cleaned = clean_url(named)
+            if cleaned is None:
+                raise ValueError("the copy's address must look like https://finsent-abcd.onrender.com (no path after it)")
+            return cleaned
+    return clean_url(setting(conn, URL_KEY)) if conn is not None else None
+
+
+def schema_file(env: dict | None = None, here: Path | None = None) -> Path:
+    """Where backend/sql/schema.sql is. In a checkout it sits two folders above this package; in
+    the pipeline container the package is installed elsewhere and the file is mounted at
+    FINSENT_SCHEMA_SQL (docker-compose.yml). The first run of cloud-init in the container looked
+    only in the first place and did not find it."""
+    env = os.environ if env is None else env
+    here = here or Path(__file__).resolve()
+    named = (env.get("FINSENT_SCHEMA_SQL") or "").strip()
+    tried = ([Path(named)] if named else []) + [here.parents[2] / "backend" / "sql" / "schema.sql", Path("/opt/finsent/backend/sql/schema.sql")]
+    for path in tried:
+        if path.is_file():
+            return path
+    raise RuntimeError("backend/sql/schema.sql was not found (looked in: " + ", ".join(str(p) for p in tried)
+                       + "). Set FINSENT_SCHEMA_SQL to its path.")
+
+
 # --------------------------------------------------------------------------- the commands
 def init(settings: Settings | None = None, schema_path: Path | None = None) -> dict:
     """Creates the database and its tables in the cloud. Running it again changes nothing."""
     cfg = target_settings()
-    schema_path = schema_path or Path(__file__).resolve().parents[2] / "backend" / "sql" / "schema.sql"
+    schema_path = schema_path or schema_file()
     db = cfg["database"]
     if not re.fullmatch(r"[A-Za-z0-9_]+", db):
         raise RuntimeError("FINSENT_CLOUD_DB_NAME may hold letters, digits and _ only")
@@ -226,6 +438,7 @@ def init(settings: Settings | None = None, schema_path: Path | None = None) -> d
                 done += 1
         conn.commit()
         ensure_state(conn)
+        set_setting(conn, SCHEMA_KEY, hashlib.sha256(schema_path.read_text(encoding="utf-8").encode("utf-8")).hexdigest())
         with conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()")
             tables = cur.fetchone()[0]
@@ -236,13 +449,20 @@ def init(settings: Settings | None = None, schema_path: Path | None = None) -> d
 
 def push(settings: Settings | None = None, tables: list[str] | None = None, since: str | None = None, dry_run: bool = False) -> dict:
     """Sends the parts that changed since the last push. ``since`` (YYYY-MM): only the newer months
-    now, to have the recent years there quickly; a later push without it sends the rest."""
+    now, to have the recent years there quickly; a later push without it sends the rest. A push that
+    changed something ends by leaving a new data version (mark_changed): from then on the copy
+    computes its kept answers again."""
     settings = settings or get_settings()
     cfg = target_settings()
     src, dst = connect_source(settings), connect_target(cfg)
     out: dict = {"tables": {}, "rows": 0, "parts": 0, "dry_run": dry_run}
+    changed = finished = False
     try:
         ensure_state(dst)
+        if not dry_run:
+            ensure_schema(dst)
+            # a push before this one that stopped halfway, or a database nobody announced a version to yet
+            changed = setting(dst, OPEN_KEY) is not None or setting(dst, VERSION_KEY) is None
         with src.cursor() as cur:              # TIMESTAMP values travel as wall-clock text: both sessions read them in the same zone
             cur.execute("SELECT TIME_FORMAT(TIMEDIFF(NOW(), UTC_TIMESTAMP()), '%H:%i')")
             offset = cur.fetchone()[0]
@@ -261,6 +481,8 @@ def push(settings: Settings | None = None, tables: list[str] | None = None, sinc
             if dry_run or not (send or drop):
                 continue
             log.info("cloud: %s: %d of %d parts to send (%d rows), %d to remove", table, len(send), len(here), stat["rows"], len(drop))
+            set_setting(dst, OPEN_KEY, new_version())      # from here on the data is changing
+            changed = True
             for part in drop:
                 where, args = part_where(table, part)
                 with dst.cursor() as cur:
@@ -288,7 +510,15 @@ def push(settings: Settings | None = None, tables: list[str] | None = None, sinc
                     raise
                 out["rows"] += here[part][0]
                 out["parts"] += 1
+        finished = True
     finally:
+        if changed:
+            try:
+                if not finished:
+                    dst.rollback()             # whatever the failed step left open
+                out["data_version"] = mark_changed(dst, finished)
+            except Exception as exc:           # must not hide why the push itself stopped; the next push announces again
+                log.warning("cloud: the change was not announced to the copy: %s", exc)
         src.close()
         dst.close()
     out["tables"] = {t: s for t, s in out["tables"].items() if s["send"] or s["drop"]} if not dry_run else out["tables"]
@@ -313,9 +543,89 @@ def status(settings: Settings | None = None) -> dict:
     return out
 
 
-def run(settings: Settings | None = None) -> dict:
-    """DAG entry point: a push when a cloud database is configured, a note when not."""
+def owner_request(url: str, email: str, token: str) -> tuple[str, str, str]:
+    """The address, the e-mail and the stored hash of a one-time owner sign-in link, checked (pure; tested)."""
+    url = url.strip().rstrip("/")
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?", url):
+        raise ValueError("--url must be the copy's address, like https://finsent-abcd.onrender.com")
+    email = email.strip().lower()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise ValueError("--email must be the owner's e-mail address")
+    if not re.fullmatch(r"[a-f0-9]{64}", token):
+        raise ValueError("the token must be 64 hex characters")
+    return url, email, hashlib.sha256(token.encode()).hexdigest()
+
+
+def owner_link(url: str | None, email: str, minutes: int = 30) -> dict:
+    """A one-time sign-in link for the owner on the always-on copy, made from this machine.
+
+    There the owner signs in with a link sent by mail. Without a mail service, or when a mail does
+    not arrive, there would be no way in at all, and nobody to approve anyone. Whoever holds the
+    cloud database's password is the owner anyway: this writes the sign-in request the app would
+    have written and prints its link. The link works once, for ``minutes`` minutes, and only for an
+    address listed in that copy's FINSENT_OWNER_EMAILS. Without ``url`` the address is the one the
+    copy recorded in its database when it started."""
+    token = secrets.token_hex(32)
+    conn = connect_target(target_settings())
     try:
-        return push(settings)
+        url = url or copy_url(conn)
+        if not url:
+            raise ValueError("the copy's address is not known yet (it records it when it first starts): pass --url https://…")
+        url, email, digest = owner_request(url, email, token)
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO access_requests (email, kind, status, code, link_hash, device, expires_at) "
+                        "VALUES (%s, 'owner', 'pending', '000000', %s, 'bilgisayardan üretildi', DATE_ADD(NOW(), INTERVAL %s MINUTE))",
+                        (email, digest, int(minutes)))
+            request_id = cur.lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+    return {"link": f"{url}/gir/{request_id}.{token}", "valid_minutes": int(minutes), "for": email,
+            "note": "Open it in the browser you want to be signed in with. It works once, and only if this address is in that copy's FINSENT_OWNER_EMAILS."}
+
+
+def warm(url: str | None = None, paths=None, post=_post, wait=time.sleep) -> dict:
+    """Has the always-on copy compute and keep its heavy answers (WARM), so that the first visitor
+    after a push, or after a deploy, does not wait for them. Costs little when they are kept already.
+
+    The copy does this only for whoever holds a key that is in its database: this machine writes
+    the key's hash there, good for half an hour, sends the key with each request, and removes the
+    hash when it is done. Whoever can write to that database is the owner anyway."""
+    conn = connect_target(target_settings())
+    try:
+        url = copy_url(conn, url)
+        if not url:
+            return {"skipped": "the copy's address is not known yet: it records it when it first starts. "
+                               "Open the copy once, or name it in FINSENT_CLOUD_URL."}
+        if setting(conn, VERSION_KEY) is None:                 # a database filled before answers were kept
+            set_setting(conn, VERSION_KEY, new_version())
+        key = secrets.token_hex(32)
+        with conn.cursor() as cur:                             # the database's clock: this machine's may be off
+            cur.execute("SELECT UNIX_TIMESTAMP()")
+            until = int(cur.fetchone()[0]) + WARM_MINUTES * 60
+        set_setting(conn, WARM_KEY, f"{hashlib.sha256(key.encode()).hexdigest()}:{until}")
+        try:
+            out = warm_paths(url, key, WARM if paths is None else paths, post, wait)
+        finally:
+            set_setting(conn, WARM_KEY, None)
+    finally:
+        conn.close()
+    log.info("cloud: warm: %d stored, %d already kept, %d failed in %.0f s%s", out["stored"], out["already"], len(out["failed"]),
+             out["seconds"], f" (stopped: {out['stopped']})" if "stopped" in out else "")
+    return out
+
+
+def run(settings: Settings | None = None) -> dict:
+    """DAG entry point: a push when a cloud database is configured, a note when not; then the
+    warm-up. The data is there once the push is done: a copy that is asleep, older or unreachable
+    is a note in the result, not a failed run."""
+    try:
+        out = push(settings)
     except NotConfigured as exc:
         return {"skipped": str(exc)}
+    try:
+        out["warm"] = warm()
+    except Exception as exc:
+        log.warning("cloud: the warm-up did not run: %s", exc)
+        out["warm"] = {"skipped": f"{type(exc).__name__}: {exc}"}
+    return out

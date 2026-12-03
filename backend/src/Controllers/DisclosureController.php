@@ -7,6 +7,7 @@ namespace FinSent\Controllers;
 use FinSent\Db;
 use FinSent\Http;
 use FinSent\HttpError;
+use FinSent\Sentiment;
 use FinSent\Services\NewsAlert;
 
 final class DisclosureController
@@ -46,8 +47,8 @@ final class DisclosureController
             $params[] = "%$q%";
             $params[] = "%$q%";
         }
-        $sql = 'FROM disclosures d LEFT JOIN v_sentiment s USING (disclosure_id)
-                LEFT JOIN event_returns e USING (disclosure_id)'
+        $sql = 'FROM disclosures d ' . Sentiment::join('d') . '
+                LEFT JOIN event_returns e ON e.disclosure_id = d.disclosure_id'
             . ($where ? ' WHERE ' . implode(' AND ', $where) : '');
         $limit = Http::intQuery('limit', 50, 1, 500);
         $offset = Http::intQuery('offset', 0, 0, 1_000_000);
@@ -93,7 +94,7 @@ final class DisclosureController
         return Db::all(
             'SELECT DATE(d.published_at) AS day, COUNT(*) AS n, AVG(s.score) AS avg_score,
                     SUM(s.label = "positive") AS pos, SUM(s.label = "negative") AS neg
-               FROM disclosures d JOIN v_sentiment s USING (disclosure_id)
+               FROM disclosures d ' . Sentiment::join('d', true) . '
               WHERE d.symbol = ? GROUP BY DATE(d.published_at) ORDER BY day',
             [Http::symbol($symbol)]
         );

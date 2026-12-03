@@ -194,6 +194,8 @@ services:
       FINSENT_CLOUD_DB_USER: ${FINSENT_CLOUD_DB_USER:-}
       FINSENT_CLOUD_DB_PASSWORD: ${FINSENT_CLOUD_DB_PASSWORD:-}
       FINSENT_CLOUD_DB_NAME: ${FINSENT_CLOUD_DB_NAME:-finsent}
+      FINSENT_CLOUD_URL: ${FINSENT_CLOUD_URL:-}                  # the copy's address, when it should not be read from its database
+      FINSENT_SCHEMA_SQL: /opt/finsent/backend/sql/schema.sql    # what `finsent cloud-init` applies there
       FINSENT_TAKAS_INTERVAL_S: ${FINSENT_TAKAS_INTERVAL_S:-0.5}
       FINSENT_KAP_MODE: ${FINSENT_KAP_MODE:-live}
       FINSENT_KAP_SAMPLE: /opt/finsent/data/samples/kap_disclosures_sample.jsonl
@@ -209,6 +211,7 @@ services:
     volumes:
       - ./airflow/dags:/opt/airflow/dags:ro
       - ./scripts:/opt/finsent/scripts:ro   # the monthly studies the DAG reruns (akd_study)
+      - ./backend/sql:/opt/finsent/backend/sql:ro   # the schema, for `finsent cloud-init`
       - ./data:/opt/finsent/data          # writable: Yahoo market updates land in data/market/
       - airflow-logs:/opt/airflow/logs
       - strategy-jobs:/jobs               # job files for the strategy-runner service (paper_follow)
