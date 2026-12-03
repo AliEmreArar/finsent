@@ -32,8 +32,11 @@ RUN chmod +x /usr/local/bin/finsent-start
 
 # A copy on the internet is a shared copy: it answers nothing to somebody who was not let in.
 # The database is reached over TLS, checked against the system's certificate authorities.
+# Its data changes only when the owner's machine pushes: answers that are the same for every
+# visitor are kept in the database between pushes (backend/src/Cache.php).
 ENV FINSENT_RESOURCES=/var/www/resources \
     FINSENT_REQUIRE_LOGIN=1 \
+    FINSENT_CACHE=1 \
     MYSQL_SSL_CA=/etc/ssl/certs/ca-certificates.crt
 
 CMD ["finsent-start"]
