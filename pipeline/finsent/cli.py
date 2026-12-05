@@ -192,6 +192,11 @@ def main(argv: list[str] | None = None) -> None:
     co = sub.add_parser("cloud-owner-link", help="a one-time sign-in link for the owner on the always-on copy (no mail service needed)")
     co.add_argument("--url", help="the copy's address, e.g. https://finsent-abcd.onrender.com; default: what the copy recorded in its database")
     co.add_argument("--email", required=True, help="the owner's e-mail address (must be in that copy's FINSENT_OWNER_EMAILS)")
+    cf = sub.add_parser("cloud-feedback", help="what people wrote on the always-on copy; mark a message or answer it")
+    cf.add_argument("--all", action="store_true", help="also the messages marked done")
+    cf.add_argument("--mark", type=int, help="the id of the message to change")
+    cf.add_argument("--status", help="with --mark: yeni | okundu | tamam")
+    cf.add_argument("--reply", help="with --mark: the answer its writer sees (empty text removes it)")
 
     fr = sub.add_parser("funds-reports", help="fetch a month's fund portfolio reports from KAP (holdings per fund); resumable")
     fr.add_argument("--period", required=True, help="report month, YYYY-MM")
@@ -258,6 +263,11 @@ def main(argv: list[str] | None = None) -> None:
                     out = cloud.owner_link(args.url, args.email)
                 except ValueError as exc:
                     raise SystemExit(str(exc))
+            elif args.cmd == "cloud-feedback":
+                try:
+                    out = cloud.feedback(everything=args.all, mark=args.mark, status=args.status, reply=args.reply)
+                except ValueError as exc:
+                    raise SystemExit(str(exc))
             elif args.cmd == "cloud-warm":
                 try:
                     out = cloud.warm(args.url)
@@ -270,7 +280,7 @@ def main(argv: list[str] | None = None) -> None:
                 out = cloud.status(settings)
         except cloud.NotConfigured as exc:
             raise SystemExit(str(exc))
-        print(json.dumps(out, indent=2, default=str))
+        print(json.dumps(out, indent=2, default=str, ensure_ascii=False))
         return
 
     if args.cmd.startswith("takas-"):

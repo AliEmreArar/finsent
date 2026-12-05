@@ -8,6 +8,8 @@ use FinSent\Auth;
 use FinSent\Db;
 use FinSent\Http;
 use FinSent\HttpError;
+use FinSent\Mailer;
+use FinSent\SignIn;
 
 /**
  * What the people the app is shared with say about it: a fault, a wish or a question, written
@@ -19,6 +21,8 @@ final class FeedbackController
     public const KINDS = ['hata', 'oneri', 'soru'];
     public const STATES = ['yeni', 'okundu', 'tamam'];
     private const PER_DAY = 40;
+    private const MAILS_PER_DAY = 30;              // to the owner, from everybody together
+    public const KIND_NAMES = ['hata' => 'Hata', 'oneri' => 'Öneri', 'soru' => 'Soru'];
     private static bool $ensured = false;
 
     public static function ensureTable(): void
@@ -84,7 +88,53 @@ final class FeedbackController
         }
         Db::exec('INSERT INTO feedback (owner, kind, page, message, meta) VALUES (?, ?, ?, ?, ?)',
             [$owner, $kind, $page, $message, $meta ? json_encode($meta, JSON_UNESCAPED_UNICODE) : null]);
-        return ['id' => (int) Db::pdo()->lastInsertId(), 'saved' => true];
+        $id = (int) Db::pdo()->lastInsertId();
+        if ($owner !== '') {                       // the owner's own notes are not news to the owner
+            self::notify($owner, $kind, $page, $message);
+        }
+        return ['id' => $id, 'saved' => true];
+    }
+
+    /**
+     * The subject and the facts of the mail that tells the owner about a message (pure; tested).
+     * @return array{subject: string, facts: array<string,string>}
+     */
+    public static function mail(string $from, string $kind, ?string $page, string $message): array
+    {
+        $name = self::KIND_NAMES[$kind] ?? 'Mesaj';
+        $first = trim(preg_replace('/\s+/u', ' ', $message) ?? '');
+        $subject = "FinSent geri bildirim ($name): " . (mb_strlen($first) > 60 ? mb_substr($first, 0, 60) . '…' : $first);
+        $facts = ['Kimden' => $from, 'Tür' => $name];
+        if ($page !== null && $page !== '') {
+            $facts['Sayfa'] = $page;
+        }
+        $facts['Mesaj'] = $message;
+        return ['subject' => $subject, 'facts' => $facts];
+    }
+
+    /** Tells the owner by e-mail. Never fails the request: the message is saved either way. */
+    private static function notify(string $from, string $kind, ?string $page, string $message): void
+    {
+        try {
+            $owners = Auth::ownerEmails();
+            if (!$owners || !Mailer::configured()) {
+                return;
+            }
+            $today = (int) (Db::one('SELECT COUNT(*) AS n FROM feedback WHERE owner <> "" AND created_at > DATE_SUB(NOW(), INTERVAL 1 DAY)')['n'] ?? 0);
+            if ($today > self::MAILS_PER_DAY) {
+                return;                            // the messages are in the app; the inbox has had its share
+            }
+            $m = self::mail($from, $kind, $page, $message);
+            $url = SignIn::baseUrl() . '/';
+            $lead = 'Uygulamayı kullanan biri geri bildirim yazdı. Yanıtlamak ya da işaretlemek için uygulamada üst çubuktaki konuşma balonunu aç.';
+            $html = Mailer::layout('Yeni geri bildirim', $lead, $m['facts'], 'Uygulamayı aç', $url, 'Yanıtın yalnızca yazan kişiye görünür.');
+            $text = $lead . "\n\n" . implode("\n", array_map(fn($k, $v) => "$k: $v", array_keys($m['facts']), $m['facts'])) . "\n\n$url";
+            foreach ($owners as $address) {
+                Mailer::send($address, $m['subject'], $html, $text);
+            }
+        } catch (\Throwable $e) {
+            error_log('[finsent] feedback mail: ' . $e->getMessage());
+        }
     }
 
     /** GET /api/feedback: the owner sees everyone's, a guest their own. @return array<string,mixed> */

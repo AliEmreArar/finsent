@@ -450,6 +450,17 @@ check('feedback keeps only the fields it knows from the page\'s description', fu
     eq(mb_strlen($c(['market' => str_repeat('a', 500)])['market']), 12);
 });
 
+check('feedback: the mail to the owner names who, what kind, where, and keeps the subject on one short line', function () {
+    $m = [\FinSent\Controllers\FeedbackController::class, 'mail'];
+    $r = $m('ayse@example.com', 'hata', '#/hisse/THYAO', "Grafik açılmıyor.\nİkinci satır.");
+    eq($r['subject'], 'FinSent geri bildirim (Hata): Grafik açılmıyor. İkinci satır.');
+    eq($r['facts'], ['Kimden' => 'ayse@example.com', 'Tür' => 'Hata', 'Sayfa' => '#/hisse/THYAO', 'Mesaj' => "Grafik açılmıyor.\nİkinci satır."]);
+    $long = $m('a@b.co', 'oneri', null, str_repeat('ç', 200));
+    eq(mb_strlen($long['subject']), mb_strlen('FinSent geri bildirim (Öneri): ') + 61);       // 60 characters and an ellipsis
+    eq(array_key_exists('Sayfa', $long['facts']), false);
+    eq($m('a@b.co', 'bilinmeyen', null, 'abc')['facts']['Tür'], 'Mesaj');
+});
+
 // ------------------------------------------------------------------ sharing: sign-in by the owner's approval
 check('sign-in: codes as people type them, names as one clean line', function () {
     $S = \FinSent\SignIn::class;
