@@ -423,6 +423,8 @@ check('writes must come from the app\'s own pages', function () {
     eq($ok('https://finsent.example.com.evil.example', null, 'finsent.example.com'), false);
     eq($ok('http://localhost:9999', null, 'localhost:8080'), false);                // another port is another site
     eq($ok('null', null, 'localhost:8080'), false);                                 // a sandboxed frame or a local file
+    eq($ok('null', 'same-origin', 'finsent-x.onrender.com'), true);                 // own form on a no-referrer page (sign-in link)
+    eq($ok('null', 'cross-site', 'finsent-x.onrender.com'), false);                 // a sandboxed frame says cross-site
     eq($ok('http://localhost:8080', 'cross-site', 'localhost:8080'), false);        // the browser says so itself
     eq($ok(null, 'same-site', 'finsent.example.com'), false);                       // a sibling subdomain is not this app
     // behind a proxy that rewrites the Host header, the published address still counts

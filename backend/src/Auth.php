@@ -207,6 +207,12 @@ final class Auth
         if ($origin === null || $origin === '') {
             return true;                       // not a browser page: the pipeline, a script
         }
+        // A page sent with "Referrer-Policy: no-referrer" (the sign-in and approval pages, whose address
+        // is their key) makes the browser send "Origin: null" with its own form. Sec-Fetch-Site is set by
+        // the browser and cannot be forged by a page; a sandboxed frame gets "cross-site", not this.
+        if ($origin === 'null' && $fetchSite === 'same-origin') {
+            return true;
+        }
         $o = parse_url($origin);
         if (!is_array($o) || empty($o['host'])) {
             return false;                      // "null": a sandboxed frame or a local file
