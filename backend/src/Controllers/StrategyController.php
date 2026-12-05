@@ -157,8 +157,8 @@ final class StrategyController
     {
         $rows = Db::all(
             'SELECT COALESCE(e.event_date, DATE(d.published_at)) AS day, HOUR(d.published_at) AS hr, e.event_date IS NOT NULL AS exact, s.score
-               FROM disclosures d JOIN v_sentiment s USING (disclosure_id)
-               LEFT JOIN event_returns e USING (disclosure_id)
+               FROM disclosures d ' . \FinSent\Sentiment::join('d', true) . '
+               LEFT JOIN event_returns e ON e.disclosure_id = d.disclosure_id
               WHERE d.symbol = ? AND d.published_at BETWEEN ? AND DATE_ADD(?, INTERVAL 1 DAY)',
             [$symbol, $from, $to]
         );

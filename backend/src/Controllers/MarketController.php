@@ -8,6 +8,7 @@ use FinSent\Db;
 use FinSent\Http;
 use FinSent\HttpError;
 use FinSent\Markets;
+use FinSent\Sentiment;
 
 final class MarketController
 {
@@ -313,8 +314,8 @@ final class MarketController
             $symbol, $interval, $range, $currency, Http::dateQuery('from'), Http::dateQuery('to'));
         $events = Db::all(
             'SELECT d.disclosure_id, d.published_at, d.subject, s.label, s.score, e.event_date, e.car_1d, e.car_3d
-               FROM disclosures d LEFT JOIN v_sentiment s USING (disclosure_id)
-               LEFT JOIN event_returns e USING (disclosure_id)
+               FROM disclosures d ' . Sentiment::join('d') . '
+               LEFT JOIN event_returns e ON e.disclosure_id = d.disclosure_id
               WHERE d.symbol = ? AND d.published_at BETWEEN ? AND DATE_ADD(?, INTERVAL 1 DAY)
               ORDER BY d.published_at',
             [$symbol, $from, $to]

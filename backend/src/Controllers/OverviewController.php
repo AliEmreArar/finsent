@@ -8,6 +8,7 @@ use FinSent\Config;
 use FinSent\Db;
 use FinSent\Markets;
 use FinSent\Http;
+use FinSent\Sentiment;
 
 final class OverviewController
 {
@@ -36,8 +37,8 @@ final class OverviewController
         $movers = Db::all(
             'SELECT d.disclosure_id, d.symbol, d.subject, d.summary, d.url, d.published_at, s.label, s.score,
                     s.event_type, s.key_points, e.car_1d, e.car_3d
-               FROM disclosures d JOIN v_sentiment s USING (disclosure_id)
-               LEFT JOIN event_returns e USING (disclosure_id)
+               FROM disclosures d ' . Sentiment::join('d', true) . '
+               LEFT JOIN event_returns e ON e.disclosure_id = d.disclosure_id
               WHERE s.label <> "neutral" AND ABS(s.score) >= 0.5
                 AND d.published_at >= (SELECT DATE_SUB(MAX(published_at), INTERVAL 3 DAY) FROM disclosures)
                 AND EXISTS (SELECT 1 FROM market_daily m WHERE m.symbol = d.symbol)
@@ -150,7 +151,9 @@ final class OverviewController
             $where .= ' AND d.symbol = ?';
             $p[] = Http::symbol($s);
         }
-        $base = "FROM event_returns e JOIN v_sentiment s USING (disclosure_id) JOIN disclosures d USING (disclosure_id) WHERE $where";
+        // one symbol: its disclosures by key; all of them: the view (FinSent\Sentiment says why)
+        $base = 'FROM event_returns e JOIN disclosures d ON d.disclosure_id = e.disclosure_id '
+            . ($p ? Sentiment::join('e', true) : 'JOIN v_sentiment s ON s.disclosure_id = e.disclosure_id') . " WHERE $where";
         $span = Db::one("SELECT COUNT(*) AS n, MIN(d.published_at) AS f, MAX(d.published_at) AS t, COUNT(DISTINCT d.symbol) AS symbols $base", $p);
         $byLabel = Db::all("SELECT s.label, COUNT(*) AS n, AVG(e.car_1d) AS car_1d, AVG(e.car_3d) AS car_3d, AVG(e.car_5d) AS car_5d,
                                    AVG(e.car_3d > 0) AS pos_share $base GROUP BY s.label", $p);

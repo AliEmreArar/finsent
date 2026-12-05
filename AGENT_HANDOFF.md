@@ -857,5 +857,38 @@ Kullanıcı: "render tidb yapalım. ABD borsası için de daha geçmişe yöneli
 **Nerede kaldı / sıradaki işler.**
 1. airflow imajı yeni `world.py` ve `cloud.py` ile yeniden kurulmalı (`docker compose build airflow && docker compose up -d airflow`), günlük akış çalışmıyorken. Eski imajda bir ABD hissesinde bölünme olursa o hissenin 2000 öncesi çubukları silinir.
 2. Kullanıcı hesapları açıp değerleri girdiğinde: `cloud-init`, `cloud-push --since 2025-01`, `cloud-push`; Render'da Blueprint; adresi `FINSENT_PUBLIC_URL`'ye yazmak; kendi girişini denemek.
-3. PR #6 ve #7 `main`'e birleşmeli (kullanıcının onayı gerekir); Render `main`'i kurar.
+3. PR #6 ve #7 `main`'e birleşmeli (kullanıcının onayı gerekir); Render `main`'i kurar. (Oldu: bkz. §29d.)
 4. İsteğe bağlı: taramayı uzun ABD geçmişiyle ayrı bir koşu olarak tekrarlamak; bulut kopyasında strateji izleme; `pingcap/tidb` deneme kabını (`finsent-tidb-test`) ve `finsent-render-test` imajını silmek.
+
+### 29d. Hep açık kopya kuruldu; hız: sorgular, saklanan cevaplar, ısıtma (2026-12-03)
+
+**Durum.** Kullanıcı TiDB Cloud'u (Starter, Frankfurt / eu-central-1, `8.0.11-TiDB-v8.5.3-serverless`) ve Render'ı açtı. `cloud-init` ve tam gönderim yapıldı (1.044 MB; `market_daily` 4.031.933, `disclosures` 257.327, `disclosure_sentiment` 504.782 satır). Render Blueprint uygulandı ve `main`'i kuruyor; adresini kullanıcı henüz yazmadı. PR #8 `main`'de; bu bölümdeki her şey PR #9'da (`claude/cloud-init-path`) ve `main`'e birleşene kadar Render'da yok.
+
+**Ölçüm (eski kod; Render imajı bilgisayarda, veritabanı TiDB Cloud; ilk / ikinci istek, saniye).** `/api/overview` 18,6 / 3,8 · `/api/symbols?market=bist` 5,4 / 12,7 · `/api/news-impact` 17,9 / 12,9 · `/api/event-study` 5,1 / 9,5 · `/api/strategy/universe` 7,7 / 1,0 · `/api/markets` 5,3 / 1,4 · `/api/market/THYAO` 3,6 / 3,2 · `/api/disclosures?symbol=THYAO` 3,9 · `/api/sentiment/THYAO/daily` 2,2. Bilgisayardan her istekte bağlantı ≈0,34 sn, sorgu başına ≈0,1 sn yol payı var; Render veritabanıyla aynı şehirde.
+
+**Neden yavaştı.** TiDB Serverless tam taramada saniyede ≈1 milyon satır okuyor: `SELECT DISTINCT source FROM market_daily` 5 sn / 4.853 RU (`Markets::lastDay('bist')` içinde, birçok uçta), `COUNT(*) FROM market_daily` 13,7 sn, sembol başına son çubuk 5,7 sn. `v_sentiment` görünümü (OR'lu anti-join) her sembol sorgusunda bütünüyle kuruluyor: 504.782 satır, 2,2 sn, ≈2.200 RU. Görünümü üç başka biçimde yazmak yardım etmedi; TiDB türetilmiş tabloya indeksle birleşemiyor.
+
+**Yapılanlar.**
+- `FinSent\Sentiment::join($of, $required)`: tek sembole bakan sorgular görünüm yerine tabloya iki kez birleşir (`sx` = sözlük dışı okuma, `s` = `COALESCE(sx.provider, 'lexicon')`). Görünümle aynı satırlar (iki motorda, 7 sembol × 4 sorgu ve 8 toplam sorgusuyla karşılaştırıldı); THYAO olayları bulutta 2,18 → 0,10 sn, evde 0,45 → 0,017 sn. Bütün tabloyu toplayan sorgular görünümde kaldı (kazanç yok). Bu birleştirmeden sonra gelenler `ON e.disclosure_id = d.disclosure_id` yazılır (`USING` belirsiz kalır).
+- `Markets::sources()`: kaynak adları `idx_market_source_date` üzerinde atlayarak okunur (`ORDER BY source LIMIT 1`, sonra `source > ?`).
+- `FinSent\Cache` (yalnızca `FINSENT_CACHE=1`: Render imajında açık): `Router::shared()` ile kaydedilen GET cevapları gzip'li olarak `api_cache` tablosunda, adres + sıralı parametreler adıyla tutulur; `damga = data_version|kod` aynı kaldıkça verilir. `data_version` `app_settings`'te durur ve onu `cloud-push` yazar; kod damgası Render'da `RENDER_GIT_COMMIT`. İsabet tek sorgudur; başlık `X-FinSent-Cache: hit|miss|off`. `data_version` yoksa hiçbir şey saklanmaz (evdeki veritabanı, tünel kopyası: veri her an değişebilir).
+- `Auth::sealed()`: paylaşılan her cevap, önbellek kapalıyken de, ziyaretçinin kimliği erişilmez halde hesaplanır; soran işleyici `LogicException` ile düşer (500). Bir kişiye özel cevap böylece herkese saklanamaz.
+- Rotalar `backend/src/Routes.php`'ye taşındı (80 rota, 34'ü paylaşılan; `index.php` yalnızca kapılar ve asistan akışı).
+- `cloud.py`: değişiklik yapan gönderim sonunda yeni `data_version` ve boşaltılmış `api_cache` (`mark_changed`); gönderim sürerken `push_open` işareti (yarıda kalırsa sonraki gönderim, gönderecek bir şeyi olmasa da, yeniden duyurur); `ensure_schema` (schema.sql değiştiyse `cloud-init`'in yaptığını gönderimin başında yapar); `warm()` / `finsent cloud-warm`: `cloud.WARM`'daki 25 adresi kopyaya hesaplatır. `cloud.run()` = gönder, sonra ısıt; ısıtmanın başarısızlığı akışı düşürmez.
+- Isıtma kapısı `POST /api/warm` (başlık `X-FinSent-Warm`, gövde `{"path": …}`): veri hattı anahtarın SHA-256'sını ve bitiş zamanını `app_settings.warm_key`'e yazar (30 dakika, veritabanının saatiyle), iş bitince siler. Kapı yalnızca paylaşılan bir adresi, kimse giriş yapmamışken ve mühür altında hesaplar.
+- Kopya adresini kendisi bildirir: Render'ın verdiği `RENDER_EXTERNAL_URL`, `SignIn::baseUrl()`'de `FINSENT_PUBLIC_URL`'den sonra gelir (Render'da `FINSENT_PUBLIC_URL` boş kalır) ve `app_settings.copy_url`'ye yazılır; `cloud-warm` ve `cloud-owner-link` adresi oradan okur (`FINSENT_CLOUD_URL` ya da `--url` ile başka adres verilebilir).
+
+**Sonraki ajan için kurallar.**
+- Bir rota `shared()` ile kaydedilecekse cevabı: herkese aynı olmalı; `Auth` / `Usage`'a bakmamalı; o anda dış servise gitmemeli (canlı fiyat, gün içi mum); bugünün tarihine göre değişmemeli (`model-score` bu yüzden paylaşılmıyor: `CURDATE` penceresi); kopyanın kendi yazdığı tablolardan okumamalı (sosyal nabız, günün özeti). Serbest metin araması `$when` ile dışarıda tutulur. Emin değilsen `get()` kullan: yanlış `shared()` bir kişinin cevabını herkese verir.
+- Yeni ağır bir sayfa eklenince adresi, sayfanın istediği biçimde, `cloud.WARM`'a eklenir (`test_every_warmed_address_is_one_the_app_keeps`).
+- `main`'e birleştirme kod damgasını değiştirir: saklananlar yeniden hesaplanır. Dağıtımdan sonra `docker compose exec airflow finsent cloud-warm` çalıştırılırsa ilk ziyaretçi beklemez; yoksa akşamki gönderim yapar.
+- `api_cache` ve `app_settings` hiçbir yere gönderilmez (`cloud.SKIP`); uçtan uca test kendi yazdıklarını `selftest-` önekiyle işaretler ve siler, gerçek bir `data_version`'ın üstüne yazmaz.
+
+**Ölçüm (yeni kod; aynı düzen; saniye).** Saklanmadan: `/api/market/THYAO` 1,7 · `/api/disclosures?symbol=THYAO` 0,74 · `/api/sentiment/THYAO/daily` 0,59 · `/api/strategy/universe` 1,25 · `/api/markets` 1,86; bütün tabloyu tarayanlar değişmedi (`/api/overview` 18, `/api/news-impact` 13, `/api/symbols?market=bist` 5 ila 8, `/api/event-study` 5, `/api/funds` 4,4). Gerçek komutlarla: `cloud-push` sürümü yazdı, `cloud-warm` 25 adresi 83 saniyede hazırladı; sonra 54 adresin 54'ü saklanandan geldi, her biri 0,41 ila 0,58 sn (bilgisayardan Frankfurt'a yol payı ≈0,45 sn).
+
+**Doğrulanmadı / bilinenler.**
+- Render'ın kendisinde hiçbir şey ölçülmedi (adres bekleniyor, kod `main`'de değil). Render'ın istek zaman aşımı belgelerinde yazmıyor; en uzun ısıtma isteği 18 sn.
+- `/api/funds/stock/{symbol}` saklanmadan 3,9 sn (ilişkili alt sorgular): hisse sayfasındaki fon kartı ilk açılışta bekler.
+- TiDB'de aynı cevap iki hesaplamada bayt bayt aynı çıkmayabiliyor: ondalıkların son haneleri (paralel toplama) ve `ORDER BY`'sız `GROUP BY` satırlarının sırası. Sayfa bu satırları ada göre eşliyor; saklanan cevap iki gönderim arasında sabit.
+- `/api/disclosures` yalnızca `published_at`'e göre sıralıyor; aynı andaki bildirimler sayfa sınırında yer değiştirebilir. Eşitlik bozucu (`, d.disclosure_id DESC`) bulutta genel listeyi 0,10 → 1,0 sn yaptığı için eklenmedi.
+- Testler: Python 162, PHP 34, JS 49 + 6, uçtan uca 168 (evde) ve 167 (Render imajı + yerel TiDB; fark, sahibin portföyü olmadığında atlanan eski bir kontrol).

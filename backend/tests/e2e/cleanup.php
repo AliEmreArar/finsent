@@ -25,4 +25,16 @@ foreach (['app_users', 'access_people', 'access_requests', 'access_sessions'] as
         // the table does not exist yet on this database
     }
 }
+// the run with kept answers: its data version (never a real copy's), the address its copy recorded,
+// its warm-up key, the answers it kept
+try {
+    $n += Db::exec("DELETE FROM app_settings WHERE (k = 'data_version' AND v LIKE 'selftest-%')
+                       OR (k = 'copy_url' AND v = 'https://finsent-selftest.onrender.com')");
+    if (Db::one("SELECT v FROM app_settings WHERE k = 'data_version'") === null) {      // no real copy keeps answers in this database
+        $n += Db::exec("DELETE FROM app_settings WHERE k = 'warm_key'");
+    }
+    $n += Db::exec("DELETE FROM api_cache WHERE stamp LIKE 'selftest-%'");
+} catch (\PDOException) {
+    // the tables do not exist yet on this database
+}
 echo $n, "\n";

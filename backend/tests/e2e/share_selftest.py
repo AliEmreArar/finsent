@@ -26,12 +26,24 @@ is written to a folder in the container and read from there):
   * a refusal is said, a blocked address waits in silence and its sessions end at once;
   * guessing the invite code is cut short.
 
+On a copy that keeps answers between two pushes of data (the always-on copy; FINSENT_CACHE=1):
+
+  * a database nobody pushes to keeps nothing: its data may change at any moment;
+  * after a push the first visitor's answer is computed and kept, and every visitor after that gets
+    the same bytes, compressed as they are kept, until the next push;
+  * nothing personal is ever kept, a search is not, a failed answer is not, and nobody without a
+    sign-in gets a kept answer;
+  * the warm-up door computes an answer for nobody in particular, and only for whoever holds the
+    key the owner's machine left in the database a moment before;
+  * the copy leaves its own address there for that machine.
+
 It reaches no outside service: the copy gets no real API key and a model address nobody listens
 on, quotes are asked from the database only, and Cloudflare is never contacted (the certificate is
 planted, see mint.php). Rows it writes belong to …@selftest.example and are deleted at the end.
 """
 from __future__ import annotations
 
+import gzip
 import http.cookiejar
 import json
 import os
@@ -82,6 +94,9 @@ ENV = COMMON | {
     "FINSENT_GUEST_LLM_TOTAL_PER_DAY": "50",
 }
 
+HOSTED = "https://finsent-selftest.onrender.com"        # what a host like Render tells the service its address is
+CACHED = ENV | {"FINSENT_CACHE": "1", "RENDER_EXTERNAL_URL": HOSTED}
+
 passed = 0
 failed: list[str] = []
 
@@ -110,6 +125,20 @@ def call(method: str, path: str, token: str | None = None, body: dict | None = N
         return status, json.loads(raw.decode("utf-8"))
     except ValueError:
         return status, raw.decode("utf-8", "replace")
+
+
+def fetch(path: str, token: str | None = None, headers: dict | None = None):
+    """A GET with its answer as it came: status, headers, bytes."""
+    req = urllib.request.Request(BASE + path, method="GET")
+    if token:
+        req.add_header("Cf-Access-Jwt-Assertion", token)
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    try:
+        with urllib.request.urlopen(req, timeout=120) as res:
+            return res.status, res.headers, res.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers, e.read()
 
 
 def check(name: str, ok: bool, detail: object = "") -> None:
@@ -143,6 +172,7 @@ def run_copy(title: str, env: dict[str, str], checks) -> None:
             raise RuntimeError("the self-test copy did not start")
         docker("cp", str(HERE / "mint.php"), f"{NAME}:/tmp/mint.php", quiet=True)
         docker("cp", str(HERE / "cleanup.php"), f"{NAME}:/tmp/cleanup.php", quiet=True)
+        docker("cp", str(HERE / "cache.php"), f"{NAME}:/tmp/cache.php", quiet=True)
         docker("exec", NAME, "php", "/tmp/cleanup.php", quiet=True)          # leftovers of a run that was interrupted
         checks()
     finally:
@@ -160,9 +190,114 @@ def access_checks() -> None:
     run_checks(tokens["ayse"], tokens["mehmet"], tokens["owner"], tokens["bad"])
 
 
+def cache_checks() -> None:
+    tokens = json.loads(docker("exec", NAME, "php", "/tmp/mint.php"))
+    ayse, mehmet, owner = tokens["ayse"], tokens["mehmet"], tokens["owner"]
+
+    def machine(*args: str) -> str:             # what the owner's machine does in the copy's database (cache.php)
+        return docker("exec", NAME, "php", "/tmp/cache.php", *args)
+
+    def kept() -> list[str]:
+        return json.loads(machine("rows"))
+
+    def said(headers) -> str | None:
+        return headers.get("X-FinSent-Cache")
+
+    def warm(path: str, key: str | None, headers: dict | None = None) -> tuple[int, object]:
+        return call("POST", "/api/warm", body={"path": path}, headers=({"X-FinSent-Warm": key} if key else {}) | (headers or {}))
+
+    # --- a database nobody pushes to
+    s, h, _ = fetch("/api/takas-study", ayse)
+    s2, h2, _ = fetch("/api/takas-study", ayse)
+    check("without a data version nothing is kept", (s, s2) == (200, 200) and said(h) == said(h2) == "off" and kept() == [], (s, said(h), kept()))
+
+    # --- after a push
+    machine("version", "a")
+    s, h, body = fetch("/api/takas-study", ayse)
+    check("after a push the first visitor's answer is computed", s == 200 and said(h) == "miss" and len(body) > 100, (s, said(h)))
+    s, h, again = fetch("/api/takas-study", ayse)
+    check("... and kept: asked again, it is the same bytes", s == 200 and said(h) == "hit" and again == body, (s, said(h)))
+    s, h, other = fetch("/api/takas-study", owner)
+    check("every visitor gets that answer", s == 200 and said(h) == "hit" and other == body, (s, said(h)))
+    s, h, packed = fetch("/api/takas-study", mehmet, headers={"Accept-Encoding": "gzip"})
+    check("a browser gets it compressed, as it is kept",
+          s == 200 and said(h) == "hit" and h.get("Content-Encoding") == "gzip" and "Accept-Encoding" in (h.get("Vary") or "")
+          and gzip.decompress(packed) == body, (s, h.get("Content-Encoding"), h.get("Vary")))
+    s, _, _ = fetch("/api/takas-study")
+    check("nobody without a sign-in gets a kept answer", s == 401, s)
+    s, h, a = fetch("/api/disclosures?limit=5&offset=0", ayse)
+    s2, h2, b = fetch("/api/disclosures?offset=0&limit=5", owner)
+    check("one question is one answer, whatever the order of its parameters", (said(h), said(h2)) == ("miss", "hit") and a == b, (said(h), said(h2)))
+
+    # --- what is never kept
+    s, h, me_a = fetch("/api/me", ayse)
+    s2, h2, me_o = fetch("/api/me", owner)
+    check("who I am is asked every time", s == s2 == 200 and said(h) is None and said(h2) is None
+          and json.loads(me_a)["email"] == "ayse@selftest.example" and json.loads(me_o)["owner"] is True, (said(h), me_a[:80]))
+    s, r = call("POST", "/api/paper", ayse, {"name": "Saklanmaz", "market": "bist"})
+    for path in ("/api/paper", "/api/strategies", "/api/alerts", "/api/feedback", "/api/model-basket", "/api/strategy/status"):
+        fetch(path, ayse)
+    s, h, mine = fetch("/api/paper", ayse)
+    s2, h2, his = fetch("/api/paper", mehmet)
+    check("portfolios, strategies, alarms, messages: each visitor's own, none of them kept",
+          said(h) is None and len(json.loads(mine)["accounts"]) == 1 and json.loads(his)["accounts"] == []
+          and kept() == ["/api/disclosures?limit=5&offset=0", "/api/takas-study"], (kept(), mine[:80], his[:80]))
+    s, h, _ = fetch("/api/symbols?market=bist&q=THY", ayse)
+    check("a search is answered, not kept", s == 200 and said(h) is None and not [k for k in kept() if "symbols" in k], (s, said(h), kept()))
+    s, h, _ = fetch("/api/market/NOPE1", ayse)
+    s2, h2, _ = fetch("/api/market/NOPE1", ayse)
+    check("an answer that failed is not kept", (s, s2) == (404, 404) and not [k for k in kept() if "NOPE1" in k], (s, s2, kept()))
+
+    # --- the next push
+    machine("version", "b")
+    s, h, new = fetch("/api/takas-study", owner)
+    s2, h2, _ = fetch("/api/takas-study", ayse)
+    check("new data: the answer is computed again, then kept again", (said(h), said(h2)) == ("miss", "hit") and len(new) > 100, (said(h), said(h2)))
+
+    # --- the owner's machine prepares the heavy answers after a push
+    s, r = warm("/api/akd-study", None)
+    check("warm-up: refused without a key", s == 403, (s, r))
+    s, r = warm("/api/akd-study", "ab" * 32)
+    check("warm-up: refused when no warm-up is on", s == 403, (s, r))
+    key = machine("key", "5")
+    s, r = warm("/api/akd-study", "cd" * 32)
+    check("warm-up: refused with a key that is not the one in the database", s == 403, (s, r))
+    s, r = warm("/api/akd-study", key, {"Origin": "https://evil.example"})
+    check("warm-up: refused from another site's page", s == 403, (s, r))
+    before = kept()
+    refused = {p: warm(p, key)[0] for p in ("/api/me", "/api/paper", "/api/strategies", "/api/symbols?q=THY", "/api/quote/THYAO", "/api/model-basket",
+                                             "/api/alerts/seen", "/api/nope", "/app.html", "https://evil.example/api/overview", "/api/../app.html")}
+    check("warm-up: only answers that are kept; nothing personal, live, searched or outside the app",
+          all(code in (400, 404, 405) for code in refused.values()) and kept() == before, (refused, kept()))
+    s, r = warm("/api/akd-study", key)
+    check("warm-up: with the key the answer is computed and kept, with nobody signed in",
+          s == 200 and isinstance(r, dict) and r.get("kept") == "stored" and r.get("bytes", 0) > 100, (s, r))
+    s, h, _ = fetch("/api/akd-study", ayse)
+    check("... so the first visitor finds it ready", s == 200 and said(h) == "hit", (s, said(h)))
+    s, r = warm("/api/akd-study", key)
+    check("warm-up: what is kept already is not computed again", s == 200 and r.get("kept") == "already", (s, r))
+    s, r = warm("/api/akd?w=5", key)
+    s2, h, _ = fetch("/api/akd?w=5", mehmet)
+    check("warm-up: an address with parameters is kept under the name a page asks for", s == 200 and r.get("kept") == "stored" and said(h) == "hit", (s, r, said(h)))
+    machine("nokey")
+    s, r = warm("/api/takas", key)
+    check("warm-up: over when the machine removes its key", s == 403, (s, r))
+    late = machine("key", "-1")
+    s, r = warm("/api/takas", late)
+    check("warm-up: a key whose time has passed is refused", s == 403 and not [k for k in kept() if k == "/api/takas"], (s, r))
+    s, _ = call("GET", "/api/warm")
+    s2, _ = call("GET", "/api/warm", ayse)
+    check("the warm-up door answers nothing else", (s, s2) == (401, 404), (s, s2))
+
+    docker("exec", NAME, "sh", "-c", "rm -f /tmp/finsent_url_*", quiet=True)       # as when the host starts the service
+    fetch("/api/health", ayse)
+    check("the copy leaves its address for the owner's machine", json.loads(machine("get", "copy_url")) == HOSTED, machine("get", "copy_url"))
+
+
 def main() -> int:
     run_copy("sign-in by the owner's approval", APPROVAL, approval_checks)
     run_copy("sign-in through Cloudflare Access", ENV, access_checks)
+    run_copy("answers kept between two pushes of data", CACHED, cache_checks)
     print(f"\n{passed} passed, {len(failed)} failed")
     return 1 if failed else 0
 

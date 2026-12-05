@@ -520,3 +520,13 @@ CREATE TABLE IF NOT EXISTS app_settings (
     v          TEXT        NOT NULL,
     updated_at TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
+
+-- answers the always-on copy keeps between two pushes of data (backend/src/Cache.php): a copy's own,
+-- never sent to another database; the copy at home keeps nothing here
+CREATE TABLE IF NOT EXISTS api_cache (
+    k          VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,   -- the address that was asked
+    stamp      VARCHAR(96)  NOT NULL,          -- the data version and the code the answer was made from
+    body       MEDIUMBLOB   NOT NULL,          -- the answer: JSON, gzip-compressed
+    created_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_cache_created (created_at)
+) ENGINE=InnoDB;

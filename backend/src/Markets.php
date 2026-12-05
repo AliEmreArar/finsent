@@ -70,9 +70,7 @@ final class Markets
         if (array_key_exists($market, self::$lastDay)) {
             return self::$lastDay[$market];
         }
-        $sources = $market === 'bist'
-            ? array_values(array_diff(array_column(Db::all('SELECT DISTINCT source FROM market_daily'), 'source'), ['instrument', 'crypto', 'us']))
-            : [$market];
+        $sources = $market === 'bist' ? array_values(array_diff(self::sources(), ['instrument', 'crypto', 'us'])) : [$market];
         $last = null;
         foreach ($sources as $src) {
             $d = Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE source = ?', [$src])['d'] ?? null;
@@ -81,6 +79,30 @@ final class Markets
             }
         }
         return self::$lastDay[$market] = $last;
+    }
+
+    /** @var list<string>|null */
+    private static ?array $sources = null;
+
+    /**
+     * The values `source` takes in the price table. Each is the first entry of the (source,
+     * trade_date) index after the one before it, so the list costs a lookup per value. "SELECT
+     * DISTINCT source" reads every entry of that index instead: four million of them, which took
+     * five seconds on the always-on copy's database on every page that asks for a market's newest day.
+     * @return list<string>
+     */
+    public static function sources(): array
+    {
+        if (self::$sources !== null) {
+            return self::$sources;
+        }
+        $out = [];
+        $row = Db::one('SELECT source FROM market_daily ORDER BY source LIMIT 1');
+        while ($row && count($out) < 200) {
+            $out[] = (string) $row['source'];
+            $row = Db::one('SELECT source FROM market_daily WHERE source > ? ORDER BY source LIMIT 1', [end($out)]);
+        }
+        return self::$sources = $out;
     }
 
     /**
@@ -117,5 +139,6 @@ final class Markets
     {
         self::$cache = $map;
         self::$lastDay = [];
+        self::$sources = null;
     }
 }

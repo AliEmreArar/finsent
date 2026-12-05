@@ -74,7 +74,7 @@ final class AnalysisController
                               ORDER BY trade_date DESC LIMIT 25', [$symbol, $asOf]);
         $disclosures = Db::all('SELECT DATE(d.published_at) AS day, d.subject, s.label, ROUND(s.score, 2) AS score,
                                        s.event_type, s.key_points
-                                  FROM disclosures d JOIN v_sentiment s USING (disclosure_id)
+                                  FROM disclosures d ' . \FinSent\Sentiment::join('d', true) . '
                                  WHERE d.symbol = ? AND d.published_at > DATE_SUB(?, INTERVAL 60 DAY)
                                  ORDER BY d.published_at DESC LIMIT 15', [$symbol, $asOf]);
         foreach ($disclosures as &$d) {
