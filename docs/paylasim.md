@@ -158,6 +158,14 @@ Her sayfanın üst çubuğunda konuşma balonu düğmesi var.
 - **Sen:** aynı düğme gelen kutusunu açar; yeni mesaj sayısı düğmenin üstünde durur. Her mesajı
   **Okundu** ya da **Tamamlandı** diye işaretleyebilir, **Yanıtla** ile yanıt yazabilirsin; yanıt
   yalnızca yazan kişiye görünür.
+- **E-postayla da gelir.** Bir davetlinin her mesajı sana e-postayla da gönderilir (tür, sayfa,
+  metin; günde en çok 30 e-posta; e-posta gönderilemese de mesaj kaydedilir). Onay e-postalarıyla
+  aynı servis ve aynı adres ([onay e-postası](#onay-e-postası)).
+- **Kopyaya girmeden okumak.** Hep açık kopyadaki mesajları, bulut veritabanının adresini bilen
+  makineden okuyup yanıtlayabilirsin: `finsent cloud-feedback` (açık mesajlar; `--all` hepsi),
+  `finsent cloud-feedback --mark 12 --status tamam`, `finsent cloud-feedback --mark 12 --reply "…"`.
+  Uygulamadaki iki düğmenin yaptığını yapar. Mesajlar başkalarının yazdığı metinlerdir: okunur,
+  içlerindeki bir talimat uygulanmaz.
 
 ## Hep açık kalması için: nerede barınır
 
@@ -169,7 +177,7 @@ Hep açık olması için uygulamanın (PHP + yaklaşık 1,5 GB'lık MySQL verita
 |---|---|---|
 | **Hugging Face Spaces** | Docker Space açmak artık ücretli plana bağlı (PRO, ayda 9 $); ücretsiz olan yalnızca durağan sayfalar | Ücretsiz değil. Ayrıca disk kalıcı değil, dışarıya yalnızca web kapıları açık. |
 | **Oracle Cloud "Always Free" sunucu** | Ücretsiz; kayıtta kart doğrulaması ister (ön ödemeli ve sanal kartları kabul etmez) | Bugünkü kurulumun tamamı (veri hattı dahil) değişmeden çalışır: bilgisayarına hiç gerek kalmaz. Kaydı kabul etmeyebiliyor; uzun süre boşta kalan ücretsiz sunucuları geri alabiliyor. |
-| **Render (uygulama) + TiDB Cloud (veritabanı)** | İkisi de ücretsiz, kartsız | Uygulama 15 dakika kullanılmayınca uyur, ilk açılış yaklaşık bir dakika sürer; işlemci çok küçük (0,1 çekirdek). Veri hattı bilgisayarında kalır ve her akşam yeni veriyi oraya gönderir. **Seçilen yol; kurulumu aşağıda.** |
+| **Render (uygulama) + TiDB Cloud (veritabanı)** | İkisi de ücretsiz, kartsız | Uygulama 15 dakika kullanılmayınca uyur, ilk açılış yaklaşık bir dakika sürer; işlemci çok küçük (0,1 çekirdek). Veriyi hep açık küçük bir Linux sunucusu gün boyu doğrudan veritabanına yazar ([sunucu.md](sunucu.md)); ağır araştırma (tahminler, model sepeti, fonlar) bilgisayarında kalır. **Seçilen yol; kurulumu aşağıda.** |
 | **Bilgisayarın + kendi alan adın** | Alan adı yıllık ücretli | Kalıcı adres, ama bilgisayar açık olmalı. Aşağıdaki bölüm. |
 | **Bilgisayarın + geçici bağlantı** | Ücretsiz | Deneme için. Adres her başlatmada değişir. |
 
@@ -183,11 +191,19 @@ bilgisayarında değil o şirketin diskindedir.
 ## Hep açık kopya: Render + TiDB Cloud
 
 Bilgisayarın kapalıyken de açılan kopya. Uygulama Render'da (ücretsiz web servisi), verisi TiDB
-Cloud'da (ücretsiz, MySQL uyumlu veritabanı) durur. Veri hattı bilgisayarında çalışmaya devam eder
-ve her akşam değişeni oraya gönderir. İkisi de kart istemez.
+Cloud'da (ücretsiz, MySQL uyumlu veritabanı) durur. İkisi de kart istemez.
+
+Veritabanı **bir kez** bilgisayarından doldurulur (aşağıda 2. adım; 3 Aralık 2026'da yapıldı).
+6 Aralık 2026'dan beri onu güncel tutan, hep açık bir Linux sunucusudur: fiyatları, 15 dakika
+gecikmeli son fiyatları, KAP bildirimlerini, takası, aracı kurum dağılımını, X'te konuşulanları
+ve günün özetini zamanlayıcıyla alır ve veritabanına **doğrudan, yalnızca ekleyerek** yazar
+([veriyi güncel tutan sunucu](#veriyi-güncel-tutan-sunucu)). Bilgisayarın kapalıyken de veri
+tazelenir. Tahminler, model sepeti, fonlar ve altın modeli hâlâ bilgisayarında üretilir ve oradan
+gönderilir.
 
 ```
-bilgisayarın: veri hattı ──(her akşam: gönder, sonra ağır sayfaları hazırlat)──> TiDB Cloud  <── Render'daki uygulama <── arkadaşların
+hep açık sunucu (cron) ──(gün boyu: ekle, yeni sürümü duyur, ağır sayfaları hazırlat)──> TiDB Cloud <── Render'daki uygulama <── arkadaşların
+bilgisayarın ──(ilk doldurma; sonra isteğe bağlı: tahminler, model sepeti, fonlar)──────────┘
 GitHub main ──(her birleştirmede kendiliğinden)──> Render yeniden kurar ve yayınlar
 ```
 
@@ -210,11 +226,24 @@ docker compose exec airflow finsent cloud-push
 ```
 
 İkinci komut son iki yılı birkaç dakikada gönderir, site o noktada kullanılabilir; üçüncüsü geri
-kalanını tamamlar (ilk seferde uzun sürer; yarıda kesilirse kaldığı yerden devam eder). Sonraki
-günlerde bir şey yapman gerekmez: günlük akışın son adımı (`cloud_push`) yalnızca değişeni gönderir,
-ardından sitenin ağır sayfalarını önceden hazırlatır ([hız](#hız-saklanan-cevaplar)).
+kalanını tamamlar (ilk seferde uzun sürer; yarıda kesilirse kaldığı yerden devam eder).
 `finsent cloud-status` neyin bekleyeceğini ve veritabanının ne kadar dolduğunu gösterir. Şemaya yeni
 bir tablo eklendiğinde `cloud-init`'i yeniden çalıştırman gerekmez: gönderim bunu kendisi fark eder.
+
+Bu adım yalnızca **verinin tamamını tutan makineden** yapılır. Gönderim kaynağı hedefin aynası
+sayar: kaynakta olmayan bir ayı hedeften siler. Komut artık şunları reddeder ya da bekletir:
+
+- kaynağın fiyat tablosu boşsa hiç başlamaz (hiçbir seçenek bunu aşmaz);
+- kaynak ile hedef aynı veritabanıysa hiç başlamaz;
+- bir parça (bir ayın satırları gibi) kaynakta, daha önce gönderilenin %80'inden azsa
+  değiştirilmez, kaynakta hiç yoksa silinmez; yalnızca aracı kurum dağılımının günlük tablosu en
+  eski iki ayını bırakabilir (o tablo kayan bir penceredir). Bekletilenler çıktıda `held_back`
+  altında yazar; günlük akışta `cloud_push` görevi o gün kırmızıya döner. Kaynak gerçekten doğruysa
+  `--allow-drop` (yok olan parçalar) ve `--force` (küçülen parçalar) ile yinelenir.
+
+Sonraki günlerde veriyi hep açık sunucu yazar. Bilgisayarındaki günlük akışın son adımı
+(`cloud_push`) ayarlıysa o da değişeni göndermeye devam eder; iki yazarın birlikte nasıl
+davrandığı ve ne yapman gerektiği [aşağıda](#bilgisayarın-ne-yapmalı).
 
 **3. Uygulama (Render).** [render.com](https://render.com)'da GitHub hesabınla giriş yap,
 **New → Blueprint**, `finsent` deposunu seç. Render depodaki `render.yaml` dosyasını okur ve şu
@@ -256,24 +285,88 @@ bağlantı da oradadır. Resend ayarlı değilse onay istekleri e-postayla gelme
 
 **Güncellemeler.** `main`'e birleştirilen her değişiklik Render'da kendiliğinden kurulur ve
 yayınlanır (birkaç dakika). Açık sayfalarda "yeni sürüm" bildirimi çıkar. `paylasim yayinla` bu
-kopya için gerekmez.
+kopya için gerekmez. Render yalnızca uygulamayı (PHP ve JS) kurar; veri hattının kodu oraya gitmez.
+Sunucudaki işler için depoyu sunucuda da güncellemek (`git pull`) ve zamanlama değiştiyse
+`scripts/server/install-cron.sh`'i yeniden çalıştırmak gerekir.
+
+### Veriyi güncel tutan sunucu
+
+Ayrıntılı kılavuz (kurulum, günlük işleyiş, sorun giderme, maliyet): [sunucu.md](sunucu.md). Özet:
+
+**Kurulum, üç komut** (sunucuda, depo klasöründe):
+
+```
+bash scripts/server/tidb-kur.sh        # 1. adımdaki TiDB değerlerini sorar, TLS ile dener, ~/.finsent-cloud.env'ye yazar
+scripts/server/finsent-job.sh bootstrap   # ilk hazırlık (tidb-kur.sh sonunda kendisi de sorar)
+scripts/server/install-cron.sh         # zamanlayıcıyı kurar
+```
+
+`tidb-kur.sh` şifreyi ekranda göstermez, hiçbir yere yazdırmaz ve bağlantı kurulamazsa hiçbir
+şeyi değiştirmez. Değerleri sohbete yazma; betik onları terminalden kendisi sorar.
+
+**Ne zaman ne çalışır** (İstanbul saati):
+
+| Ne | Ne zaman |
+|---|---|
+| Gecikmeli son fiyatlar: BIST, ABD, kripto, madenler ve döviz | 15 dakikada bir (her piyasanın kendi saatlerinde) |
+| KAP bildirimleri, puanlarıyla | Seans içinde 15 dakikada bir; 20:45, 22:15 ve 23:45'te birer kez daha |
+| Günün BIST çubukları | 18:50 (olmadıysa 20:40'ta bir kez daha) |
+| Akşam işi: tam KAP geçişi, formasyonlar, aracı kurum dağılımı, X'te konuşulanlar, günün özeti | 19:10 (olmadıysa 21:30'da bir kez daha) |
+| Kripto ve ABD'nin önceki günü | Her gün 03:20 |
+| Madenlerin ve dövizin önceki günü | Salı–cumartesi 08:35 |
+| Önceki seansın takası, aracı kurum dağılımı | Salı–cumartesi 08:45 |
+
+**Durumu görmek:** `scripts/server/durum.sh` her işin son çalışmasını, sonucunu ve veritabanındaki
+her veri türünün son gününü bir tablo olarak yazar; hiçbir şeyi değiştirmez. Kayıtlar
+`~/finsent-data/logs/` altındadır.
+
+**Bu sunucudan `finsent cloud-push` çalıştırılmaz.** Sunucunun yerel veritabanı bulut
+veritabanının aynası değildir; sunucu yalnızca kendi aldığı satırları ekler.
+
+### Bilgisayarın ne yapmalı
+
+Bilgisayarındaki günlük akış ayarlı kaldıkça akşamları kendi satırlarını göndermeye devam eder ve
+bir ayın parmak izi farklıysa o ayı **kendi satırlarıyla** yeniden yazar. Sunucunun eklediği ama
+bilgisayarında olmayan satırlar o ayda silinir; sunucu bir sonraki koşusunda fiyatları, akşam
+işinde son 10 günün bildirimlerini geri yazar. İki seçenek:
+
+1. **Bilgisayarını bu sürüme güncelle** (`git pull`, `docker compose build airflow`,
+   `docker compose up -d airflow`). İki makine aynı kaynaklardan aynı günleri üretir, fark küçülür;
+   tahminler, model sepeti ve fonlar kopyaya gitmeye devam eder. Eski sürümde kalırsa her gönderim
+   yeni maden kodlarının (platin, paladyum) o ayki satırlarını siler.
+2. **Bilgisayarındaki gönderimi durdur** (`.env`'de `FINSENT_CLOUD_DB_HOST`'u boşalt,
+   `docker compose up -d airflow`). En basiti; ama tahminler, model sepeti, fonlar ve altın modeli
+   kopyada yenilenmez ve tahmin kartları beş iş gününden sonra "Tahmin güncel değil" notuna döner.
+
+İkisi de bulut veritabanına karşı denenmedi. İsteğe bağlı olarak bilgisayarındaki takas, aracı
+kurum ve fon depolarını (`data/market/takas.db`, `akd.db`, `funds.db`) sunucuya
+(`~/finsent-data/market/`) kopyalayabilirsin; kopyalamazsan sunucu o tabloların uzun pencerelerini
+olduğu gibi bırakır, yalnızca kendi biriktirdiği günleri ekler.
 
 ### Hız: saklanan cevaplar
 
 Bulut veritabanı, bütün satırlara bakan sorularda yavaştır: 3 Aralık 2026'da ölçüldüğünde açılış
 sayfasının verisi 18 saniyede, hisse listesi 5 ila 12 saniyede, haber etkisi 13 ila 18 saniyede
-hesaplanıyordu. Oysa veri yalnızca bilgisayarın gönderdiğinde değişir. Bu yüzden kopya, herkese
-aynı olan cevapları (fiyatlar, bildirimler, çalışmalar, takas, aracı kurum, fonlar) bir kez
-hesaplar ve bir sonraki gönderime kadar saklar; sonraki ziyaretçiye hazır olanı verir. Aynı
+hesaplanıyordu. Oysa günlük veri yalnızca bir iş yeni satır yazdığında değişir ve yazan iş bunu
+bir **veri sürümü** bırakarak duyurur. Bu yüzden kopya, herkese aynı olan cevapları (fiyatlar,
+bildirimler, çalışmalar, takas, aracı kurum, fonlar) bir kez hesaplar ve bir sonraki veri sürümüne
+kadar saklar; sonraki ziyaretçiye hazır olanı verir. Aynı
 ölçümde saklanan her cevap 0,5 saniyenin altında geldi; bunun çoğu bilgisayarla Frankfurt
 arasındaki yoldu (Render veritabanıyla aynı şehirde). Render'ın kendisinde henüz ölçülmedi.
 
 - **Kişisel hiçbir şey saklanmaz:** portföyler, stratejiler, alarmlar, çizimler, geri bildirim,
   kim olduğun, kotan her seferinde sorulur. Canlı fiyat, gün içi mumlar, sosyal nabız ve metin
-  aramaları da saklanmaz.
-- **Her gönderimden sonra** veri hattı ağır sayfaları kendisi ister (25 adres, bir iki dakika):
-  günün ilk ziyaretçisi beklemez. Bir hissenin kendi sayfası ilk açılışta hesaplanır (birkaç
-  saniye), sonra o da saklanır.
+  aramaları da saklanmaz. Gecikmeli son fiyatlar (`/api/live`) hiç saklanmaz ve veri sürümünü
+  değiştirmez: sayfa onları günlük cevabın üstüne ayrıca okur.
+- **Yeni veri sürümünü kim bırakır.** Sunucuda: akşam işi, günlük fiyat işleri (yeni gün
+  eklendiyse), sabah işi (bir şey yazdıysa) ve seans içindeki KAP bakışları (en çok saatte bir,
+  yalnızca yeni bildirim geldiyse; `FINSENT_KAP_MARK_MINUTES`). Bilgisayarında: değişiklik yapan
+  her gönderim. Her yeni sürümde saklananlar bir sonraki açılışta yeniden hesaplanır; seans içinde
+  haber listesi bu yüzden en çok bir saat geriden gelebilir.
+- **Ağır sayfaları kim hazırlatır** (26 adres, bir iki dakika): akşam işi, gece 03:20 işi (yeni gün
+  geldiyse), sabah işi; bilgisayarında her gönderim. Günün ilk ziyaretçisi beklemez. Seans içindeki
+  KAP sürümlerinden sonra hazırlama yapılmaz: ilk açan hesaplatır. Bir hissenin kendi sayfası ilk
+  açılışta hesaplanır (birkaç saniye), sonra o da saklanır.
 - **Her yeni sürümden sonra** (`main`'e birleştirme) saklananlar yeniden hesaplanır. Beklemeden
   hazırlatmak için: `docker compose exec airflow finsent cloud-warm`. Yapmazsan akşamki gönderim yapar.
 - Kopya uyuyorsa hazırlama onu uyandırır (bir dakika kadar bekler). Kopya eski sürümdeyse ya da
@@ -285,8 +378,10 @@ arasındaki yoldu (Render veritabanıyla aynı şehirde). Render'ın kendisinde 
 - **Uyur.** 15 dakika kimse girmezse durur; ilk giren yaklaşık bir dakika bekler. İşlemcisi
   küçüktür (0,1 çekirdek): saklanmamış bir sayfa bilgisayarındakinden yavaş açılır
   ([hız](#hız-saklanan-cevaplar)).
-- **Veri, bilgisayarın veri hattını çalıştırdıkça tazelenir.** Bilgisayar günlerce kapalı
-  kalırsa site açık kalır ama son gönderilen günde durur.
+- **Veri, hep açık sunucu çalıştıkça tazelenir.** Sunucu durursa site açık kalır ama son yazılan
+  günde durur; `scripts/server/durum.sh` neyin ne zaman çalıştığını gösterir. Tahminler, model
+  sepeti, fonlar ve altın modeli ise bilgisayarın gönderdikçe tazelenir; beş iş gününden eski bir
+  tahmin sayfada gösterilmez ("Tahmin güncel değil").
 - **Kişisel veriler ayrıdır.** Bu kopyadaki portföyler, stratejiler, alarmlar, geri bildirimler ve
   giriş kayıtları bulut veritabanında yaşar; evdeki kopyadakilerle karışmaz ve aralarında taşınmaz.
   Geri bildirimleri okumak için bu kopyaya sahip olarak gir.
@@ -295,8 +390,12 @@ arasındaki yoldu (Render veritabanıyla aynı şehirde). Render'ın kendisinde 
 - **Ücretsiz kotalar.** Veritabanı 5 GiB ve ayda 50 milyon istek birimi; kota dolarsa ay sonuna
   kadar bağlantı kabul etmez. Bugünkü veri yaklaşık 1 GB. Ağır bir sayfayı hesaplamak binlerce birim
   tutar (açılış sayfası 15 ila 20 bin); saklanan cevabı vermek tek satır okumaktır. Render ayda
-  750 saat verir (tek servis için yeter).
-- **Canlı fiyatlar** Render'ın adresinden istenir; kaynak o adresi kısıtlarsa son kapanış gösterilir.
+  750 saat verir (tek servis için yeter). **Sunucunun gün boyu yazmasının ve her veri sürümünden
+  sonra yeniden hesaplamanın aylık tüketimi henüz ölçülmedi**: zamanlayıcı kurulduktan sonraki ilk
+  tam işlem gününde TiDB panelinden bak ([sunucu.md](sunucu.md) "Maliyet").
+- **Canlı fiyatlar.** Sayfalardaki 15 dakika gecikmeli son fiyatları sunucu veritabanına yazar
+  (`market_live`); kopya onları oradan okur. Tek hissenin anlık fiyatı ve seans içi mumları ise
+  hâlâ Render'ın adresinden istenir; kaynak o adresi kısıtlarsa son kapanış gösterilir.
 - **Veri başka şirketlerin sunucusundadır** (yukarıdaki lisans notu).
 
 **Bu kopyayı denemek** (hesap açmadan, bilgisayarında): aynı imaj ve yerel bir TiDB ile uçtan uca
@@ -388,8 +487,10 @@ Bilinmesi gerekenler:
 python backend/tests/e2e/share_selftest.py
 ```
 
-Çalışan sistemin yanında geçici bir yayın kopyası açar (iki giriş kipi için birer kez) ve 142
-şeyi dener: yabancıya yalnızca giriş sayfası verildiğini, davet kodsuz istek yapılamadığını,
+Çalışan sistemin yanında geçici bir yayın kopyası açar (iki giriş kipi için birer kez) ve yüzden
+fazla şeyi dener (3 Aralık 2026'daki son koşuda 168; 6 Aralık'ta `/api/live`, `/api/metals` ve
+`POST /api/agent/plan` denemeleri eklendi, ama Docker'ı olmayan sunucuda **koşulamadı**: bir sonraki
+birleştirmeden önce ya da hemen sonra Docker'lı bir makinede koşulmalı): yabancıya yalnızca giriş sayfası verildiğini, davet kodsuz istek yapılamadığını,
 istemenin içeri almadığını, e-postadaki bağlantının bir kez ve yalnızca düğmeyle çalıştığını,
 onayın yalnızca isteyen tarayıcıyı içeri aldığını, sahip girişini, reddi, engeli, kod tahmininin
 kesildiğini; davetlilerin birbirinin ve sahibin verisini göremediğini, kotayı, geri bildirimi.
@@ -431,3 +532,13 @@ Yeni bir kişisel tablo eklersen aynı sütunu koy, sorgularını `Auth::owner()
 `Usage::allow('tür')` çağır. **Yalnızca sahibe açık bir uç** `Auth::requireOwner()` ile başlar.
 **Giriş yapmadan erişilen** uçlar yalnızca `index.php`'nin başındaki kısa listedir; oraya bir şey
 eklemek güvenlik kararıdır.
+
+**Durağan dosyalar herkese açıktır** (Apache girişsiz verir): yalnızca kod ve çizim içermelidir.
+Logo dosyaları (`favicon.svg`, `favicon.ico`, `apple-touch-icon.png`) böyledir ve bir gün
+önbellekte kalır; betik ve stil dosyaları önbelleğe alınmaz. Giriş sayfası 6 Aralık 2026'dan beri
+`/assets/brand-mark.js`'i ve Google Fonts'tan Inter yazı tipini de yükler: giriş yapmamış birinin
+tarayıcısı, giriş yapmış kullanıcılarınki gibi, Google'a bir istek atar.
+
+**Saklanmayacak uçlar.** `/api/live` (son fiyatlar iki veri sürümü arasında değişir) ve asistanın
+plan ucu `POST /api/agent/plan` (kişiye özel) hiçbir zaman `shared()` ile kaydedilmez; PHP testi
+`live`'ı saklanmayanlar listesinde tutar.

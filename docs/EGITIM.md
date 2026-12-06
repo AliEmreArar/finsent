@@ -177,6 +177,8 @@ erDiagram
 
 ### 4.1 Yahoo Finance (`yfinance`)
 
+> **2026-12-06 notu.** Günlük çubuklar (`market_refresh.py`, `instruments.py`) artık `yfinance` kütüphanesiyle değil, Yahoo'nun aynı grafik ucuna doğrudan, dürüst bir User-Agent ile atılan isteklerle gelir (`world.Http`); `intraday.py` ve `gold_forecast.py` kütüphaneyi kullanmayı sürdürür. Enstrümanlara platin ve paladyum eklendi. Hep açık kopyada gün içinde 15 dakika gecikmeli son fiyatlar da gösterilir (`live.py`, `market_live` tablosu). Ayrıntı: [veri_kaynaklari.md](veri_kaynaklari.md), [sunucu.md](sunucu.md).
+
 - **Ne?** Ücretsiz, yaklaşık 15 dakika gecikmeli fiyat verisi. BIST hisseleri `THYAO.IS` gibi sembollerle gelir.
 - **Nasıl?** `pipeline/finsent/market_refresh.py` günlük çubukları (açılış, yüksek, düşük, kapanış, hacim; kısaca OHLCV) çeker. `intraday.py` 1, 5 ve 15 dakikalık çubukları çeker. `instruments.py` altın (`GC=F`), dolar (`USDTRY=X`), BIST 100 (`XU100.IS`) gibi enstrümanları çeker.
 - **Sınırlar:** 1 dakikalık veri son 7 günü, 5 ve 15 dakikalık veri son 60 günü kapsar. Saatlik veri ~3 yıl geriye gider.
@@ -637,13 +639,15 @@ sequenceDiagram
 
 **Projedeki araçlar** (`Services/AgentTools.php`): fiyat geçmişi, teknik göstergeler, destek/direnç, örüntüler, KAP bildirimleri, haber etkisi çalışması, tahmin, sosyal duygu, hisse karşılaştırma, tarama, strateji backtesti, piyasa özeti, **grafiğe çizim**, **kullanıcının çizimlerini okuma**, alarm kurma, web ve X araması.
 
+> **2026-12-06 notu.** Panelin adı artık "Özgür Demirtaş'a sor"; bu bir şaka addır ve yalnızca etikettir (model o kişi gibi konuşmaz, görüşlerini aktarmaz; motor Grok'tur). Asistan iş de hazırlayabilir: sanal portföy kurma, emir, sıfırlama, silme ve alarmlar için bir **plan** çıkarır (`Services/AgentPlans.php`: `propose_paper_portfolio`, `propose_paper_orders`, `propose_paper_change`, `propose_alerts`), panel bunu bir **onay kartı** olarak gösterir ve kullanıcı düğmeye basınca tarayıcı olağan uçlarla uygular. Öğretici yanı: modelin metninden veriyi değiştiren bir yola hiç izin verilmez; "öner, onaylat" deseni, yapıştırılan bir metnin modele iş yaptırmasını (istem enjeksiyonu) etkisiz kılar. Ayrıntı: `AGENT_HANDOFF.md` §30b.
+
 **Önemli tasarım kararları:**
 
 - **Araç açıklamaları talimattır.** Örneğin `get_forecast` açıklamasında "altın için yön iddiasında bulunma" yazıyor; model buna uyuyor.
 - **Bağlam enjeksiyonu:** kullanıcının bulunduğu sayfa, sembol ve çizdiği kanallar sayısal anlamlarıyla otomatik eklenir: "fiyat kanalın %35'inde", "trend çizgisinin %2 altında".
 - **Çok modlu (multimodal) girdi:** grafiğin ekran görüntüsü de modele gönderilebilir.
 - **Akış (streaming):** NDJSON (her satır bir JSON). Kullanıcı ajanın hangi aracı çağırdığını canlı görür.
-- **Adım sınırı:** sonsuz döngüye karşı en fazla 8 adım.
+- **Adım sınırı:** sonsuz döngüye karşı en fazla 10 adım ve tur başına 16 araç çağrısı (2026-12-06'ya kadar 8 adımdı).
 
 ---
 

@@ -25,6 +25,9 @@ x-common-env: &common-env
   XAI_MODEL: ${XAI_MODEL:-grok-4.7}
   XAI_FAST_MODEL: ${XAI_FAST_MODEL:-grok-4.20-0309-non-reasoning}
   XAI_STRATEGY_MODEL: ${XAI_STRATEGY_MODEL:-}
+  XAI_AGENT_MODEL: ${XAI_AGENT_MODEL:-}
+  XAI_AGENT_EFFORT: ${XAI_AGENT_EFFORT:-low}
+  XAI_AGENT_PLAN_EFFORT: ${XAI_AGENT_PLAN_EFFORT:-}
   FINSENT_LLM_WORKERS: ${FINSENT_LLM_WORKERS:-8}
   FINSENT_WEB_URL: http://web
   FINSENT_STRATEGY_JOBS: /jobs
@@ -201,6 +204,11 @@ services:
       FINSENT_KAP_SAMPLE: /opt/finsent/data/samples/kap_disclosures_sample.jsonl
       FINSENT_KAP_MAX_BODIES: ${FINSENT_KAP_MAX_BODIES:-150}
       FINSENT_KAP_INTERVAL_S: ${FINSENT_KAP_INTERVAL_S:-3.0}
+      FINSENT_KAP_MARK_MINUTES: ${FINSENT_KAP_MARK_MINUTES:-60}  # finsent kap-now: the least minutes between two data versions
+      # Not passed on purpose: FINSENT_LAKE_DIR (the lake is the s3 service here), MYSQL_TLS / MYSQL_SSL_CA /
+      # MYSQL_TIME_ZONE (the serving database is the mysql service; the cloud database has its own
+      # FINSENT_CLOUD_DB_* above) and the FINSENT_DATA_DIR / FINSENT_CLOUD_ENV / FINSENT_LOCAL_* family, which
+      # only scripts/server/ reads on a host without Docker (docs/sunucu.md).
       FINSENT_SOCIAL_TOP_N: ${FINSENT_SOCIAL_TOP_N:-10}
       FINSENT_SOCIAL_SYMBOLS: ${FINSENT_SOCIAL_SYMBOLS:-}
       # spark / mlflow

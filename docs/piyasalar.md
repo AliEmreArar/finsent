@@ -2,6 +2,7 @@
 
 > Not, 2026-11-30. Kod: `pipeline/finsent/world.py` (veri), `backend/src/Markets.php` ve `WorldController.php` (uygulama), `scripts/world_scan.py` (tarama). Kaynaklar: [veri_kaynaklari.md](veri_kaynaklari.md).
 > Geçmiş veriyle yapılmış sınamalardır. Yatırım tavsiyesi değildir.
+> Güncelleme, 2026-12-06: gecikmeli canlı fiyat katmanı, arama, kıymetli madenler sayfası ve hep açık sunucunun komutları eklendi (§2, §6). Tarama sonuçları (§3) değişmedi.
 
 ## Kısa cevap
 
@@ -42,8 +43,17 @@ Kenar çubuğunun başında bir piyasa seçimi var: **BIST · Kripto · ABD**.
 - **Kripto / ABD** seçiliyken yalnızca fiyatla çalışan sayfalar görünür: piyasa sayfası (kıyas varlığı, yükselen/düşen sayısı, ortalamalarının üstündekilerin payı, en çok hareket edenler, sıralanabilir tam liste), varlık kartı (mum grafiği, çizim araçları, kıyasla karşılaştırma), çift grafiği, strateji laboratuvarı, sanal portföy ve tarama. KAP, takas, aracı kurum dağılımı, fonlar ve model sepeti yalnızca Borsa İstanbul'da var.
 - **Fiyatlar dolar.** Grafikte ₺ / $ düğmesi çalışır (o günün kuruyla). Bir doların altındaki fiyatlar dört anlamlı basamakla gösterilir.
 - **Anlık fiyat:** kriptoda Binance'in o anki fiyatı, ABD'de Yahoo'nun fiyatı. 15 dk / 1 saat / 4 saat mumları da var.
+- **Gecikmeli canlı fiyat katmanı (2026-12-06).** Üç piyasanın sayfası (kıyas varlığı, yükselen / düşen sayısı, en çok hareket edenler, tam liste) ve açılış sayfasındaki kutucuklar, günlük kapanışın üstüne hep açık sunucunun 15 dakikada bir yazdığı son fiyatı koyar (`GET /api/live`, tablo `market_live`). Sayfa açıkken 180 saniyede bir yenilenir. Kurallar:
+  - Canlı satır günlük değerin yerine yalnızca **çubuğu son günlük kapanıştan sonraki bir güne aitse** geçer (kriptoda aynı gün de sayılır). Seans kapalıysa son kapanış gösterilir.
+  - Seans açıkken etiket "Gün içi · 15 dk gecikmeli", kapandıktan sonra "Son fiyat · seans kapalı"; üst çubuktaki tarih "Fiyatlar: 7 Ara 14:45 · 15 dk gecikmeli" biçimini alır. 45 dakikadan eski bir fiyat "seans kapalı" sayılır.
+  - **Kriptoda "gün" sütunu son 24 saatin değişimidir**, günlük çubuklardaki UTC günü değil; tablo bunu yazar.
+  - BIST ve ABD canlı satırlarında hacim yoktur: gün içi "en çok hareket edenler" son tam seansın hacmiyle süzülür (en az 50 mn TL), "en çok işlem görenler" günlük listede kalır.
+  - 1 hafta … 5 yıl değişimleri, günün çubuğu gelene kadar günlük rakamın canlı fiyata oranlanmasıyla gösterilir (yaklaşık).
+  - Hisse sayfası `/api/quote`'tan geçici bir günlük mum çizer ("gün içi · kesinleşmedi").
+- **Arama kutusu** üç piyasanın sembollerini, şirket adlarını, enstrümanları ve sayfaları birlikte arar; Türkçe harfleri katlar ("gumus" = "gümüş"), takma adları bilir (altın, gold, dolar, usd, kur, euro, endeks, btc…). Başka piyasanın sonucu piyasa etiketiyle çıkar.
+- **Kıymetli madenler sayfası** (`#/madenler`): altın, gümüş, platin, paladyum (gram TL ve ons dolar), dolar ve euro; ayrıntı README "Gold, FX and the index" bölümünde.
 - **Strateji laboratuvarı** her piyasa için ayrı taslak tutar; kriptoda bir coinin milyonda birine kadar kesirli alım yapar.
-- **Sanal portföy** bir piyasaya aittir: BIST (sanal TL, BIST 100'e karşı), kripto (sanal dolar, Bitcoin'e karşı, kesirli) ya da ABD (sanal dolar, S&P 500'e karşı). Bir portföy başka piyasanın varlığını alamaz. **Hiçbir emir bu uygulamanın dışına çıkmaz.**
+- **Sanal portföy** bir piyasaya aittir: BIST (sanal TL, BIST 100'e karşı), kripto (sanal dolar, Bitcoin'e karşı, kesirli) ya da ABD (sanal dolar, S&P 500'e karşı). Bir portföy başka piyasanın varlığını alamaz. TL portföyü dolar fiyatlı serileri de (ons madenler, S&P 500 endeksi) alamaz; gram karşılıkları alınabilir (`PaperController::wrongCurrency`). **Hiçbir emir bu uygulamanın dışına çıkmaz.**
 - **Tarama** sayfası (`#/tarama`) aşağıdaki sonuçları üç piyasa için yan yana gösterir.
 
 Teknik olarak iki piyasa BIST'le aynı fiyat tablosunda durur (`market_daily`, `source` = `crypto` / `us`); BIST'e özgü bütün sorgular (piyasa genişliği, tarayıcılar, model, asistan) yalnızca BIST satırlarını görür (`Markets::BIST_ROWS`).
@@ -205,9 +215,16 @@ finsent world-status                          # yerel depoda ne var
 
 python scripts/world_scan.py --save           # taramayı yeniden koştur ve Tarama sayfasına yaz
 python scripts/world_scan.py --markets crypto --no-model
+
+# hep açık sunucu (docs/sunucu.md): MYSQL_* ile gösterilen veritabanına doğrudan, yalnızca ekleyerek
+finsent live-prices --market bist|us|crypto|instrument|all [--dry-run]   # gecikmeli son fiyatlar -> market_live
+finsent daily-prices --market bist|instrument|crypto|us|all [--no-mark]  # bitmiş günlük çubuklar
+python -m finsent.instruments --full          # enstrümanların bütün geçmişini yeniden yaz
 ```
 
-Veri akışı (`finsent_ingest`, hafta içi 19:30) iki piyasayı kendiliğinden günceller (`world_markets` görevi). `finsent seed` fiyat tablosunu baştan yazar; ardından `finsent world-load --full` iki piyasayı yerel depodan geri yükler.
+Masaüstünde veri akışı (`finsent_ingest`, hafta içi 19:30) iki piyasayı kendiliğinden günceller (`world_markets` görevi). Hep açık sunucuda aynı işi zamanlayıcı yapar: `daily-world` her gün 03:20'de kripto ve ABD'nin önceki gününü, `live-crypto` / `live-us` 15 dakikada bir son fiyatları yazar. Sunucu yalnızca ekler (`world.load_serving_db(prune=False)`): ilk 150'den çıkan bir kripto çifti satırlarını korur ve güncellenmeye devam eder, yani oradaki kripto kümesi 150'nin biraz üstüne çıkabilir (6 Aralık'ta geliştirme veritabanında 152).
+
+`finsent seed` fiyat tablosunu baştan yazar; ardından `finsent world-load --full` iki piyasayı yerel depodan geri yükler. `seed` ve `reset-disclosures`, hizmet veritabanı bu makinede değilse (TLS, `FINSENT_TARGET=cloud` ya da `MYSQL_*` = `FINSENT_CLOUD_DB_*`) çalışmayı reddeder; `--allow-remote` bu korumayı bilerek kaldırır.
 
 ## 7. Sıradaki işler
 
@@ -215,4 +232,4 @@ Veri akışı (`finsent_ingest`, hafta içi 19:30) iki piyasayı kendiliğinden 
 - **"Kötüyü ayıkla" bilgisini kullanmanın başka yolu:** en kötü beşte biri açığa satmak vadeli işlem gerektirir (fonlama maliyeti, tasfiye riski); ayrı bir sınama konusu.
 - **Vadeli işlem verisi:** fonlama oranı ve açık pozisyon (Binance'in herkese açık arşivi); kriptoda en çok belgelenmiş etkilerden biri fonlama getirisidir.
 - **ABD için sağlam evren:** endeksin geçmiş üyeleri olmadan ABD tarafında araştırma yapılmamalı.
-- **BIST fiyat güncellemesini dürüst User-Agent yoluna çekmek** ([veri_kaynaklari.md](veri_kaynaklari.md)).
+- ~~BIST fiyat güncellemesini dürüst User-Agent yoluna çekmek~~: 6 Aralık 2026'da yapıldı (`market_refresh.py`, `instruments.py`); `yfinance` kullanan üç yer kaldı ([veri_kaynaklari.md](veri_kaynaklari.md)).

@@ -1,8 +1,10 @@
 # Render blueprint: the always-on copy of FinSent that invited people reach (docs/paylasim.md).
 #
 # One free web service built from deploy/render/Dockerfile. It has no disk: its data is in a
-# MySQL-compatible database elsewhere (TiDB Cloud), kept in step from the owner's machine by
-# `finsent cloud-push`. Render rebuilds and redeploys it on every push to main.
+# MySQL-compatible database elsewhere (TiDB Cloud). That database is filled once from the owner's
+# machine (`finsent cloud-push`) and then kept current by the always-on host, which writes its rows
+# straight into it (scripts/server/, docs/sunucu.md). Render rebuilds and redeploys the service on
+# every push to main; nothing of the pipeline runs here.
 #
 # The values marked "sync: false" are asked for in the Render dashboard when the blueprint is
 # first applied; they are never in this file.
@@ -54,6 +56,14 @@ services:
         sync: false
       - key: XAI_MODEL
         value: grok-4.7
+      # how hard the model thinks: the assistant's answers, and Grok's structured texts (the reading
+      # of a stock, the sentiment of a typed text). low | medium | high; "off" leaves it to the model.
+      # XAI_AGENT_PLAN_EFFORT (the same words, only for the turns in which the assistant plans) is
+      # left unset: such a turn then uses XAI_AGENT_EFFORT.
+      - key: XAI_AGENT_EFFORT
+        value: low
+      - key: FINSENT_LLM_EFFORT
+        value: low
       - key: FINSENT_LLM_PROVIDER
         value: auto
       - key: FINSENT_GUEST_LLM_PER_DAY

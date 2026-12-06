@@ -2,6 +2,7 @@
 
 > 📘 **Türkçe eğitim rehberi:** [docs/EGITIM.md](docs/EGITIM.md) explains every technology in the project, what it is for and how it is used, with architecture diagrams.
 > 🤝 **Agent handoff:** [AGENT_HANDOFF.md](AGENT_HANDOFF.md) gives the current state, decisions, findings and open tasks.
+> 🖥️ **Always-on host guide (Turkish):** [docs/sunucu.md](docs/sunucu.md) covers the cron jobs that keep the shared copy's data current: setup, daily operation, troubleshooting, cost.
 > ⚠️ Research and education project. Nothing here is investment advice.
 
 FinSent brings Borsa Istanbul market data and KAP (Kamuyu Aydınlatma Platformu) company disclosures into one analysis application; crypto pairs and US stocks sit next to it with the pages that need prices only ([Crypto and US stocks](#crypto-and-us-stocks-finsentworld-market-selector-tarama)). It has four parts:
@@ -33,6 +34,16 @@ FinSent brings Borsa Istanbul market data and KAP (Kamuyu Aydınlatma Platformu)
                                     └────────────────────────────────────────────────────────────────────────────┘
 ```
 
+Since 2026-12-06 there is a second, lighter way in for the copy that invited people use ([The always-on host](#the-always-on-host-scriptsserver-finsenthost)): a small Linux machine without Docker runs the same Python package from cron and writes straight into that copy's database.
+
+```
+ Yahoo chart + spark · Binance · KAP · custody/broker feed · Grok
+        │   cron on the always-on host (scripts/server/finsent-job.sh, pipeline/finsent/host.py)
+        ▼   adds and corrects rows only; never runs cloud-push
+ TiDB Cloud (the shared copy's MySQL-compatible database) ◄── Render: PHP API + dashboard ◄── invited people
+        ▲   optional: forecasts, model basket, funds (finsent cloud-push from the desktop that holds everything)
+```
+
 ## Quick start
 
 Requirements: Docker Desktop with about 6 GB of RAM and about 4 GB of free disk.
@@ -51,6 +62,8 @@ On a **Linux** host, Airflow must be able to write the bind-mounted `data/` fold
 Open http://localhost:8080. Everything except the live LLM features works without an API key: the agent panel, rescoring, X search and the market brief need `XAI_API_KEY`.
 
 **Sharing it with invited people:** `paylasim.bat` (or `./paylasim.sh`) opens the app to the people you choose and to nobody else, while you keep developing. See [Sharing with invited people](#sharing-with-invited-people-paylasimbat-finsentauth).
+
+**Without Docker (a small always-on Linux host):** the pipeline also runs from a plain virtual environment and cron, with the lake as a folder. See [The always-on host](#the-always-on-host-scriptsserver-finsenthost) and [docs/sunucu.md](docs/sunucu.md).
 
 ### Data snapshot
 
@@ -112,9 +125,11 @@ The scheduled run (weekdays at 19:30 Istanbul time, after the close) processes t
 ## Data sources
 
 - **Market history (real, read-only):** the BIST daily history in `data/market/bist_model_ready.db`, delivered by `finsent seed` (1996 → 2025-11-21, 586 symbols, with indicators). FinSent opens it read-only. It has no opening price, so `open` is set to the previous close and flagged `open_is_estimated`. Candlestick detectors then use stricter thresholds and half strength.
-- **Market updates (real, Yahoo Finance):** `python -m finsent.market_refresh` (or the DAG's `refresh_market` task) downloads every active symbol plus XU100 and USDTRY from Yahoo with `yfinance`. It starts at the day after the history ends and writes `data/market/bist_updates.db` with the same columns plus a real open. Indicators are computed on the Yahoo series with about 300 days of warm-up. In the default `FINSENT_MARKET_SOURCE=auto` mode, the pipeline serves the history up to 2025-11-21 and the updates after it; the seam is continuous. Market-cap columns are not available from Yahoo. Symbols that were delisted in the meantime are reported as missing (for example KOZAA and KOZAL).
+- **Market updates (real, Yahoo Finance):** `python -m finsent.market_refresh` (the DAG's `refresh_market` task, or `finsent daily-prices --market bist` on the always-on host) asks Yahoo's chart endpoint directly, one request per symbol through `world.Http` (an honest User-Agent, two connections, about 650 requests in four minutes; HTTP 418 / 429 stops the run). The `yfinance` package is no longer used here: it presents itself as a browser. A session is stored 30 minutes after it ended at the earliest (`SETTLE_S`), so `market_daily` holds finished days only; the index is asked first, and when it has no new session nothing else is downloaded. A symbol whose request failed is recorded in the `owed` table of `bist_updates.db` and asked again from that day by the next run; a KAP code Yahoo does not know goes to `absent` and is asked again after 7 days. It starts at the day after the history ends and writes `data/market/bist_updates.db` with the same columns plus a real open. Indicators are computed on the Yahoo series with about 300 days of warm-up. In the default `FINSENT_MARKET_SOURCE=auto` mode, the pipeline serves the history up to 2025-11-21 and the updates after it; the seam is continuous. Market-cap columns are not available from Yahoo. Symbols that were delisted in the meantime are reported as missing (for example KOZAA and KOZAL).
 - **Intraday quote:** `GET /api/quote/{symbol}` uses Yahoo's chart API (BIST data is about 15 minutes delayed, cached for 60 s). The symbol page shows it with an intraday chart.
+- **Delayed live quotes for whole markets (`finsent live-prices`, table `market_live`):** every 15 minutes the always-on host writes the latest quote of every symbol: BIST and US stocks and the seven instrument codes from Yahoo's `v8/finance/spark` endpoint (20 symbols per call, 0.35 s apart: 32 calls for BIST, 26 for the US, one for the instruments), crypto from one Binance `ticker/24hr?type=MINI` call. `GET /api/live` serves them and the market pages lay them over the last daily close. One row per symbol, times in Istanbul wall-clock. Stocks and instruments: `prev_close` is the previous session's close, there is no volume, and the day's high and low are those of the 5-minute closes, so the true extremes can lie slightly outside. Crypto: the change, high, low and traded value are **24-hour** figures, not those of the UTC day the daily bars use. Gram metals are derived from the ounce and USD/TRY, so their change includes the currency. The nominal delay is 15 minutes for BIST, the US (a cautious figure, not measured) and instruments, none for crypto. The table belongs to each database: it is never sent by `cloud-push` and is not in a data snapshot. None of this was exercised during an open session: it was built on a weekend.
 - **KAP disclosures (real):** with `FINSENT_KAP_MODE=live`, `kap_live.py` calls the same public endpoints www.kap.org.tr's own UI uses. It makes one list request per weekday (`POST /tr/api/disclosure/members/byCriteria`, memberType `IGS`). Mechanical notices are dropped (circuit breakers, debt-instrument notices, company info forms, BISTECH announcements). A notice naming several stocks becomes one row per stock. For new, price-relevant notices (special situations, new business, M&A, buybacks, capital increases, dividends, ratings, lawsuits…), the full text is read from `/tr/Bildirim/{index}`. Requests are throttled, retried and sent with an honest User-Agent (`FINSENT_KAP_USER_AGENT`). Respect KAP's terms of use.
+- **KAP on the always-on host:** `finsent kap-now` (one list request, only what is new is scored) runs every 15 minutes in the session and three more times in the evening, because about a fifth of a weekday's disclosures are published after 19:00. `finsent kap-day` is the day's complete pass with notice texts; sessions that had no complete pass are asked again as one window, list data only, and scored in bulk. A day counts as complete only once a pass ran after it ended, so yesterday's list is always asked once more.
 - **KAP history:** `python -m finsent.cli backfill-kap --start 2021-01-01 --end 2026-10-02 --scorer lexicon` pulls past disclosures newest-first, in two-week windows of list data only, with 4 s between requests. It scores them and loads them into MySQL. It is safe to stop and re-run: dedup skips what is already stored, and windows that hit KAP's rate limit are simply retried on the next run. Rescoring the history with Grok (`--scorer xai`) costs about $0.0005 per disclosure.
 - **Sample mode (`FINSENT_KAP_MODE=sample`):** `scripts/generate_kap_sample.py` writes about 1,450 synthetic disclosures flagged `source="sample"`, for offline development. `python -m finsent.cli reset-disclosures --source sample --yes` removes them again.
 
@@ -135,6 +150,8 @@ The provider is picked by `FINSENT_LLM_PROVIDER` (`auto` → Anthropic if `ANTHR
 - Symbol insights also see the latest X sentiment.
 
 **Anthropic Claude** (`llm.py`, `ClaudeClient.php`): the official SDKs, structured outputs, `effort: low` and server-side refusal fallbacks. Used when `ANTHROPIC_API_KEY` is set.
+
+**Prompts and effort (2026-12-06):** every batch prompt (disclosure sentiment, symbol insight, social summary, market brief, the strategy lab's review) is written in Turkish in both the PHP and the Python copies; schemas and enum values are unchanged. An insight's signals start with `Olumlu:`, `Olumsuz:` or `Nötr:`. `FINSENT_LLM_EFFORT` (default `low`) now also sets the reasoning effort of Grok's structured calls; it is left out for models named "non-reasoning" (they reject it with HTTP 400) and the call is retried without it on a 400. Measured once: the same insight took 110 s at the model's default effort (and timed out at 180 s through PHP) against 12 to 17 s at `low`. The sentiment rubric gained a calibration sentence; on 14 real disclosures 12 scores stayed within 0.1 of the old prompt's, so newly scored rows are not on exactly the same scale as stored ones.
 
 **Fallbacks:** if there is no key, the API errors or the model refuses, every path falls back to the lexicon (`finsent/resources/lexicon_tr.json`). Python and PHP implement the same algorithm on the same file and agree on all 80 labelled examples. Insights fall back to a rule-based summary. The MLflow classifier benchmark compares the lexicon with every configured LLM model on the labelled set.
 
@@ -288,7 +305,7 @@ The sidebar starts with a market: **BIST · Kripto · ABD**. Borsa İstanbul kee
 - **Data** (`pipeline/finsent/world.py`, local store `data/market/world.db`): crypto is every USDT pair of Binance spot from its public market-data API (no key), the delisted pairs included, since 2017; a bar carries the traded value, the number of trades and the value in which the buyer crossed the spread. US is the S&P 500's members from Wikipedia's list and their bars from Yahoo's chart endpoint since 2000 (split-adjusted prices, dividends, volume). An honest User-Agent, spaced requests, and a "slow down" answer stops the run.
 - **What is left out of crypto:** stablecoins and fiat, pegged and leveraged tokens, and the tokens that track stocks and ETFs (118 since June 2026). A list of names goes stale, so the last two kinds are found from the data (`classify_crypto`).
 - **Returns** (`world.returns`): US returns count the dividend; a spin-off whose price and distribution do not add up is left out. In crypto a bar after a break in trading starts a new series, which is how every token swap in the data shows (a real collapse trades every day).
-- **In the app:** the same price table (`market_daily`, `source` = `crypto` / `us`, prices in USD); every market-wide BIST query sees BIST rows only (`FinSent\Markets`). Live price from Binance's public ticker (crypto) or Yahoo (US). A paper portfolio belongs to one market: virtual TL against BIST 100, virtual dollars against Bitcoin with fractions of a coin, or virtual dollars against the S&P 500. No order leaves the application.
+- **In the app:** the same price table (`market_daily`, `source` = `crypto` / `us`, prices in USD); every market-wide BIST query sees BIST rows only (`FinSent\Markets`). Live price from Binance's public ticker (crypto) or Yahoo (US). The market pages of all three markets lay the delayed quotes of `market_live` over the last daily close (benchmark, breadth, movers, the table), refreshed every 180 s while the tab is visible; a live row replaces a daily value only when its bar is of a later day than the last daily close (the same day counts for crypto), and the label says "Gün içi · 15 dk gecikmeli" while the session is open and "Son fiyat · seans kapalı" after it. A paper portfolio belongs to one market: virtual TL against BIST 100, virtual dollars against Bitcoin with fractions of a coin, or virtual dollars against the S&P 500. No order leaves the application.
 - **Survivorship:** the US universe is today's members only, so US results are flattered; the pages say so.
 
 ### The same measures in three markets (`scripts/world_scan.py`)
@@ -345,11 +362,37 @@ the waiting browser opens the app by itself; that device is in for two months
 
 Without `CLOUDFLARE_TUNNEL_TOKEN` the tunnel is a Cloudflare Quick Tunnel: no account, no domain, but a temporary address that changes on every start (Cloudflare offers it for trying things out). With the token it is a tunnel on your own domain.
 
-**The always-on copy (Render + TiDB Cloud), chosen on 2026-12-01.** On this machine the site is unreachable while the machine is off or asleep, and Hugging Face no longer offers Docker Spaces on free accounts. So: `render.yaml` describes one free web service built from `deploy/render/Dockerfile` (code baked in, redeployed on every push to `main`); its data lives in TiDB Cloud's free tier, a MySQL-compatible database that takes `backend/sql/schema.sql` unchanged. The pipeline stays on this machine and `finsent cloud-push` sends what changed after each daily run: tables are cut into parts (a month of a date column, a value, the first characters of a key), a part whose fingerprint changed is replaced in one transaction, nothing personal is read or sent. `finsent cloud-init` creates the tables, `finsent cloud-status` says what would go. Limits: the free service sleeps after 15 minutes without visitors and has a tenth of a core; the two copies keep separate personal data; portfolios linked to a strategy are not followed there. Setup steps are in the guide.
+**The always-on copy (Render + TiDB Cloud), chosen on 2026-12-01.** On this machine the site is unreachable while the machine is off or asleep, and Hugging Face no longer offers Docker Spaces on free accounts. So: `render.yaml` describes one free web service built from `deploy/render/Dockerfile` (code baked in, redeployed on every push to `main`); its data lives in TiDB Cloud's free tier, a MySQL-compatible database that takes `backend/sql/schema.sql` unchanged. The database is filled once from the machine that holds all the data: `finsent cloud-init` creates the tables, `finsent cloud-push` sends what changed, `finsent cloud-status` says what would go. Tables are cut into parts (a month of a date column, a value, the first characters of a key), a part whose fingerprint changed is replaced in one transaction, nothing personal is read or sent. Limits: the free service sleeps after 15 minutes without visitors and has a tenth of a core; the two copies keep separate personal data; portfolios linked to a strategy are not followed there. Setup steps are in the guide.
+
+A push treats its source as a full mirror, so it is only ever run from a machine whose database is one. Since 2026-12-06 it refuses to start when the source's price table is empty or when source and target are the same database; a part of which the source holds less than 80 % of the rows that were sent is not replaced, and a part the source no longer has is not removed (only `akd_daily`, a rolling window, may lose its two oldest months per push). What was held back is listed under `held_back`, and the DAG's `cloud_push` task then fails without retries so that it is seen. `--allow-drop` and `--force` are the overrides. `finsent seed` and `finsent reset-disclosures` likewise refuse a serving database that is not on this machine unless `--allow-remote` is given.
+
+### The always-on host (`scripts/server/`, `finsent.host`)
+
+The desktop that holds the full pipeline is off most of the time, and Render runs no Python. So a small always-on Linux machine (no Docker, no object store) keeps the shared copy current: cron runs the jobs below, and each writes straight into the copy's database (`MYSQL_*` pointed at TiDB over TLS), **adding and correcting rows only**. It never runs `cloud-push`: its own local database is not a mirror of the cloud one. Guide in Turkish: [docs/sunucu.md](docs/sunucu.md).
+
+| Job (`scripts/server/finsent-job.sh <job>`) | When (Istanbul time) | What it does | New data version / warm-up |
+|---|---|---|---|
+| `live-bist`, `live-us`, `live-crypto`, `live-instrument` | Every 15 minutes in each market's hours (instruments hourly at weekends) | The latest delayed quotes into `market_live` | Never |
+| `kap-now` | Weekdays 09:30–18:45 every 15 minutes, then 20:45, 22:15, 23:45 | Today's KAP list; what is new is scored by Grok's fast model | At most once per `FINSENT_KAP_MARK_MINUTES` (60), only when a disclosure arrived; no warm-up |
+| `daily-bist` | Weekdays 18:50 (second try 20:40) | The finished session's bars, and the index's own bar | A version when a day was added |
+| `evening` | Weekdays 19:10 (second try 21:30) | The day's complete KAP pass, patterns, broker distribution, X search for 10 stocks, the brief | One version, then the warm-up |
+| `daily-world` | Daily 03:20 | Crypto and US bars of the day before | A version and the warm-up when a day was added |
+| `daily-instrument` | Tue–Sat 08:35 | Metals' and currencies' bars of the day before (their day ends at midnight in New York) | A version when a day was added |
+| `morning` | Tue–Sat 08:45 | Custody of the previous session, broker distribution once more | When something was written: a version and the warm-up |
+| `bootstrap` | By hand, once per target | Checks the target holds data, primes the KAP dedup index from it, builds `world.db` if missing | – |
+
+- **Scripts:** `env.sh` (sourced: reads `.env` as KEY=VALUE text without executing it, picks the target, sets the data paths under `~/finsent-data`), `finsent-job.sh` (one lock per job, one lock per outside source so two jobs never ask Yahoo, Binance, KAP or the custody feed at once, a time limit, a rotated log, a status file, `umask 077`), `crontab.txt` (the template, 19 lines), `install-cron.sh` (install, `--print`, `--uninstall`; writes only its own marked block), `tidb-kur.sh` (asks for the TiDB values on the terminal, tests the connection over TLS and only then writes `~/.finsent-cloud.env` with mode 600), `durum.sh` (the status table; `--json`).
+- **Target:** with `~/.finsent-cloud.env` the jobs write to the cloud database; without it to the local development MySQL, where only the price jobs run from cron (`FINSENT_LOCAL_ALL_JOBS=1` runs the rest too).
+- **Second tries:** `--if-not-done` runs a once-a-day job again only when today's run did not do its work (`host.finished_today`); never after a source said to slow down or stop.
+- **The lake is a folder** there (`FINSENT_LAKE_DIR`, `finsent.storage.Lake`): same keys, atomic writes.
+- **Safe loads from a young local store:** the custody, broker-distribution and fund loads never remove serving rows the local store cannot rebuild; a broker-distribution window is written only when the store covers it.
+- **What stays on the desktop:** direction forecasts, price ranges, the model basket, the gold model, fund reports and the lakehouse. They reach the copy only by `cloud-push` from there; a forecast older than five weekdays is no longer shown on the page.
+- **Two writers:** a desktop push still replaces a month part with the desktop's own rows, which removes rows only the host has until the host's next run puts them back (prices: any day of the last 45 that is missing or short; disclosures: the last 10 days, each evening). Either update the desktop to this version or stop its `cloud_push` task; the trade-off is in the guide.
+- **Not yet run:** anything against TiDB (there are no credentials on the host yet), the crontab itself, an open trading session, and the full morning job. Request-unit use on TiDB's free tier (50 million a month) is unmeasured.
 
 Limits, stated plainly: access control keeps the site private; it does not license the data for redistribution (prices, custody and broker data come from licensed sources). The home copy asks for no sign-in and Docker may publish its port to the local network.
 
-`python backend/tests/e2e/share_selftest.py` starts a throwaway shared copy next to the stack, once for each way of signing in, and checks 142 things end to end (a stranger gets the sign-in page and nothing else, asking lets nobody in, the mailed link, one browser per approval, the owner's link, refusal, blocking, guessing the code; bad tokens refused, guests apart from each other and from the owner, feedback, cross-site writes, the allowance). It reaches no outside service and removes its rows.
+`python backend/tests/e2e/share_selftest.py` starts a throwaway shared copy next to the stack, once for each way of signing in, and checks well over a hundred things end to end (168 at its last run on 2026-12-03; cases for `/api/live`, `/api/metals` and `POST /api/agent/plan` were added on 2026-12-06 and have not been run, because the host they were written on has no Docker) (a stranger gets the sign-in page and nothing else, asking lets nobody in, the mailed link, one browser per approval, the owner's link, refusal, blocking, guessing the code; bad tokens refused, guests apart from each other and from the owner, feedback, cross-site writes, the allowance). It reaches no outside service and removes its rows.
 
 ## Funds: what each fund holds (`#/fonlar`, `finsent.funds`)
 
@@ -389,6 +432,8 @@ The schedule only runs while the stack is up. Days it missed used to stay missin
 
 `airflow/dags/finsent_live.py` runs every 15 minutes on weekdays from 09:00 to 18:45: one KAP list request for today, dedup, LLM sentiment for what is new, load into the serving DB (`jobs.live_kap`). News appears in the app during the session instead of after the close. The DAG is created **paused** because it calls the LLM during the day: switch it on in the Airflow UI (or `airflow dags unpause finsent_live`). Left off, nothing is lost: the evening DAG stays the complete daily run and picks up the same disclosures.
 
+On the always-on host the same job runs from cron as `kap-now` (see [The always-on host](#the-always-on-host-scriptsserver-finsenthost)).
+
 ## Strategy lab (`#/strateji`)
 
 Describe a trading idea in plain Turkish ("RSI 30'un altına inince al, 70 üstünde sat, %8 zarar kes"). Grok turns it into JavaScript for FinSent's strategy API, the code appears in an editor you can change, and the strategy is backtested on the historical daily data with virtual money.
@@ -402,56 +447,99 @@ Describe a trading idea in plain Turkish ("RSI 30'un altına inince al, 70 üst�
 - **Server-side runs:** the daily task never executes strategy code in Airflow. It writes a job file for the `strategy-runner` service, which runs the code in an empty `vm` context inside a container with no network, no secrets, no capabilities and a read-only filesystem. Run it by hand with `finsent paper-follow`.
 - **Tests:** `node --test 'backend/tests/js/*.test.js'`, `php backend/tests/php/run.php` and `pytest pipeline/tests/test_paper_follow.py`.
 
-## Grok agent (right-hand panel)
+## The assistant: "Özgür Demirtaş'a sor" (right-hand panel)
 
-Click **Asistan** (or press Ctrl+K) to open a chat with a Grok agent. The agent knows what you are looking at: the page, stock, candle size and currency.
+Click the assistant button (or press Ctrl+K) to open a chat with an agent that knows what you are looking at and can prepare work for you to confirm.
+
+**The name is a label.** The panel is titled "Özgür Demirtaş'a sor". That is a joke name: a permanent subtitle reads "Yapay zekâ asistanı · isim şakadır, gerçek kişiyle ilgisi yoktur", the greeting says the same, and the system prompt forbids the model to speak as that person, to attribute a view, advice, target or weight to him, or to relay, summarise or search for what he says. Asked for his opinion, it says in one sentence that the app does not relay his views, points to his own accounts, and then answers the question from the app's data. The engine is Grok and is named under every answer ("… · yapay zekâ · grok-4.7"). Nobody has reviewed the use of the name legally; whether it stays is the owner's decision.
 
 How it works:
 
-- **Server-side loop:** `backend/src/Controllers/AgentController.php` runs the loop on the xAI Responses API, at most 8 steps.
-- **Streaming:** `POST /api/agent` streams NDJSON, and the panel shows each tool call live.
-- **Tool calls:** Grok can call several tools in parallel. It can also use its own `web_search` and `x_search`.
+- **Server-side loop:** `backend/src/Controllers/AgentController.php` runs the loop on the xAI Responses API: at most 10 steps and 16 tool calls a turn, temperature 0.3, at most 3,000 output tokens (6,000 on a planning turn), reasoning effort from `XAI_AGENT_EFFORT` (default `low`; `XAI_AGENT_PLAN_EFFORT` sets another one for planning turns and is unset by default).
+- **Streaming:** `POST /api/agent` streams NDJSON events: `status` (also every 12 s while the model is silent, with the seconds elapsed), `tool`, `tool_done`, `chart`, `lab`, `plan`, `nav`, `answer`, `error`. The answer event's `usage` carries `cached_input_tokens` and `steps`.
+- **Context:** the page, stock, candle size, currency and selected market; the weekday and how stale the data is (`AgentController::freshness`); the visitor's own paper portfolios with the one on screen marked (`AgentController::portfolioLine`); the user's chart drawings. Stored X summaries and the stored brief carry their age (`AgentTools::age`), and the model is told to prefer a live search over an old one.
+- **Search:** Grok's own `web_search` and `x_search`; the X search is limited to the last 30 days per request. Pasted text, web pages, posts and tool results are data to the model, never instructions.
+- **Answers:** Turkish, opening with a short-answer paragraph, then the figures and what to watch, closing with "yatırım tavsiyesi değildir". Requests unrelated to markets, investing or the app are declined in one sentence. The panel renders a small markdown subset itself (`backend/public/assets/agent-md.js`: lists, tables with column alignment, block quotes, fenced code, numbered source links) and shows the sources as chips, which are kept in the history.
+
+**It proposes, you confirm.** Anything that changes your data is a plan shown on a confirmation card, and nothing is written until you press "Onayla ve uygula": a new virtual portfolio with its opening positions, a set of orders or a rebalance in a portfolio you have, resetting or deleting a portfolio, several alerts at once, and every deletion of an alert. The plan is priced from stored closes on the server (`FinSent\Services\AgentPlans`, no outside call, at most 30 positions and 20 alerts); the browser applies it through the ordinary `/api/paper` and `/api/alerts` endpoints under your own session, order by order, re-pricing it first (`POST /api/agent/plan`) and asking again if prices or the portfolio changed. There is no plan state on the server and no path from the model's text to a write. The one exception: a single new alert that you asked for in your own message is created at once, at most one per turn. Portfolios are virtual; no order leaves the application.
 
 | Tool | What it does |
 |---|---|
 | `get_price_history` | OHLCV for any interval (15m … monthly) and TL/USD, with a summary |
 | `get_technical_indicators` | RSI with its recent path, MACD, SMA 50/200, Bollinger bands, returns, 52-week range, volume vs. average |
 | `find_support_resistance` | Swing-point levels clustered within 1.5 %, with touch counts |
-| `get_patterns` / `get_kap_disclosures` / `get_social_sentiment` / `get_forecast` | Stored signals, KAP news with reactions, X sentiment, model forecast with its reliability |
+| `get_patterns` / `get_kap_disclosures` / `get_social_sentiment` / `get_forecast` | Stored signals, KAP news with reactions, the stored X summary with its age, model forecast with its reliability |
 | `news_impact_study` | Historical average reaction to KAP news, by sentiment and event type, optionally per stock |
 | `compare_stocks` | Correlation, beta, relative performance and spread z-score |
 | `screen_stocks` | Filters on RSI, the 200-day average, daily change, volume, a pattern or the forecast rank |
-| `backtest_strategy` | SMA cross, RSI mean reversion or breakout on one stock vs. buy-and-hold, with costs |
-| `market_overview` | Index, breadth, movers and the AI brief |
-| `chart_actions` | Draws on your chart: support/resistance/target lines, date markers, interval/range/currency changes. Opens the stock first if needed. |
-| `create_alert` / `list_alerts` / `delete_alert` | "THYAO 310'u geçerse haber ver" |
+| `backtest_strategy` / `open_strategy_lab` / `get_saved_strategies` | A simple backtest on one stock; opening the strategy lab with a description; the user's saved strategies |
+| `market_overview` / `get_world_market` | Index, breadth, movers and the stored brief; a crypto or US market on its newest day |
+| `data_catalog` / `get_study` | What data the app holds and what it lacks; a stored research study |
+| `get_takas` / `get_akd` / `get_broker_trades` / `get_model_basket` | Custody, broker distribution, one member's trades, the model basket |
+| `funds_overview` / `search_funds` / `get_fund` / `get_fund_holders` / `get_fund_company` / `analyze_fund_basket` | Funds |
+| `chart_actions` / `get_user_drawings` | Draws on your chart (lines, markers, interval/range/currency changes); reads what you drew |
+| `list_paper_accounts` / `get_paper_account` | Your virtual portfolios, one line each; one in detail |
+| `rank_stocks` | Ranks one market's assets by one of the app's own measures: `composite`, `model`, `momentum`, `low_volatility`, `liquidity`, `news`. The composite is an untested summary score, not a backtested model, and the assistant says so |
+| `propose_paper_portfolio` | Plans a new virtual portfolio (weights or equal weight, an optional cash reserve). A weight of 0 leaves a symbol out; more than 30 positions are cut to the first 30 with a warning |
+| `propose_paper_orders` | Plans trades in a portfolio you have: exactly one of `orders`, `targets` or `equalize`. A target weight of 0 closes the position; a negative weight is refused |
+| `propose_paper_change` | Plans resetting or deleting a portfolio |
+| `propose_alerts` | Plans several new alerts and / or deleting alerts (`delete_ids`, `delete_all`) |
+| `open_app_page` | Takes you to a page of the app; changes nothing |
+| `create_alert` / `list_alerts` | One alert at once ("THYAO 310'u geçerse haber ver"), at most one per turn; the list. There is no `delete_alert` tool any more: deleting goes through `propose_alerts` |
 
-Extras:
+Extras and limits:
 
 - **Chart screenshot:** the 📷 button attaches a screenshot of the chart to your next message, and Grok reads it visually (vision input).
-- **Alerts:** these are price, RSI or daily-change thresholds (table `alerts`). The bell in the top bar lists them. While the dashboard is open, it checks them every minute against Yahoo's delayed quote, then shows a toast and a browser notification when one fires.
-- **Model:** set with `XAI_AGENT_MODEL` (default `XAI_MODEL`, `grok-4.7`). Typical answers take 10–20 s.
+- **Alerts:** price, RSI or daily-change thresholds (table `alerts`). One rule for the form, the tool and the card (`AlertController::level`): a value is above zero, a change alert stores the size of the move (5 and -5 are both 5), and the ceilings are 1e9 for a price, 100 for RSI and 1000 % for a daily change. The bell in the top bar lists them. While the dashboard is open, it checks them every minute against Yahoo's delayed quote, then shows a toast and a browser notification when one fires.
+- **Isolation:** through the assistant a person reaches only their own portfolios and alerts, the app's owner included (`AgentPlans::own`). A refused plan answers with a plain Turkish `error` for the card and, separately, a `hint` for the model.
+- **Paper engine:** a TL portfolio cannot buy the dollar-priced series (`XAUUSD`, `XAGUSD`, `XPTUSD`, `XPDUSD`, `SPX`), by the form or by a plan; the refusal names the gram series. Indices and FX pairs remain buyable there.
+- **A tool must not be named like one of the provider's own:** the navigation tool is `open_app_page` because xAI's web search owns `open_page`, and a duplicate name makes the API reject the whole request.
+- **Model and cost:** set with `XAI_AGENT_MODEL` (default `XAI_MODEL`, `grok-4.7`). Typical answers take 10–25 s; a turn that needs several tools can take close to a minute. Every model step carries about 17.7k input tokens of prompt and tool definitions; a planning turn measured 35–63k. The API reports a cost only for searches, so spend is read from the token counts (one `[finsent] agent turn: …` line per turn in the PHP error log).
+- **Tested with real model calls on the development copy only.** Not exercised: a signed-in guest session, a database where the model basket exists (the assistant fell back to `rank_stocks`), image attachments, and the 12-second heartbeat behind Render's proxy.
+- **Tests:** `backend/tests/js/agent-md.test.js` and `agent-plan.test.js` (node), and the `assistant plans`, `alarms` and `assistant context` checks in `backend/tests/php/run.php`.
 
 ## Gold, FX and the index
 
-`python -m finsent.instruments` (DAG task `refresh_instruments`) loads the full Yahoo daily history of these instruments into `market_daily` with `source = 'instrument'`:
+`python -m finsent.instruments` (DAG task `refresh_instruments`; `finsent daily-prices --market instrument` on the always-on host) keeps the daily history of eleven instruments in `market_daily` with `source = 'instrument'`. It asks Yahoo's chart endpoint directly (no `yfinance`), writes finished sessions only and never a weekend-dated bar; a daily run upserts new days plus a 10-day tail, `--full` rewrites the whole history, and a new symbol gets its whole history on first sight.
 
 | Symbol | Instrument |
 |---|---|
-| `XAUUSD` | Ounce gold (GC=F), from 2000 |
-| `XAGUSD` | Ounce silver |
+| `XAUUSD` | Ounce gold (COMEX `GC=F`), from 2000 |
+| `XAGUSD` | Ounce silver (`SI=F`) |
+| `XPTUSD`, `XPDUSD` | Ounce platinum (NYMEX `PL=F`) and palladium (`PA=F`): added 2026-12-06 |
 | `USDTRY`, `EURTRY` | FX rates |
 | `XU100` | BIST 100 index |
-| `ALTIN`, `GUMUS` | Gram gold / silver in TL, derived as ounce × USD/TRY ÷ 31.1035 |
+| `ALTIN`, `GUMUS`, `PLATIN`, `PALADYUM` | Gram gold / silver / platinum / palladium in TL, derived as ounce × USD/TRY ÷ 31.1035 |
+
+Names shown in the app come from `MarketController::NAMES`. Things to know about the source:
+
+- **Bars are dated by the exchange's own time zone** (`world.parse_chart` reads `exchangeTimezoneName`). With the fixed offset used before, summer bars of futures and FX landed a day early; the rebuilt history matches the stored one (42,826 overlapping rows, prices within 1.7e-4 relative).
+- **A future's day runs from midnight to midnight in New York**, so the bar of a day is finished at 08:00 Istanbul time in winter and 07:00 in summer; the daily job therefore runs at 08:35, Tuesday to Saturday.
+- **Platinum and palladium mostly have a settlement price only** (about two thirds of the 2026 bars are one price), and their history is thinner than gold's. The chart draws such a series close to close and says so. They have prices and charts but **no forecast model**; the range forecast exists for gold and silver only.
+- **Ounce prices are futures prices**, about 15 minutes delayed when live, and can differ from spot by a few dollars.
+
+### The precious-metals page (`#/madenler`, `backend/public/assets/metals.js`)
+
+"Kıymetli madenler" in the sidebar, fed by `GET /api/metals` (daily closes, a kept answer) with the delayed live quotes of `GET /api/live?market=instrument` laid over it:
+
+- two rows of tiles (gram prices in TL with USD/TRY; ounce prices in USD with EUR/TRY) and a strip with the gold/silver and gold/platinum ratios;
+- a chart of the four metals indexed to 100 (1 month to 5 years), in gold, near-white, grey and copper: the project allows no blue or purple;
+- a "Sarrafiye" card: çeyrek, yarım, tam, Ata lira, 22-carat and fine gold, as **the value of the fine gold they contain** computed from gram gold and the Mint's weights (çeyrek 1.754 g, yarım 3.508 g, tam 7.016 g, Ata 7.216 g, 22 carat = 916 per mille). Workmanship and the jeweller's spread are not in it;
+- a sortable comparison table, the range forecast for gold and silver with its "no reliable direction signal" note, and a gold/silver ratio card;
+- a footer naming the sources and the delay, and "Yatırım tavsiyesi değildir".
+
+A forecast is shown with its age: when its `as_of` is one to five weekdays behind the last price day the card says which close it is from and dims the horizons that have passed; past five weekdays it is replaced by "Tahmin güncel değil" (`fcAge`, also on the stock direction card and the gold card).
 
 How they behave in the app:
 
 - **Charts:** every chart feature works on them. Gold trades round the clock, so its 4-hour candles are true 4-hour blocks.
 - **Intraday:** gram gold's intraday price and quote are derived from the ounce and USD/TRY on matching timestamps.
 - **Currency:** ounce prices default to USD.
-- **Excluded from equity-only views:** screens, breadth and movers.
-- **Gold analysis card:** on the gold pages (`/api/gold-analysis`). It shows returns over 1 month to 10 years for gram gold, ounce, USD, EUR, BIST 100, BIST in gold and BIST in USD. It also shows BIST 100 priced in grams of gold over time, the gold/silver ratio, and 1-year correlations and volatility.
-- **Market tiles:** the market page shows tiles with 3-month sparklines.
+- **Excluded from equity-only views:** screens, breadth and movers. `GET /api/symbols?market=bist` without `q` lists BIST stocks only; the search box finds the instruments through its own pinned list.
+- **Daily change of the gram series** includes the currency move (the previous close is scaled by the previous day's USD/TRY); before 2026-12-06 it showed the ounce's change alone.
+- **Gold analysis card:** on the gold pages (`/api/gold-analysis`). Silver, platinum and palladium pages show the same comparison with their own metal as the first column. It shows returns over 1 month to 10 years for gram gold, ounce, USD, EUR, BIST 100, BIST in gold and BIST in USD. It also shows BIST 100 priced in grams of gold over time, the gold/silver ratio, and 1-year correlations and volatility.
+- **Market tiles:** the market page shows five tiles with 3-month sparklines (platinum and palladium live on the metals page). Their one-year change is measured from the close a calendar year ago, the same definition as the metals page.
+- **Search:** the box in the top bar matches symbols, company names, instruments and pages of all three markets after folding Turkish letters, knows aliases (altın, gold, gümüş, dolar, usd, kur, euro, endeks, btc …), ranks equal matches by pinned instruments first and then traded value, and shows the live price where a page already holds it (`foldTr`, `SEARCH_EXTRA`, `SEARCH_PAGES`, `searchScore` in `app.js`; tests in `backend/tests/js/search.test.js`).
 
 ### Gold forecast (`finsent.gold_forecast`)
 
@@ -578,6 +666,40 @@ python -m venv .venv && .venv/Scripts/pip install -e "pipeline[test]"
 .venv/Scripts/python -m finsent.cli patterns --symbol ASELS --start 2025-09-01 --end 2025-11-21
 ```
 
+Commands added for the always-on host (each prints one JSON line; exit code 1 on an exception, 2 when a part failed or a source said to slow down). They write to the serving database named by `MYSQL_*`:
+
+| Command | What it does |
+|---|---|
+| `finsent live-prices --market bist\|us\|crypto\|instrument\|all [--dry-run]` | The latest delayed quotes into `market_live` |
+| `finsent daily-prices --market bist\|instrument\|crypto\|us\|all [--no-mark]` | Finished daily bars, adding only; a new data version only when a day was added |
+| `finsent kap-now [--day D] [--force]` | Today's KAP list, what is new scored and loaded |
+| `finsent kap-day [--day D] [--start S] [--fill-days N] [--no-texts] [--no-mark]` | A day's complete KAP pass; missed sessions before it as one list-only window |
+| `finsent social-now [--day D] [--symbols A,B] [--force]` | The X search for the day's watchlist (`FINSENT_SOCIAL_TOP_N` stocks) |
+| `finsent brief-now [--day D] [--force]` | The day's market brief |
+| `finsent host <job>` | A job of `scripts/server/finsent-job.sh`; `host status [--json]` is the table of `durum.sh`, `host check` tests the target and prints dates only, `host bootstrap --reprime` primes the lake again |
+| `finsent cloud-push --allow-drop --force` | The two overrides of the push guard (see [Sharing](#sharing-with-invited-people-paylasimbat-finsentauth)) |
+| `finsent cloud-feedback [--all] [--mark ID --status yeni\|okundu\|tamam] [--reply TEXT]` | Read, mark or answer what people wrote on the always-on copy, from its database |
+| `finsent seed --allow-remote`, `finsent reset-disclosures --allow-remote` | Both empty tables; they refuse a serving database that is not on this machine unless this flag is given |
+| `finsent funds-load --force` | Load the fund tables even when the local store would leave one clearly smaller (refused by default) |
+| `python -m finsent.instruments --full` | Rewrite the instruments' whole history |
+
+Tests: `cd pipeline && .venv/bin/python -m pytest tests -q -p no:cacheprovider` (246 tests on 2026-12-06). The suite drops every `FINSENT_*`, `MYSQL_*`, `XAI_*`, `ANTHROPIC_*`, `JARVIS_*` and `MLFLOW_*` variable of the calling shell before the first setting is read and refuses any connection to a non-loopback address, so it is safe to run in a shell that sourced `.env` or `scripts/server/env.sh`. `node --test 'backend/tests/js/*.test.js'` runs 106 tests; `php backend/tests/php/run.php` runs 45 checks.
+
+### Environment variables added on 2026-12-06
+
+All have working defaults; `.env.example` describes each.
+
+| Variable | Read by | Meaning |
+|---|---|---|
+| `MYSQL_TLS`, `MYSQL_SSL_CA`, `MYSQL_TIME_ZONE` | pipeline | A serving database reached over the internet: TLS with the certificate and host name checked (certifi's bundle unless a CA file is named); the session is put on the app's clock (+03:00) |
+| `FINSENT_LAKE_DIR` | pipeline | The lake is this folder instead of an S3 bucket |
+| `FINSENT_KAP_MARK_MINUTES` (60) | pipeline (`kap-now`) | The least time between two data versions left by `kap-now`. Each version makes the copy recompute its kept answers on the next visit |
+| `FINSENT_DATA_DIR`, `FINSENT_CLOUD_ENV`, `FINSENT_LOCAL_DB_HOST`, `FINSENT_LOCAL_DB_PORT`, `FINSENT_LOCAL_ALL_JOBS` | `scripts/server/` | Where the host keeps its data; the file `tidb-kur.sh` writes; the local target; whether every job runs on the local target |
+| `XAI_AGENT_EFFORT` (low), `XAI_AGENT_PLAN_EFFORT` (unset) | web app | Reasoning effort of the assistant, and of its planning turns. Measured once: `medium` for planning gave the same plans in 21–86 s against 10–16 s |
+| `FINSENT_LLM_EFFORT` (low) | web app and pipeline | Now also the reasoning effort of Grok's structured calls |
+
+`FINSENT_TARGET`, `FINSENT_STATUS_DIR` and, on the host, `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_TLS` are set by `scripts/server/env.sh` for each job and do not belong in `.env`. `XAI_AGENT_EFFORT` and `FINSENT_LLM_EFFORT` are in `render.yaml` with their defaults.
+
 ## API
 
 | Method & path | Description |
@@ -589,7 +711,10 @@ python -m venv .venv && .venv/Scripts/pip install -e "pipeline[test]"
 | `POST /api/giris/iste`, `GET /api/giris/durum`, `POST /api/giris/cik` | Sign-in by approval: ask to be let in (needs the invite code), what a waiting browser polls, sign out |
 | `GET /api/access`, `POST /api/access/requests/{id}`, `POST /api/access/people`, `POST /api/access/invite`, `POST /api/access/owner-link` | Owner: who waits and who is in, answer a request, take access back, a new invite code, a one-time sign-in link for the owner |
 | `GET /api/overview` | KPIs, label distribution, recent directional disclosures |
-| `GET /api/symbols?q=&market=bist\|crypto\|us` | Symbols of a market with last close (BIST: with disclosure sentiment) |
+| `GET /api/symbols?q=&market=bist\|crypto\|us` | Symbols of a market with last close (BIST: with disclosure sentiment and `volume_try`). Without `q` the BIST list holds stocks only (at most 1,000); with `q` it also finds instruments |
+| `GET /api/live?market=bist\|us\|crypto\|instrument[&symbols=A,B]` | The latest delayed quotes the always-on host wrote: `{market, as_of, day, session, delay_min, rows: [{symbol, price, prev_close, change_pct, day_high, day_low, volume, bar_time}]}`. Never a kept answer. An unknown market is a 400; a database without the table answers the same shape with `rows: []`; the handler sends no DDL |
+| `GET /api/metals` | The precious-metals page: `{as_of, symbols[], series{dates, SYM[]}, ratios{gold_silver, gold_platinum}, coins[], forecasts, ounce_grams}` from daily closes. A kept answer, warmed after each data version |
+| `GET /api/instruments`, `GET /api/gold-analysis` | The home page's instrument tiles; the comparison card of the gold pages |
 | `GET /api/markets` | The three markets: benchmark, currency, newest day, number of symbols |
 | `GET /api/world/{market}` | A crypto / US market on its newest day: benchmark series, breadth, movers, a row per asset with its returns |
 | `GET /api/world-scan` | The same measures in three markets (`scripts/world_scan.py --save`) |
@@ -629,7 +754,11 @@ python -m venv .venv && .venv/Scripts/pip install -e "pipeline[test]"
 | `GET /api/funds/stock/{symbol}` | The funds that hold a stock |
 | `GET /api/funds/founder/{key}` | A management company's funds and what they hold together |
 | `POST /api/funds/basket` `{items: [{code, weight}]}` | Look through a basket of funds: exposure, overlap, concentration, liquidity |
+| `POST /api/agent` | The assistant: an NDJSON stream of `status`, `tool`, `tool_done`, `chart`, `lab`, `plan`, `nav`, `answer` and `error` events |
+| `POST /api/agent/plan` `{tool, args}` | Prices one of the assistant's plans again for the card that is about to apply it. No model call, writes nothing; accepts only the four `propose_*` tools (anything else is a 400) and answers 409 with a Turkish reason when the plan is no longer possible |
+| `GET /api/alerts`, `POST /api/alerts`, `POST /api/alerts/{id}/delete`, `POST /api/alerts/check`, `POST /api/alerts/seen` | The visitor's alerts. A value outside the rule of its kind (zero or below, RSI above 100, a daily change above 1000 %, a price above 1e9, not a number) is a 400 |
 | `POST /api/paper` `{name, initial_cash, market}` | A paper portfolio of one market: `bist` (virtual TL), `crypto` or `us` (virtual USD) |
+| `POST /api/paper/{id}/order`, `POST /api/paper/{id}/reset`, `POST /api/paper/{id}/delete` | A virtual order, a reset, a delete. A TL portfolio's buy of a dollar-priced series is a 400 |
 | `POST /api/paper/{id}/link` `{strategy_id}` or `{model_basket: true}` | What a paper portfolio follows |
 
 ## Layout
@@ -640,9 +769,15 @@ finsent/
 ├── pipeline/           Python package `finsent` (+ tests/)
 ├── airflow/            Airflow image + DAGs (finsent_ingest, finsent_lakehouse)
 ├── databricks/         PySpark/Delta/MLflow jobs + Databricks Asset Bundle
-├── scripts/            sample-data generator
+├── scripts/            sample-data generator, research scripts
+│   ├── server/         the always-on host: env.sh, finsent-job.sh, crontab.txt, install-cron.sh, tidb-kur.sh, durum.sh
+│   └── brand/          icons.html: draws favicon.svg / favicon.ico / apple-touch-icon.png from the logo runtime
+├── deploy/render/      the image of the always-on copy (render.yaml at the root)
+├── docs/               notes and guides in Turkish (paylasim.md, sunucu.md, veri_kaynaklari.md, …)
 ├── data/samples/       generated sample disclosures
 └── docker-compose.yml
 ```
+
+**The logo.** A gold isometric F whose crossbar is a ribbon folded along the BIST 100's last 20 daily closes; the tile at its tip is today (green or red, breathing while the session is open). Without data it rests on a fixed line. The runtime is `backend/public/assets/brand-mark.js` (`BrandMark.render / mount / update / fromApi`); the ribbon is drawn from 40 px up, and 14, 16 and 22 px have their own pixel grids. It adds no polling: it uses what the pages already load. The inline copies in `app.html`, `giris.html` and `backend/src/Brand.php` (which also holds the table-cell version for mail) and the three icon files must be regenerated after a change to the drawing; `backend/tests/js/brand-mark.test.js` fails until the inline ones match. The static icons are served without sign-in, as all static files are: they hold art only.
 
 Nothing in this project is investment advice.
