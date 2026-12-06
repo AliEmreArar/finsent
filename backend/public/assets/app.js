@@ -1866,7 +1866,8 @@ const SEARCH_PINNED = Number.MAX_VALUE;
 // A symbol box that suggests as one types, by the symbol or by the company's name ("nvidia" -> NVDA, "turk hava" ->
 // THYAO), with the same matching as the top search. `list()` gives the rows offered ({symbol, title, keys, weight or
 // volume_try}); `onPick(symbol)` runs when one is chosen by click, Enter or Tab. Used by the pair and portfolio pages.
-function symbolPicker(input, box, list, onPick, max = 8) {
+// `empty()`, when given, gives the rows shown before anything is typed (the Binance page: the coins one holds).
+function symbolPicker(input, box, list, onPick, max = 8, empty = null) {
   let hits = [], hl = 0;
   const render = () => {
     box.innerHTML = hits.map((s, i) => `<a data-s="${esc(s.symbol)}" class="${i === hl ? 'hl' : ''}"><span class="sr-name"><b>${esc(s.symbol)}</b>${
@@ -1884,6 +1885,9 @@ function symbolPicker(input, box, list, onPick, max = 8) {
       const n = searchScore(q, foldTr(s.symbol), foldTr(title), s.keys || '');
       if (n >= 0) { seen.add(s.symbol); found.push([n, { symbol: s.symbol, title, weight: s.weight ?? (Number(s.volume_try) || 0) }]); }
     }
+    else if (empty) for (const s of empty() || []) {      // nothing typed yet: the rows the page offers first (e.g. what one holds)
+      if (s?.symbol && !seen.has(s.symbol)) { seen.add(s.symbol); found.push([0, { symbol: s.symbol, title: cleanTitle(s.title || ''), weight: s.weight || 0 }]); }
+    }
     hits = found.sort(searchOrder).slice(0, max).map(([, r]) => r);
     hl = 0;
     render();
@@ -1892,7 +1896,7 @@ function symbolPicker(input, box, list, onPick, max = 8) {
   input.setAttribute('autocomplete', 'off');
   input.setAttribute('spellcheck', 'false');
   input.addEventListener('input', find);
-  input.addEventListener('focus', () => { if (input.value.trim() && !hits.length) find(); });
+  input.addEventListener('focus', () => { if ((input.value.trim() || empty) && !hits.length) find(); });
   input.addEventListener('blur', () => setTimeout(() => { hits = []; render(); }, 120));
   input.addEventListener('keydown', (e) => {
     if (!hits.length) return;

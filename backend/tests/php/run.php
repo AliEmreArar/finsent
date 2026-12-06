@@ -1059,6 +1059,9 @@ check('vault: a secret opens only with its key and in its own place', function (
 
 check('binance: signature, steps, rules, fills and messages', function (): void {
     $B = \FinSent\Services\Binance::class;
+    // the order box's suggestions: coins with a USDT pair that has a price (a delisted pair answers 0)
+    eq(\FinSent\Controllers\ExchangeController::usdtBases(['BTCUSDT' => 90000.0, 'BCCUSDT' => 0.0, 'ETHBTC' => 0.03, 'WBTCUSDT' => 89000.0, 'USDT' => 1.0]),
+       ['BTC', 'WBTC']);
     // Binance's documented example (SIGNED endpoint security, HMAC)
     eq($B::sign('symbol=LTCBTC&side=BUY&type=LIMIT&timeInForce=GTC&quantity=1&price=0.1&recvWindow=5000&timestamp=1499827319559',
         'NhqPtmdSJYdKjVHjA7PZj4Mge3R5YNiP1e3UZjInClVN65XAbvqqM6A7H5fATj0j'), 'c8db56825ae71d6d79447849e617115f4a920fa2acdcab2b053c4b2838bd6b71');

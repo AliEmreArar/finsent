@@ -146,13 +146,15 @@ final class ExchangeController
                 }
             }
             try {
-                $prices = count($balances) > 1 ? $client->allPrices() : [];   // one request: a list of pairs fails whole if one is unknown
+                $prices = $client->allPrices();   // one request: a list of pairs fails whole if one is unknown
             } catch (BinanceError) {
                 $prices = [];
             }
             foreach ($balances as &$b) {
-                $px = $b['asset'] === 'USDT' ? 1.0 : ($prices[$b['asset'] . 'USDT'] ?? null);
+                $px = $b['asset'] === 'USDT' ? 1.0 : (($prices[$b['asset'] . 'USDT'] ?? 0.0) > 0 ? $prices[$b['asset'] . 'USDT'] : null);
+                $b['price'] = $px;
                 $b['usdt'] = $px !== null ? round(($b['free'] + $b['locked']) * $px, 2) : null;
+                $b['pair'] = $b['asset'] !== 'USDT' && $px !== null;      // it can be bought and sold against USDT here
             }
             unset($b);
             usort($balances, fn($x, $y) => ($y['usdt'] ?? -1) <=> ($x['usdt'] ?? -1));
@@ -160,14 +162,36 @@ final class ExchangeController
             self::fail($e);
         }
         Db::exec('UPDATE exchange_keys SET checked_at = CURRENT_TIMESTAMP WHERE id = ?', [(int) $row['id']]);
-        return ['network' => $row['network'], 'can_trade' => (bool) ($acct['canTrade'] ?? false), 'balances' => array_slice($balances, 0, 200),
-                'total_usdt' => round(array_sum(array_map(fn($b) => $b['usdt'] ?? 0, $balances)), 2)];
+        $usdt = 0.0;
+        foreach ($balances as $b) {
+            if ($b['asset'] === 'USDT') {
+                $usdt = $b['free'];
+            }
+        }
+        return ['network' => $row['network'], 'can_trade' => (bool) ($acct['canTrade'] ?? false), 'balances' => array_slice($balances, 0, 600),
+                'total_usdt' => round(array_sum(array_map(fn($b) => $b['usdt'] ?? 0, $balances)), 2), 'free_usdt' => $usdt,
+                'pairs' => self::usdtBases($prices)];
     }
 
     /**
-     * POST /api/exchange/order {network, symbol, side, quote_usdt | all}: a market order placed by hand. A buy is an
-     * amount of USDT; a sell is an amount of USDT, or the whole free balance of the coin ("all").
+     * The coins that have a USDT pair with a price on this network, for the order box's suggestions (pure; tested).
+     * A delisted pair still answers with a price of 0: it is left out.
+     * @param array<string,float> $prices symbol => last price
+     * @return list<string>
      */
+    public static function usdtBases(array $prices): array
+    {
+        $out = [];
+        foreach ($prices as $symbol => $px) {
+            $base = TradeBots::baseOf((string) $symbol);
+            if ($base !== null && $px > 0) {
+                $out[] = $base;
+            }
+        }
+        sort($out);
+        return $out;
+    }
+
     public static function order(): array
     {
         TradeBots::ensureTables();
@@ -207,6 +231,12 @@ final class ExchangeController
                 $qty = Binance::floorStep($free, (string) $rules['step']);
                 if ((float) $qty <= 0) {
                     throw new HttpError(400, "Hesapta satılacak serbest $base yok.");
+                }
+                $px = $client->prices([$symbol])[$symbol] ?? 0.0;
+                if ($px > 0 && (float) $qty * $px < (float) $rules['min_notional']) {
+                    throw new HttpError(400, "Serbest $base bakiyesinin değeri yaklaşık " . number_format((float) $qty * $px, 2, ',', '.')
+                        . ' USDT; Binance bu paritede en az ' . rtrim(rtrim(number_format((float) $rules['min_notional'], 2, '.', ''), '0'), '.')
+                        . ' USDT\'lik işlem kabul ediyor. Bu kadar küçük bakiye ("toz") satılamaz.');
                 }
             } elseif ($quote < (float) $rules['min_notional']) {
                 throw new HttpError(400, "$symbol için en küçük işlem tutarı " . rtrim(rtrim(number_format((float) $rules['min_notional'], 2, '.', ''), '0'), '.') . ' USDT.');
