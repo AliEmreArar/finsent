@@ -280,13 +280,16 @@ final class SignIn
         if ((int) $wrong['mine'] >= self::MAX_WRONG_CODES_PER_HOUR || (int) $wrong['n'] >= self::MAX_WRONG_CODES_ALL) {
             throw new HttpError(429, 'Çok fazla hatalı deneme oldu. Bir saat sonra yeniden dene.');
         }
-        if (!hash_equals(self::inviteCode(), self::normCode($invite))) {
+        $owner = in_array($email, Auth::ownerEmails(), true);
+        // an address the owner has already let in needs neither the invite code nor a new approval
+        // on another phone or computer: the owner is told by e-mail and can block it from Sistem
+        $trusted = !$owner && (Db::one('SELECT status FROM access_people WHERE email = ?', [$email])['status'] ?? '') === 'approved';
+        if (!$trusted && !hash_equals(self::inviteCode(), self::normCode($invite))) {
             Db::exec("INSERT INTO access_requests (email, name, kind, status, code, ip, expires_at) VALUES (?, ?, 'guest', 'refused', '000000', ?, NOW())",
                 [$email, $name !== '' ? $name : null, $ip]);
             throw new HttpError(403, 'Davet kodu geçersiz. Sana gönderilen bağlantıyı kullan.');
         }
-        $owner = in_array($email, Auth::ownerEmails(), true);
-        if (!$owner && $name === '') {
+        if (!$owner && !$trusted && $name === '') {
             throw new HttpError(400, 'Adını yaz: uygulamanın sahibi kimin istediğini görsün.');
         }
         if ((int) Db::one("SELECT COUNT(*) AS n FROM access_requests WHERE status <> 'refused' AND created_at > DATE_SUB(NOW(), INTERVAL 1 HOUR)")['n'] >= self::MAX_REQUESTS_PER_HOUR) {
@@ -302,7 +305,7 @@ final class SignIn
                 Db::exec("INSERT IGNORE INTO access_people (email, name, status) VALUES (?, ?, 'pending')", [$email, $name]);
             } elseif ($person['status'] === 'blocked') {
                 $blocked = true;                 // answered like anyone else, never shown to the owner again
-            } else {
+            } elseif ($name !== '') {
                 Db::exec('UPDATE access_people SET name = ? WHERE email = ?', [$name, $email]);
             }
             // a person waits with a few devices at most: the oldest request gives way
@@ -318,7 +321,7 @@ final class SignIn
         $kind = $owner ? 'owner' : 'guest';
         Db::exec('INSERT INTO access_requests (email, name, kind, status, code, device_hash, link_hash, device, ip, expires_at)
                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL ? MINUTE))',
-            [$email, $name !== '' ? $name : null, $kind, $blocked ? 'ignored' : 'pending', $code, hash('sha256', $device),
+            [$email, $name !== '' ? $name : null, $kind, $blocked ? 'ignored' : ($known ? 'approved' : 'pending'), $code, hash('sha256', $device),
              $blocked ? null : hash('sha256', $link), self::deviceLabel($client['agent']), $ip,
              $owner ? self::OWNER_LINK_MINUTES : self::REQUEST_DAYS * 1440]);
         $id = (int) Db::pdo()->lastInsertId();
@@ -326,7 +329,7 @@ final class SignIn
             self::notify($id, $email, $name, $kind, $code, self::deviceLabel($client['agent']), $ip, $link, $known);
         }
         // a blocked address is answered like anyone else and waits for an approval that never comes
-        return ['device' => $device, 'code' => $code, 'kind' => $kind];
+        return ['device' => $device, 'code' => $code, 'kind' => $kind, 'trusted' => $known && !$blocked];
     }
 
     /** Tells the owner by e-mail, unless mail is not set up or the day's or the person's share is used up. */
@@ -353,16 +356,23 @@ final class SignIn
             $text = "$lead\n\n$url\n\nİsteğin geldiği cihaz: $device ($ip)\nBu isteği sen yapmadıysan hiçbir şey yapma.";
             $to = [$email];
         } else {
-            $url = "$base/onay/$id.$link";
+            $url = $known ? "$base/#/sistem" : "$base/onay/$id.$link";
             $shown = self::showCode($code);
-            $subject = $known ? "FinSent: $name yeni bir cihazdan girmek istiyor (kod $shown)" : "FinSent: $name erişim istiyor (kod $shown)";
-            $lead = $known
-                ? 'Bu adres zaten içeride; istek yeni bir cihazdan geliyor. Adresi yazan kişinin gerçekten o olduğunu yalnızca kod gösterir: arkadaşına ekranındaki kodu sormadan onaylama.'
-                : 'Bağlantını kullanan biri uygulamaya girmek istiyor. Onaylarsan yalnızca bu cihaz içeri alınır.';
-            $facts = ['Ad' => $name, 'E-posta' => $email, 'Cihaz' => $device, 'Adres' => $ip, 'Doğrulama kodu' => $shown];
-            $html = Mailer::layout("$name erişim istiyor", $lead, $facts, 'İsteği aç', $url,
-                'Emin değilsen arkadaşına ekranındaki kodu sor: aynı kodu söylüyorsa bekleyen cihaz onundur. İstek ' . self::REQUEST_DAYS . ' gün bekler.');
-            $text = "$lead\n\nAd: $name\nE-posta: $email\nCihaz: $device\nAdres: $ip\nDoğrulama kodu: $shown\n\nOnaylamak ya da reddetmek için:\n$url";
+            if ($known) {
+                $subject = "FinSent: $name yeni bir cihazdan girdi";
+                $lead = 'Daha önce onayladığın bu adres yeni bir cihazdan giriş yaptı; onay beklemeden içeri alındı. Bu kişi o değilse Sistem sayfasından adresi engelle: o adresle açılmış bütün oturumlar hemen kapanır.';
+                $facts = ['Ad' => $name, 'E-posta' => $email, 'Cihaz' => $device, 'Adres' => $ip];
+                $html = Mailer::layout("$name yeni bir cihazdan girdi", $lead, $facts, 'Sistem sayfasını aç', $url,
+                    'Bir şey yapman gerekmiyor; yalnızca bilgin olsun diye gönderildi.');
+                $text = "$lead\n\nAd: $name\nE-posta: $email\nCihaz: $device\nAdres: $ip\n\nEngellemek için: $url";
+            } else {
+                $subject = "FinSent: $name erişim istiyor (kod $shown)";
+                $lead = 'Bağlantını kullanan biri uygulamaya girmek istiyor. Onaylarsan yalnızca bu cihaz içeri alınır.';
+                $facts = ['Ad' => $name, 'E-posta' => $email, 'Cihaz' => $device, 'Adres' => $ip, 'Doğrulama kodu' => $shown];
+                $html = Mailer::layout("$name erişim istiyor", $lead, $facts, 'İsteği aç', $url,
+                    'Emin değilsen arkadaşına ekranındaki kodu sor: aynı kodu söylüyorsa bekleyen cihaz onundur. İstek ' . self::REQUEST_DAYS . ' gün bekler.');
+                $text = "$lead\n\nAd: $name\nE-posta: $email\nCihaz: $device\nAdres: $ip\nDoğrulama kodu: $shown\n\nOnaylamak ya da reddetmek için:\n$url";
+            }
             $to = $owners;
         }
         $sent = false;

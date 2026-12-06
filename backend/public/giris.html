@@ -48,11 +48,11 @@
   <div class="card">
     <section id="ask">
       <h1>Giriş</h1>
-      <p class="sub">Bu uygulama yalnızca davet edilen kişilere açık. Adını ve e-postanı yaz; isteğin uygulamanın sahibine gider, onaylayınca bu cihazdan girebilirsin.</p>
+      <p class="sub">Bu uygulama yalnızca davet edilen kişilere açık. Adını ve e-postanı yaz; isteğin uygulamanın sahibine gider, onaylayınca girebilirsin. Daha önce onaylandıysan başka bir telefondan ya da bilgisayardan da beklemeden girersin.</p>
       <form id="form" novalidate>
         <label>Adın <input class="field" id="name" maxlength="60" autocomplete="name" required></label>
         <label>E-posta <input class="field" id="email" type="email" maxlength="190" autocomplete="email" inputmode="email" required></label>
-        <label id="invite-row">Davet kodu <input class="field" id="invite" maxlength="24" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required></label>
+        <label id="invite-row">Davet kodu <input class="field" id="invite" maxlength="24" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
         <div class="err" id="err" role="alert"></div>
         <button class="btn primary" type="submit" id="send">Erişim iste</button>
       </form>
@@ -123,7 +123,11 @@
     const body = { name: $('name').value.trim(), email: $('email').value.trim(), invite: $('invite').value.trim() };
     if (!body.email) { $('err').textContent = 'E-posta adresini yaz.'; return; }
     $('send').disabled = true;
-    try { waiting(await call('iste', body)); } catch (err) {
+    try {
+      const r = await call('iste', body);
+      if (r.status === 'approved') { location.replace('/'); return; }   // an address already let in
+      waiting(r);
+    } catch (err) {
       $('err').textContent = err.message;
       $('invite-row').hidden = false;          // a wrong or missing code: let them type it
     }

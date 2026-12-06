@@ -470,6 +470,12 @@ def approval_checks() -> None:
     check("each guest has their own things", s == 200 and r["accounts"] == [], r)
     s, r = mehmet.call("GET", f"/api/paper/{a1}")
     check("... and not each other's", s == 404, (s, r))
+    laptop = Browser()
+    s, r = laptop.call("POST", "/api/giris/iste", {"email": "Mehmet@SelfTest.example", "name": "", "invite": ""})
+    check("an approved address gets in from another device at once, with no invite code or approval",
+          s == 200 and r == {"status": "approved"} and laptop.call("GET", "/api/me")[0] == 200, (s, r))
+    s, acc = boss.call("GET", "/api/access")
+    check("... and nothing waits for the owner", not [x for x in acc["pending"] if x["email"] == "mehmet@selftest.example"], acc.get("pending"))
 
     # --- taking access back
     s, r = boss.call("POST", "/api/access/people", {"email": "ayse@selftest.example", "action": "block"})

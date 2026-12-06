@@ -26,6 +26,14 @@ final class AccessController
     {
         $b = Http::body();
         $r = SignIn::request((string) ($b['email'] ?? ''), (string) ($b['name'] ?? ''), (string) ($b['invite'] ?? ''), self::client());
+        if ($r['trusted']) {
+            // an address already let in: this device gets its session now, with no waiting
+            $s = SignIn::status($r['device']);
+            if (isset($s['session'])) {
+                self::cookie(SignIn::SESSION_COOKIE, $s['session'], SignIn::SESSION_DAYS * 86400);
+                return ['status' => 'approved'];
+            }
+        }
         self::cookie(SignIn::DEVICE_COOKIE, $r['device'], SignIn::REQUEST_DAYS * 86400);
         return ['status' => 'pending', 'code' => SignIn::showCode($r['code']), 'kind' => $r['kind']];
     }
@@ -191,8 +199,8 @@ final class AccessController
     }
 
     // ------------------------------------------------------------------ helpers
-    /** @return array{ip: string, agent: string} */
-    private static function client(): array
+    /** Where a request comes from (also asked by the job door, FinSent\JobToken). @return array{ip: string, agent: string} */
+    public static function client(): array
     {
         // behind Cloudflare the visitor's address comes in this header; elsewhere it is the proxy's, and the limits count per door
         $ip = (string) ($_SERVER['HTTP_CF_CONNECTING_IP'] ?? '');
