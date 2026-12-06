@@ -89,17 +89,30 @@ Saatler İstanbul saatidir. Her iş `scripts/server/finsent-job.sh <iş>` ile ç
 
 | İş | Ne zaman | Ne yapar | Yeni veri sürümü / ısıtma |
 |---|---|---|---|
-| `live-bist` | Hafta içi 10:00–18:30, 15 dakikada bir | BIST hisselerinin 15 dakika gecikmeli son fiyatı (`market_live`) | Yok |
+| `live-bist` | Hafta içi 10:00–18:45, 15 dakikada bir | BIST hisselerinin 15 dakika gecikmeli son fiyatı (`market_live`) | Yok |
 | `live-us` | Hafta içi 16:00–00:30, 15 dakikada bir | ABD hisseleri; New York kapalıysa istek atmadan çıkar | Yok |
 | `live-crypto` | Her gün, 15 dakikada bir | Binance'ten tek istekle 150 çift | Yok |
 | `live-instrument` | Hafta içi 15 dakikada bir, hafta sonu saatte bir | Ons ve gram madenler, dolar, euro, BIST 100 | Yok |
-| `kap-now` | Hafta içi 09:30–18:45 arası 15 dakikada bir; ayrıca 20:45, 22:15, 23:45 | Günün KAP listesi, yeni bildirimler, Grok puanı | En çok saatte bir, yalnızca yeni bildirim geldiyse; ısıtma yok |
-| `daily-bist` | Hafta içi 18:50 (ikinci deneme 20:40) | Biten seansın günlük çubukları ve endeksin kendi çubuğu | Yeni gün eklendiyse sürüm; ısıtmayı `evening` yapar |
-| `evening` | Hafta içi 19:10 (ikinci deneme 21:30) | Günün tam KAP geçişi (metinlerle), formasyonlar, aracı kurum dağılımı, X'te konuşulanlar (10 hisse), günün özeti | Bir sürüm, ardından ısıtma |
-| `daily-world` | Her gün 03:20 | Kripto ve ABD'nin bir önceki günü | Yeni gün eklendiyse sürüm ve ısıtma |
-| `daily-instrument` | Salı–cumartesi 08:35 | Madenlerin ve dövizin bir önceki günü | Yeni gün eklendiyse sürüm; ısıtmayı `morning` yapar |
-| `morning` | Salı–cumartesi 08:45 | Önceki seansın takası, aracı kurum dağılımı bir kez daha | Bir şey yazıldıysa sürüm ve ısıtma |
-| `bootstrap` | Elle | İlk hazırlık | – |
+| `kap-now` | Her gün 07:00–24:00 arası 15 dakikada bir, gece saatte bir (:10) | KAP listesi; yalnızca yeni bildirimler Grok'la puanlanır ve iki cümlelik Türkçe yorum alır | Yok: açık sayfalar yeni bildirimleri `/api/kap-live`'dan 3 dakikada bir kendileri alır |
+| `x-now` | Hafta içi 12:45 | X'te en çok konuşulan BIST hisseleri (tek Grok çağrısı, `social_trending`) | Borç bırakır |
+| `funds-returns` | Hafta içi 11:20 ve 19:40 | TEFAS getiri tablosu (tek istek), yalnızca değişen fonlar | Borç bırakır |
+| `daily-bist` | Hafta içi 18:50 (ikinci deneme 20:40) | Biten seansın günlük çubukları | Yeni gün eklendiyse sürüm |
+| `research` | Hafta içi 18:58 (ikinci deneme 20:50) | Yön tahmini ve fiyat aralıkları, model sepeti ve sıralama; 30 günden eski tahminleri siler | Borç bırakır |
+| `evening` | Hafta içi 19:10 (ikinci deneme 21:30) | Günün tam KAP geçişi, formasyonlar, aracı kurum dağılımı, X (keşif + ilk 5 hisseyi okuma), günün özeti | Bir sürüm (bekleyenler dahil), ardından ısıtma |
+| `follow` | Hafta içi 20:15 | Model sepetini izleyen sanal portföyleri kopyada sepete getirir (tek kullanımlık anahtarla) | Yok |
+| `funds-reports` | Salı–cumartesi 00:30 | KAP'taki yeni fon portföy raporları, OCR, saklama, fon ve ay başına ekleyerek yükleme | Borç bırakır |
+| `daily-world` | Her gün 03:20 | Kripto ve ABD'nin bir önceki günü | Bir sürüm (bekleyenler dahil), ısıtma |
+| `daily-instrument` | Salı–cumartesi 08:35 | Madenlerin ve dövizin bir önceki günü | Borç bırakır |
+| `gold` | Salı–cumartesi 08:40 | Altın ve gümüş tahmini (kendi HTTP istemcisiyle, yfinance yok) | Borç bırakır |
+| `morning` | Salı–cumartesi 08:45 | Önceki seansın takası, aracı kurum dağılımı bir kez daha | Bir sürüm (bekleyenler dahil), ısıtma |
+| `research-weekly` | Cumartesi 04:30 | Modeli yeniden eğitir, aralık ve altın çalışmaları, KAP konu çalışması (yalnızca BIST fiyatlarıyla) | Borç bırakır |
+| `watch` | Her saat :05 | Yazar işareti (heartbeat), günde bir eksik tabloları kurar, Sistem sayfasının "Veri tazeliği" raporu | Yok |
+| `bootstrap` | Elle | İlk hazırlık: tablolar, KAP dizini, yazar işareti | – |
+
+"Borç bırakır": iş kendi veri sürümünü bırakmaz, `host.mark_pending` ile bir sürüm borcu yazar;
+bir sonraki `evening`, `morning` ya da `daily-world` hepsi için **tek** sürüm bırakıp kopyayı ısıtır.
+Böylece bir hafta içi günü birkaç sürümle geçer (her sürüm saklanan cevapları boşaltır ve TiDB
+istek birimi harcar).
 
 Bilmen gerekenler:
 
@@ -122,97 +135,34 @@ Bilmen gerekenler:
   başına (Yahoo, Binance, KAP, takas servisi) ortak bir kilit vardır. Her işin bir süre sınırı
   vardır (canlı fiyatlar 2–5 dakika, `kap-now` 14 dakika, `daily-bist` 30 dakika, `daily-world`
   60 dakika, `evening` 90 dakika, `morning` 120 dakika).
-- **Bulut dosyası yokken** (hedef yerel veritabanı) cron'dan yalnızca fiyat işleri (`live-*`,
-  `daily-*`) çalışır; `kap-now`, `evening` ve `morning` "atlandı" yazıp çıkar (model çağrısı ve
-  KAP / takas isteği boşa gitmesin diye). `.env`'de `FINSENT_LOCAL_ALL_JOBS=1` hepsini çalıştırır.
-- **Bu sunucunun yapmadıkları.** Yön tahminleri, fiyat aralıkları, model sepeti, altın modeli,
-  fon raporları ve Spark işleri masaüstünde kalır; kopyaya oradan `cloud-push` ile gider. Masaüstü
-  uzun süre çalışmazsa tahmin kartları "Tahmin güncel değil" notuna döner (5 iş gününden eski
-  tahmin gösterilmez).
-
-### Durumu görmek
-
-```bash
-scripts/server/durum.sh          # tablo
-scripts/server/durum.sh --json   # aynı rakamlar, tek JSON
-```
-
-```
-FinSent sunucu işleri · hedef: yerel geliştirme veritabanı
-
-İş               Son çalışma         Süre  Sonuç        Not
-live-bist        12-06 03:01        11 sn  tamam        seans kapalı · 624 sembol · fiyat 12-04 18:00
-daily-bist       12-06 04:19         4 sn  tamam        yeni gün yok
-kap-now          12-06 04:18         0 sn  atlandı      atlandı: hedef yerel veritabanı: burada yalnız fiyat işleri çalışır
-...
-Verinin son günü (hedef veritabanında)
-BIST günlük              2026-12-04
-KAP bildirimi            2026-12-04 23:27
-...
-Zamanlayıcı: kurulu değil. Kurmak için: scripts/server/install-cron.sh
-```
-
-Sonuç sütunu: `tamam`, `HATA` (bir parça başarısız; verinin geri kalanı yine yazılmıştır),
-`ZAMAN AŞIMI`, `meşgul` (kaynağın kilidi süresinde boşalmadı), `atlandı` (iş bu hedef için değil).
-
-Dosyalar `~/finsent-data/` altındadır (başka yer için `.env`'de `FINSENT_DATA_DIR`):
-
-| Klasör | İçinde |
-|---|---|
-| `market/` | `bist_model_ready.db`, `bist_updates.db`, `world.db`, `takas.db`, `akd.db`, `funds.db` |
-| `lake/` | Ham ve işlenmiş dosyalar (S3 yerine klasör), `state/kap_dedup_index.json`, `state/host.json` |
-| `logs/` | `<iş>.log` (5 MB'ı geçince `<iş>.log.1` olur, bir öncekisi silinir) |
-| `status/` | `<iş>.json`: başlangıç, bitiş, süre, çıkış kodu, tek satırlık özet |
-| `locks/` | Kilit dosyaları |
-
-Yeni yazılan dosyalar yalnızca senin hesabınca okunur (`umask 077`).
-
-### Elle çalıştırmak
-
-```bash
-scripts/server/finsent-job.sh live-bist      # bir işi şimdi çalıştır (cron'la aynı kilit ve kayıt)
-scripts/server/finsent-job.sh evening --if-not-done
-
-# tek tek komutlar (önce ortam):
-cd pipeline && . ../scripts/server/env.sh
-.venv/bin/python -m finsent.cli live-prices --market all --dry-run   # çek ve göster, hiçbir şey kaydetme
-.venv/bin/python -m finsent.cli daily-prices --market bist
-.venv/bin/python -m finsent.cli kap-day --day 2026-12-04              # bir günün tam geçişi
-.venv/bin/python -m finsent.cli kap-day --start 2026-11-30 --day 2026-12-04   # kaçan günler: tek pencere, yalnızca liste
-.venv/bin/python -m finsent.cli social-now --symbols THYAO,GARAN
-.venv/bin/python -m finsent.cli brief-now
-.venv/bin/python -m finsent.cli host check      # hedefe ulaşılıyor mu, içinde ne var (yalnızca tarihler)
-```
-
-**Dikkat:** `env.sh` okunmuş bir kabukta `MYSQL_*` değerleri bulut veritabanını gösterir. `finsent
-seed` ve `finsent reset-disclosures` böyle bir kabukta çalışmayı reddeder (tabloları boşaltırlar);
-`--allow-remote` bu korumayı bilerek kaldırır. `finsent cloud-push` bu sunucuda hiç çalıştırılmaz.
+- **Bulut dosyası yokken** (hedef yerel veritabanı) cron'dan yalnızca ücretsiz işler çalışır
+  (`live-*`, `daily-*`, `research`, `research-weekly`, `gold`, `watch`); `kap-now`, `evening`,
+  `morning`, `x-now`, `funds-*` ve `follow` "atlandı" yazıp çıkar. `.env`'de
+  `FINSENT_LOCAL_ALL_JOBS=1` hepsini çalıştırır.
+- **X harcaması.** Zamanlanmış X işleri ve sayfadaki "Şimdi ara" düğmesi günlük ortak bir dolar
+  sınırını paylaşır (`FINSENT_SOCIAL_DAILY_USD`, varsayılan 3; misafirler en çok yarısını
+  kullanır). Harcama `social_spend` tablosunda tutulur.
+- **Tek yazar.** Bu sunucu kopyanın veritabanına `app_settings.writer` işaretini bırakır ve `watch`
+  her saat yeniler. Başka bir makinenin `finsent cloud-push`'u işaret 3 günden tazeyse reddedilir
+  (`--force` ile geçilir). Eski kodla çalışan bir masaüstü işareti okumaz: onun push'unu elle kapatmak
+  gerekir (aşağıda).
 
 ## Masaüstü bilgisayar ne yapmalı
 
-Masaüstündeki günlük akışın son adımı (`cloud_push`) eskisi gibi çalışmaya devam ederse iki yazar
-olur: masaüstü, parmak izi değişen her ayı **kendi satırlarıyla** yeniden yazar. Bu sunucunun
-eklediği ama masaüstünde olmayan satırlar (yeni maden kodları, masaüstünün kapalı olduğu günler,
-gece gelen bildirimler) o ayda silinir; sunucu bir sonraki koşusunda fiyatları (son 45 günün eksik
-günleri), akşam geçişinde de son 10 günün bildirimlerini geri yazar. Arada saatler süren bir boşluk
-olur. Seçenekler:
+Artık **kopyanın tek yazarı bu sunucudur**: fiyatlar, KAP, X, takas, aracı kurum dağılımı, tahminler,
+model sepeti, altın tahmini, fonlar ve çalışmalar buradan yazılır. Masaüstünün push'u kapatılmalıdır:
 
-1. **Masaüstünü bu sürüme güncelle** (`git pull`, sonra `docker compose build airflow && docker
-   compose up -d airflow`). O zaman masaüstü de aynı kaynaklardan aynı günleri üretir, fark
-   küçülür; eksilen bir parçayı göndermek yerine bekletir ve `cloud_push` görevi kırmızıya döner
-   (aşağıda). Tahminler, model sepeti ve fonlar kopyaya gitmeye devam eder.
-2. **Masaüstünün `cloud_push` görevini durdur** (`.env`'den `FINSENT_CLOUD_DB_HOST`'u boşalt, sonra
-   `docker compose up -d airflow`; görev ayar yokken atlar).
-   En basiti; ama tahminler, model sepeti, fonlar ve altın modeli kopyada o günden sonra
-   yenilenmez. Bunları elle göndermek için: `finsent cloud-push --tables forecasts,model_scores,…`
-   (önce `--dry-run`).
+1. Masaüstündeki `.env`'de `FINSENT_CLOUD_DB_HOST=` satırının başına `#` koy.
+2. `docker compose up -d` (ayarı değişen kaplar yeniden kurulur; veri silinmez).
 
-Karar kullanıcıdadır; ikisi de TiDB'ye karşı denenmedi.
+Bundan sonra masaüstündeki DAG çalışsa bile `cloud_push` adımı "skipped" der. Masaüstü bu sürüme
+güncellenirse (`git pull` ve imajı yeniden kurmak) push, sunucunun yazar işaretini görüp kendiliğinden
+reddeder. Push'u yeniden açmak yalnızca bu sunucu kalıcı olarak kapatılırsa anlamlıdır.
 
-İsteğe bağlı: masaüstündeki `data/market/takas.db`, `akd.db` ve `funds.db` dosyalarını bu
-sunucuda `~/finsent-data/market/` altına kopyalamak. Buradaki depolar gençtir (birkaç seans);
-aracı kurum dağılımının 21 ve 63 seanslık pencereleri ve fon tabloları, yerel depo onları yeniden
-kurabilecek kadar dolana dek kopyada **olduğu gibi bırakılır** (silinmez, ama yenilenmez).
+Bir kerelik geçmiş: aracı kurum dağılımı (2026-08-28'den beri), takas (27 ve 30 Kasım) ve Kasım fon
+raporlarının bir kısmı 2026-12-06'da bu sunucunun depolarına indirildi; kalan Kasım raporlarını gece
+`funds-reports` tamamlar. Masaüstündeki `funds.db`, `akd.db`, `takas.db` dosyalarını buraya kopyalamak
+artık gerekmiyor; kopyalanırsa daha eski aylar da buradan yeniden kurulabilir.
 
 ## Sorun giderme
 
