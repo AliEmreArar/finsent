@@ -154,7 +154,7 @@ final class BasketFollow
         $basket = [];
         foreach ($p['basket'] as $r) {
             $sym = strtoupper((string) ($r['symbol'] ?? ''));
-            if (preg_match('/^[A-Z0-9]{2,12}$/', $sym)) {
+            if (preg_match('/^[A-Z0-9]{1,12}$/', $sym)) {
                 $basket[] = $sym;
             }
         }

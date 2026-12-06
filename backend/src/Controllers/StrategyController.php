@@ -34,7 +34,7 @@ final class StrategyController
             if ($s === '') {
                 continue;
             }
-            if (!preg_match('/^[A-Z0-9]{2,12}$/', $s)) {
+            if (!preg_match('/^[A-Z0-9]{1,12}$/', $s)) {
                 throw new HttpError(400, "geçersiz sembol: $s");
             }
             $out[$s] = true;
@@ -106,7 +106,7 @@ final class StrategyController
 
         $benchmark = null;
         $bmSym = strtoupper(Http::query('benchmark', $bench));
-        if ($bmSym !== 'NONE' && preg_match('/^[A-Z0-9]{2,12}$/', $bmSym)) {
+        if ($bmSym !== 'NONE' && preg_match('/^[A-Z0-9]{1,12}$/', $bmSym)) {
             try {
                 $b = MarketController::loadBars($bmSym, '1d', 'all', $currency, $warmFrom, $to)['bars'];
                 if ($b) {
@@ -240,7 +240,7 @@ final class StrategyController
         }
         $symbols = [];
         foreach ((array) ($b['symbols'] ?? []) as $s) {
-            if (is_string($s) && preg_match('/^[A-Z0-9]{2,12}$/', strtoupper($s))) {
+            if (is_string($s) && preg_match('/^[A-Z0-9]{1,12}$/', strtoupper($s))) {
                 $symbols[] = strtoupper($s);
             }
         }

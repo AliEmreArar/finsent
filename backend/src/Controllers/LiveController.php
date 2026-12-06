@@ -35,7 +35,7 @@ final class LiveController
         $symbols = [];
         foreach (explode(',', (string) Http::query('symbols', '')) as $s) {
             $s = strtoupper(trim($s));
-            if ($s !== '' && preg_match('/^[A-Z0-9]{2,12}$/', $s) && count($symbols) < 200) {
+            if ($s !== '' && preg_match('/^[A-Z0-9]{1,12}$/', $s) && count($symbols) < 200) {
                 $symbols[$s] = true;
             }
         }

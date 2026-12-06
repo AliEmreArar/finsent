@@ -84,7 +84,7 @@ final class Http
     public static function symbol(string $value): string
     {
         $s = strtoupper(trim($value));
-        if (!preg_match('/^[A-Z0-9]{2,12}$/', $s)) {
+        if (!preg_match('/^[A-Z0-9]{1,12}$/', $s)) {
             throw new HttpError(400, 'invalid symbol');
         }
         return $s;

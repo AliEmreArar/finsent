@@ -56,7 +56,7 @@ final class AgentPlans
         $s = strtoupper(strtr(trim($s), ['İ' => 'I', 'ı' => 'I', 'Ş' => 'S', 'ş' => 'S', 'Ğ' => 'G', 'ğ' => 'G', 'Ü' => 'U', 'ü' => 'U',
                                          'Ö' => 'O', 'ö' => 'O', 'Ç' => 'C', 'ç' => 'C']));
         $s = (string) preg_replace('/\.IS$/', '', $s);
-        return preg_match('/^[A-Z0-9]{2,12}$/', $s) ? $s : null;
+        return preg_match('/^[A-Z0-9]{1,12}$/', $s) ? $s : null;
     }
 
     /**

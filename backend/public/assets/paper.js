@@ -203,16 +203,12 @@
       }, 250);
     };
     const pick = (s) => { sym = s; input.value = s; res.classList.remove('open'); quick(); preview(); };
-    input.oninput = () => {
-      const q = input.value.trim().toUpperCase();
-      sym = q;
-      const extra = a.market === 'bist' ? [{ symbol: 'ALTIN', title: 'Gram altın' }, { symbol: 'USDTRY', title: 'Dolar/TL' }, { symbol: 'EURTRY', title: 'Euro/TL' }] : [];
-      const hits = q ? [...extra, ...symsList()].filter((s) => s.symbol.startsWith(q)).slice(0, 7) : [];
-      res.innerHTML = hits.map((s) => `<a data-s="${esc(s.symbol)}"><span><b>${esc(s.symbol)}</b> <span class="muted small">${esc((s.title || '').slice(0, 34))}</span></span></a>`).join('');
-      res.classList.toggle('open', hits.length > 0);
-      $$('a', res).forEach((x) => (x.onmousedown = (e) => { e.preventDefault(); pick(x.dataset.s); }));
-      quick(); preview();
-    };
+    // suggestions by symbol or by name ("nvidia" -> NVDA), matched as the top search matches them
+    const pinned = Number.MAX_VALUE;
+    const extra = a.market === 'bist' ? [{ symbol: 'ALTIN', title: 'Gram altın', keys: 'altin gram', weight: pinned },
+      { symbol: 'USDTRY', title: 'Dolar/TL', keys: 'dolar usd', weight: pinned }, { symbol: 'EURTRY', title: 'Euro/TL', keys: 'euro eur avro', weight: pinned }] : [];
+    window.symbolPicker(input, res, () => [...extra, ...symsList()], pick, 7);
+    input.addEventListener('input', () => { sym = input.value.trim().toUpperCase(); quick(); preview(); });
     input.onblur = () => setTimeout(() => res.classList.remove('open'), 120);
     $$('#pp-side button').forEach((b) => (b.onclick = () => { side = b.dataset.v; segSet('pp-side', side); quick(); preview(); }));
     $$('#pp-mode button').forEach((b) => (b.onclick = () => { mode = b.dataset.v; segSet('pp-mode', mode); $('#pp-qty').placeholder = mode === 'amount' ? '10000' : '100'; preview(); }));

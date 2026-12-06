@@ -305,7 +305,7 @@ TXT . self::LANGUAGE;
         $syms = [];
         foreach ((array) ($out['symbols'] ?? []) as $s) {
             $s = strtoupper(trim(str_replace('.IS', '', (string) $s)));
-            if (preg_match('/^[A-Z0-9]{2,12}$/', $s)) {
+            if (preg_match('/^[A-Z0-9]{1,12}$/', $s)) {
                 $syms[] = $s;
             }
         }

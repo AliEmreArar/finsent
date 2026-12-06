@@ -1368,8 +1368,8 @@ async function pagePair(v, a, b) {
   a = (a || 'PGSUS').toUpperCase(); b = (b || 'THYAO').toUpperCase();
   v.innerHTML = `
     <div class="page-head"><div><h1>Çift analizi</h1><div class="sub">İki hisse birlikte nasıl hareket ediyor, biri diğerini takip ediyor mu, bundan para kazanılır mı?</div></div>
-      <div class="toolbar" style="margin:0"><input class="field" id="p-a" value="${esc(a)}" style="width:96px"><span class="muted">vs</span>
-        <input class="field" id="p-b" value="${esc(b)}" style="width:96px"><button class="btn" id="p-go">Karşılaştır</button>
+      <div class="toolbar" style="margin:0"><span class="pick"><input class="field" id="p-a" value="${esc(a)}" placeholder="Sembol ya da ad" style="width:140px"><div class="search-results" id="p-a-res"></div></span><span class="muted">vs</span>
+        <span class="pick"><input class="field" id="p-b" value="${esc(b)}" placeholder="Sembol ya da ad" style="width:140px"><div class="search-results" id="p-b-res"></div></span><button class="btn" id="p-go">Karşılaştır</button>
         <div class="seg" id="p-range">${['1y:1Y', '3y:3Y', '5y:5Y', 'all:Tümü'].map((x) => { const [k, l] = x.split(':'); return `<button data-r="${k}" class="${k === '3y' ? 'on' : ''}">${l}</button>`; }).join('')}</div></div></div>
     <div class="stats reveal" id="p-stats">${'<div class="stat"><div class="skeleton" style="height:38px"></div></div>'.repeat(4)}</div>
     <div class="grid g-hero" style="margin-top:16px">
@@ -1379,7 +1379,12 @@ async function pagePair(v, a, b) {
         <p class="note" id="p-z-note" style="margin:10px 0 0"></p></div>
     </div>
     <div id="p-research"></div>`;
-  $('#p-go').onclick = () => { location.hash = `#/cift/${$('#p-a').value.trim().toUpperCase()}/${$('#p-b').value.trim().toUpperCase()}`; };
+  const go = () => { location.hash = `#/cift/${$('#p-a').value.trim().toUpperCase()}/${$('#p-b').value.trim().toUpperCase()}`; };
+  $('#p-go').onclick = go;
+  // both boxes suggest from the selected market's list (and gold, FX and the index on Borsa İstanbul), by symbol or by name
+  const pairList = () => [...(MARKET === 'bist' ? SEARCH_EXTRA.filter((x) => !x.needs || x.needs === 'metals').map((x) => ({ ...x, weight: SEARCH_PINNED })) : []), ...SYMBOLS];
+  symbolPicker($('#p-a'), $('#p-a-res'), pairList, () => $('#p-b').focus());
+  symbolPicker($('#p-b'), $('#p-b-res'), pairList, go);
   let range = '3y';
   const load = async () => {
     let d;
@@ -1583,7 +1588,7 @@ async function pageNewsFeed(v, says = () => {}) {
       $('#n-more').style.display = offset < r.total ? '' : 'none';
       // the rows that arrived after this kept list go on top of it, with the same filters
       const filtered = want.label || want.q;
-      const how = { symbol: /^[A-Z0-9]{2,12}$/.test(want.symbol) ? want.symbol : '', limit: 100, fits: filtered || want.symbol ? (d) => KapMerge.fits(d, want) : null };
+      const how = { symbol: /^[A-Z0-9]{1,12}$/.test(want.symbol) ? want.symbol : '', limit: 100, fits: filtered || want.symbol ? (d) => KapMerge.fits(d, want) : null };
       if (!reset) live.more(items);
       else if (live) live.set(r.items, how);
       else live = KapLive.follow({ box: () => $('#n-list'), items: r.items, ...how, onLook(f) { count(f); says(f); } });
@@ -1858,6 +1863,47 @@ function searchScore(q, sym, title, keys) {
 // stock. "is bankasi" is in the name of three shares; the one people mean is the one that trades.
 const searchOrder = (a, b) => a[0] - b[0] || (b[1].weight || 0) - (a[1].weight || 0);
 const SEARCH_PINNED = Number.MAX_VALUE;
+// A symbol box that suggests as one types, by the symbol or by the company's name ("nvidia" -> NVDA, "turk hava" ->
+// THYAO), with the same matching as the top search. `list()` gives the rows offered ({symbol, title, keys, weight or
+// volume_try}); `onPick(symbol)` runs when one is chosen by click, Enter or Tab. Used by the pair and portfolio pages.
+function symbolPicker(input, box, list, onPick, max = 8) {
+  let hits = [], hl = 0;
+  const render = () => {
+    box.innerHTML = hits.map((s, i) => `<a data-s="${esc(s.symbol)}" class="${i === hl ? 'hl' : ''}"><span class="sr-name"><b>${esc(s.symbol)}</b>${
+      s.title ? `<span class="muted small">${esc(s.title)}</span>` : ''}</span></a>`).join('');
+    box.classList.toggle('open', hits.length > 0);
+    $$('a', box).forEach((x) => (x.onmousedown = (e) => { e.preventDefault(); pick(x.dataset.s); }));
+    box.querySelector('a.hl')?.scrollIntoView({ block: 'nearest' });
+  };
+  const find = () => {
+    const q = foldTr(input.value.trim());
+    const seen = new Set(), found = [];
+    if (q) for (const s of list() || []) {
+      if (!s?.symbol || seen.has(s.symbol)) continue;
+      const title = cleanTitle(s.title || '');
+      const n = searchScore(q, foldTr(s.symbol), foldTr(title), s.keys || '');
+      if (n >= 0) { seen.add(s.symbol); found.push([n, { symbol: s.symbol, title, weight: s.weight ?? (Number(s.volume_try) || 0) }]); }
+    }
+    hits = found.sort(searchOrder).slice(0, max).map(([, r]) => r);
+    hl = 0;
+    render();
+  };
+  const pick = (sym) => { input.value = sym; hits = []; render(); onPick?.(sym); };
+  input.setAttribute('autocomplete', 'off');
+  input.setAttribute('spellcheck', 'false');
+  input.addEventListener('input', find);
+  input.addEventListener('focus', () => { if (input.value.trim() && !hits.length) find(); });
+  input.addEventListener('blur', () => setTimeout(() => { hits = []; render(); }, 120));
+  input.addEventListener('keydown', (e) => {
+    if (!hits.length) return;
+    if (e.key === 'ArrowDown') { hl = Math.min(hl + 1, hits.length - 1); render(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { hl = Math.max(hl - 1, 0); render(); e.preventDefault(); }
+    else if (e.key === 'Enter' || (e.key === 'Tab' && input.value.trim())) { pick(hits[hl].symbol); if (e.key === 'Enter') e.preventDefault(); }
+    else if (e.key === 'Escape') { hits = []; render(); }
+  });
+  return { refresh: find };
+}
+if (typeof window !== 'undefined') window.symbolPicker = symbolPicker;   // the portfolio page (paper.js) uses it too
 // Where the results box sits (viewport x and width). It is as wide as its rows need (`want`), not as narrow as the
 // input happens to be on a phone or beside the assistant, and it stays inside the top bar, `edge` in from each side.
 function searchBox(inputLeft, inputWidth, barLeft, barRight, want = 420, edge = 12) {

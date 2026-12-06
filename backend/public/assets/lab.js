@@ -203,7 +203,7 @@
     const h = window.__labHandoff;
     if (!h || !h.description) return;
     window.__labHandoff = null;
-    const syms = (h.symbols || []).map((s) => String(s).toUpperCase().replace('.IS', '')).filter((s) => /^[A-Z0-9]{2,12}$/.test(s));
+    const syms = (h.symbols || []).map((s) => String(s).toUpperCase().replace('.IS', '')).filter((s) => /^[A-Z0-9]{1,12}$/.test(s));
     if (syms.length) { S.config.symbols = syms.slice(0, 40); renderSymbols(); }
     const okDate = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
     if (okDate(h.from)) { S.config.from = h.from; $('#lab-from').value = h.from; }
@@ -465,7 +465,7 @@
     input.onblur = () => setTimeout(() => { hits = []; renderHits(); }, 100);
     function addSym(s) {
       s = String(s || '').toUpperCase().replace('.IS', '').trim();
-      if (!/^[A-Z0-9]{2,12}$/.test(s)) return;
+      if (!/^[A-Z0-9]{1,12}$/.test(s)) return;
       if (!S.config.symbols.includes(s)) S.config.symbols.push(s);
       input.value = ''; hits = []; renderHits(); renderSymbols(); saveDraft();
     }
@@ -1112,7 +1112,7 @@
       if (doc.format !== 'finsent-strategy' || typeof doc.code !== 'string') { toast('Tanınmayan dosya biçimi'); return; }
       S = { ...defaultState(), name: String(doc.name || 'İçe aktarılan strateji').slice(0, 120), prompt: String(doc.prompt || ''), code: doc.code, chat: [],
         config: { ...defaultState().config, ...(doc.config && typeof doc.config === 'object' ? doc.config : {}) } };
-      S.config.symbols = (Array.isArray(S.config.symbols) ? S.config.symbols : []).map(String).filter((x) => /^[A-Z0-9]{2,12}$/.test(x)).slice(0, 40);
+      S.config.symbols = (Array.isArray(S.config.symbols) ? S.config.symbols : []).map(String).filter((x) => /^[A-Z0-9]{1,12}$/.test(x)).slice(0, 40);
     } else {
       S.id = null; S.code = text; S.name = file.name.replace(/\.(js|txt)$/i, '');
     }

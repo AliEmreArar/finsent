@@ -639,7 +639,7 @@ final class AgentTools
     private static function symbol(string $s): string
     {
         $s = strtoupper(trim(str_replace('.IS', '', $s)));
-        if (!preg_match('/^[A-Z0-9]{2,12}$/', $s)) {            // a coin pair can be twelve characters (1000SHIBUSDT)
+        if (!preg_match('/^[A-Z0-9]{1,12}$/', $s)) {            // a coin pair can be twelve characters (1000SHIBUSDT)
             throw new HttpError(400, "geçersiz sembol: $s");
         }
         return $s;
