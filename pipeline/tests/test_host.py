@@ -105,17 +105,6 @@ def test_a_day_has_its_complete_pass_only_once_a_pass_ran_after_it_ended():
     assert host.passes_done(set(), mon, mon, today=tue) == {"2026-12-07"}                    # a day the stores do not know as a session yet
 
 
-def test_a_new_data_version_at_most_once_an_hour_and_never_forgotten():
-    now = datetime(2026, 12, 7, 8, 0, 0)                                       # UTC, as the version is
-    assert host.mark_due(False, False, "20261207073000", now) == (False, False)            # nothing arrived
-    assert host.mark_due(True, False, "20261207065900", now) == (True, False)              # the last one is an hour old
-    assert host.mark_due(True, False, "20261207073000", now) == (False, True)              # too soon: owed
-    assert host.mark_due(False, True, "20261207073000", now) == (False, True)              # still owed
-    assert host.mark_due(False, True, "20261207070000", now) == (True, False)              # paid, an hour after the last
-    assert host.mark_due(True, False, None, now) == (True, False) and host.mark_due(True, False, "not a time", now) == (True, False)
-    assert host.mark_due(True, False, "20261207073000", now, minutes=0) == (True, False)
-
-
 def test_patterns_are_sent_for_the_days_the_serving_database_lacks():
     assert host.patterns_to_send({"2026-12-03": 70, "2026-12-04": 64}, {"2026-12-03": 70}) == ["2026-12-04"]
     assert host.patterns_to_send({"2026-12-03": 70}, {"2026-12-03": 12}) == ["2026-12-03"]
@@ -139,6 +128,8 @@ def world(tmp_path, monkeypatch):
     db = Serving(DDL)
     monkeypatch.setattr(mysql_sink, "connect", db.connect)
     monkeypatch.setattr(lake_rebuild, "connect", db.connect)
+    monkeypatch.setattr(host, "ensure_schema", lambda conn: {"tables": 12, "created": []})     # its own test is in test_host_core.py
+    monkeypatch.setenv("FINSENT_WRITER_NAME", "sunucu")
     mk = make_market(symbols=("ASELS", "THYAO", "GARAN"), start="2025-06-02", days=140)
     monkeypatch.setattr("finsent.market.extract_market", lambda s, a, b, symbols=None: mk[(mk.trade_date >= a) & (mk.trade_date <= b)])
     monkeypatch.setattr("finsent.market.list_symbols", lambda s: None)
@@ -212,25 +203,7 @@ def test_what_the_target_already_holds_is_not_fetched_or_scored_again(world):
     assert db.rows("SELECT COUNT(*) FROM disclosure_sentiment") == [(0,)]
 
 
-def test_kap_now_loads_what_is_new_and_marks_at_most_once_an_hour(world):
-    settings, db, n = world
-    host.bootstrap(settings, now=NOW)
-    out = host.kap_now(settings, D2, now=NOW, force=True)
-    assert out["new"] > 0 and out["scored"] == out["new"] == out["loaded"] and out["provider"] == "lexicon"
-    assert db.rows("SELECT COUNT(*) FROM disclosures WHERE published_at >= '2025-11-19'") == [(out["new"],)]
-    assert db.rows("SELECT COUNT(*) FROM event_returns") == [(out["new"],)]
-    first = out["data_version"]
-    assert first == cloud.setting(db, cloud.VERSION_KEY)
-    # a second arrival minutes later is loaded, but the version waits; nothing is forgotten
-    out = host.kap_now(settings, D3, now=NOW, force=True)
-    assert out["new"] > 0 and "data_version" not in out and cloud.setting(db, cloud.VERSION_KEY) == first
-    assert host.load_state(Lake(settings))["mark_pending"] is True
-    # the evening leaves the version that was owed
-    host.mark_now(settings, Lake(settings))
-    assert host.load_state(Lake(settings))["mark_pending"] is False
-    # the same day again: all of it is known
-    again = host.kap_now(settings, D3, now=NOW, force=True)
-    assert again["new"] == 0
+# kap-now's own tests (what it writes, what it repairs, its days, its pause) are in test_kap_now.py
 
 
 def test_a_silent_fall_back_to_the_offline_scorer_is_reported(world, monkeypatch):
@@ -244,16 +217,6 @@ def test_a_silent_fall_back_to_the_offline_scorer_is_reported(world, monkeypatch
     assert out["ok"] is False and out["lexicon_fallbacks"] == out["kap"]["new"] > 0
     monkeypatch.setattr(host, "llm_wanted", lambda s: False)                                                       # no LLM wanted: nothing to report
     assert "lexicon_fallbacks" not in host.kap_now(settings, D1, now=NOW, force=True)
-
-
-def test_kap_now_leaves_a_day_that_is_not_a_session(world, monkeypatch):
-    settings, db, n = world
-    host.bootstrap(settings, now=NOW)
-    with mock.patch.object(jobs, "live_kap", side_effect=AssertionError("not asked")):
-        out = host.kap_now(settings, date(2025, 11, 22), now=NOW)                          # a Saturday
-        assert out == {"ok": True, "day": "2025-11-22", "skipped": "not a trading day (a weekend)"}
-        monkeypatch.setattr(host, "stored_sessions", lambda s, since: {D1, D3})
-        assert "the stored bars" in host.kap_now(settings, D2, now=NOW)["skipped"]
 
 
 def test_the_evening_pass_fills_missed_sessions_as_one_list_only_window(world):
@@ -374,7 +337,7 @@ def parts(world, monkeypatch):
         monkeypatch.setattr(host, "kap_day", part("kap", a["kap"]))
         monkeypatch.setattr(akd, "run", part("akd", a["akd"]))
         monkeypatch.setattr(takas, "run", part("takas", a["takas"]))
-        monkeypatch.setattr(host, "social_now", part("social", a["social"]))
+        monkeypatch.setattr(host, "social_evening", part("social", a["social"]))
         monkeypatch.setattr(host, "brief_now", part("brief", a["brief"]))
         monkeypatch.setattr(host, "mark_now", lambda s, lake=None: ran.append("mark") or "20251120161000")
         monkeypatch.setattr(cloud, "warm", lambda: ran.append("warm") or {"stored": 25, "already": 0, "failed": {}, "seconds": 80.0, "url": "https://x", "ms": {}})
@@ -461,21 +424,25 @@ def test_a_second_try_the_same_day_only_when_the_first_did_not_do_its_work():
     assert not done(run(exit=2, result="failed", summary={"ok": False, "social": {"error": "x"}, "warm": {"stopped": "asleep"}}))
 
 
-def test_the_daily_world_job_warms_after_a_new_day_only(monkeypatch):
+def test_the_daily_world_job_warms_after_a_new_day_only(tmp_path, monkeypatch):
     from finsent import daily
 
-    warmed = []
+    warmed, marked = [], []
+    settings = replace(Settings(), lake_dir=str(tmp_path / "lake"))
     monkeypatch.setattr(host, "warm_copy", lambda: warmed.append(1) or {"stored": 25})
-    monkeypatch.setattr(daily, "run", lambda s, markets: {"ok": True, "changed": False, "markets": markets})
-    out = host.run_job("daily-world", Settings())
-    assert out["markets"] == ("crypto", "us") and not warmed and "warm" not in out
-    monkeypatch.setattr(daily, "run", lambda s, markets: {"ok": True, "changed": True, "data_version": "x"})
-    assert host.run_job("daily-world", Settings())["warm"] == {"stored": 25} and warmed == [1]
+    monkeypatch.setattr(host, "mark_now", lambda s, lake=None: marked.append(1) or "20261205002000")
+    monkeypatch.setattr(daily, "run", lambda s, markets, mark=True: {"ok": True, "changed": False, "markets": markets, "mark": mark})
+    out = host.run_job("daily-world", settings)
+    assert out["markets"] == ("crypto", "us") and not warmed and "warm" not in out and not marked
+    assert out["mark"] is False                                                             # the version is the job's to leave, once, not daily.run's
+    monkeypatch.setattr(daily, "run", lambda s, markets, mark=True: {"ok": True, "changed": True})
+    out = host.run_job("daily-world", settings)
+    assert out["mark"]["data_version"] == "20261205002000" and out["warm"]["stored"] == 25 and warmed == [1] and marked == [1]
     with pytest.raises(ValueError):
-        host.run_job("cloud-push", Settings())                                              # not a job of this host, ever
+        host.run_job("cloud-push", settings)                                                # not a job of this host, ever
 
 
-def test_metals_have_their_own_slot_after_new_yorks_midnight_and_the_index_comes_with_the_stocks(monkeypatch):
+def test_metals_have_their_own_slot_after_new_yorks_midnight_and_the_index_comes_with_the_stocks(tmp_path, monkeypatch):
     """A future's day at the source runs from midnight to midnight in New York: 08:00 Istanbul in
     winter. At 03:20, with crypto and the US bars, yesterday's metals bar is never finished."""
     import re
@@ -483,11 +450,16 @@ def test_metals_have_their_own_slot_after_new_yorks_midnight_and_the_index_comes
 
     from finsent import daily, market_refresh
 
-    warmed = []
+    warmed, marked = [], []
+    settings = replace(Settings(), lake_dir=str(tmp_path / "lake"))
     monkeypatch.setattr(host, "warm_copy", lambda: warmed.append(1) or {"stored": 25})
-    monkeypatch.setattr(daily, "run", lambda s, markets: {"ok": True, "changed": True, "markets": markets})
-    assert host.run_job("daily-instrument", Settings())["markets"] == ("instrument",) and not warmed     # the morning job warms after it
-    assert host.run_job("daily-bist", Settings())["markets"] == ("bist", "instrument")                   # the index's bar the same evening
+    monkeypatch.setattr(host, "mark_now", lambda s, lake=None: marked.append(1) or "20261204155500")
+    monkeypatch.setattr(daily, "run", lambda s, markets, mark=True: {"ok": True, "changed": True, "markets": markets})
+    out = host.run_job("daily-instrument", settings)
+    assert out["markets"] == ("instrument",) and not warmed and not marked                  # no version of its own: the morning job leaves it
+    assert host.waiting(Lake(settings)) == ["daily-instrument"] and "owed" in out["version"]
+    out = host.run_job("daily-bist", settings)
+    assert out["markets"] == ("bist", "instrument") and marked == [1] and not warmed        # the index's bar the same evening; shown at once
 
     cron = (Path(__file__).resolve().parents[2] / "scripts" / "server" / "crontab.txt").read_text(encoding="utf-8")
     lines = [re.split(r"\s+", l.strip()) for l in cron.splitlines() if l.strip() and not l.startswith("#")]

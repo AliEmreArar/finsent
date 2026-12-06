@@ -7,6 +7,12 @@
   again) and by ``content_hash`` (same text re-published under a new index,
   e.g. corrections that repeat the original). Seen keys persist in
   ``state/kap_dedup_index.json`` in the lake.
+* The raw files of a day say the same for that day: a disclosure's hash carries its publication
+  day and its id belongs to one day, so whatever was taken from a day's list is in that day's
+  ``raw/kap/published_date=D/`` files. ``known_from_records`` makes an index of them. A job that
+  looks at today's list every few minutes (``host.kap_now``) compares with those alone and never
+  reads or writes the big file (27 MB after six years); the passes that read the big file add the
+  days' files to what they know (``merge_index``), so a row either kind of run took is new to neither.
 """
 from __future__ import annotations
 
@@ -55,3 +61,19 @@ def dedup_disclosures(df: pd.DataFrame, index: dict | None) -> tuple[pd.DataFram
     updated = {"ids": sorted(seen_ids), "hashes": seen_hashes}
     stats = DedupStats(before, in_batch, already_seen, len(new))
     return new.reset_index(drop=True), updated, stats
+
+
+def known_from_records(records) -> dict:
+    """An index ({"ids", "hashes"}) of raw disclosure records (what the lake's raw files hold)."""
+    ids, hashes = set(), {}
+    for rec in records:
+        ids.add(rec["disclosure_id"])
+        hashes.setdefault(rec["content_hash"], rec["disclosure_id"])
+    return {"ids": sorted(ids), "hashes": hashes}
+
+
+def merge_index(index: dict | None, more: dict | None) -> dict:
+    """Both indexes as one. A hash known to both keeps the id the first one has for it."""
+    index = index or {"ids": [], "hashes": {}}
+    more = more or {"ids": [], "hashes": {}}
+    return {"ids": sorted(set(index["ids"]) | set(more["ids"])), "hashes": {**more["hashes"], **index["hashes"]}}

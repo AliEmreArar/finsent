@@ -306,21 +306,31 @@ def store_report(conn: sqlite3.Connection, idx: int, parsed: dict) -> None:
 
 
 def fetch_reports(settings: Settings, tasks: list[tuple[int, str]], kap: KapFunds | None = None,
-                  max_consecutive_failures: int = 10, read: bool = True) -> dict:
+                  max_consecutive_failures: int = 10, read: bool = True, deadline: float | None = None) -> dict:
     """Download and parse the given reports. Stops when KAP keeps refusing or the downloads keep
     failing; a report that arrives but cannot be read (another layout, no file attached) is recorded
     and the run goes on: a company's funds sit next to each other in the plan and all share a layout.
 
     ``read=False`` only stores the files: reading a PDF takes as long as fetching it, so a large
     backlog is quicker fetched first and read afterwards on several processes (``extract_texts``,
-    then ``reparse``)."""
+    then ``reparse``).
+
+    ``deadline`` (a ``time.time()``): no report is started after it. What was not asked for is
+    counted under ``left`` and waits for the next run, like everything a stop leaves behind;
+    ``stopped`` says why a run ended early because of the source, ``paused`` that its time was up."""
     kap = kap or KapFunds(settings)
     conn = connect(settings)
     tickers, closes = (known_tickers(settings), market_closes(settings)) if read else (None, None)
-    done = failed = streak = 0
+    done = failed = streak = asked = 0
+    why: dict = {}
     t0 = time.time()
     try:
         for n, (idx, code) in enumerate(tasks, 1):
+            if deadline is not None and time.time() >= deadline:
+                why = {"paused": "the time limit"}
+                log.info("fund reports: the time is up after %d of %d, the rest is left for the next run", asked, len(tasks))
+                break
+            asked = n
             now = datetime.now().isoformat(timespec="seconds")
 
             def unread(reason: str) -> None:
@@ -333,12 +343,14 @@ def fetch_reports(settings: Settings, tasks: list[tuple[int, str]], kap: KapFund
                 streak = 0
             except KapRateLimited:
                 log.warning("KAP rate limit: stopping after %d reports, the rest is left for the next run", done)
+                asked, why = n - 1, {"stopped": "KAP said to slow down (rate limit)"}
                 break
             except Exception as e:  # noqa: BLE001 - retried by the next run: nothing is recorded for it
                 failed, streak = failed + 1, streak + 1
                 log.warning("fund report %s (%s) could not be fetched: %r", idx, code, e)
                 if streak >= max_consecutive_failures:
                     log.error("%d downloads failed in a row: stopping", streak)
+                    why = {"stopped": f"{streak} downloads failed in a row"}
                     break
                 continue
             if pdf is None:
@@ -366,7 +378,8 @@ def fetch_reports(settings: Settings, tasks: list[tuple[int, str]], kap: KapFund
         conn.commit()
     finally:
         conn.close()
-    return {"requested": len(tasks), "stored": done, "failed": failed, "seconds": round(time.time() - t0, 1)}
+    return {"requested": len(tasks), "stored": done, "failed": failed, "seconds": round(time.time() - t0, 1),
+            **({"left": len(tasks) - asked} if asked < len(tasks) else {}), **why}
 
 
 def listed_period(conn: sqlite3.Connection, idx: int) -> str | None:
@@ -955,9 +968,22 @@ def fill_custody(settings: Settings) -> dict:
         closes on its last Friday, days before the month end the store keeps): that day itself."""
         return (end - timedelta(days=max(0, end.weekday() - 4))).isoformat()
 
+    closes = market_closes(settings)
+
+    def last_session(end: date) -> str | None:
+        """The last day the market was open up to a period end, where the price data reaches past
+        it. A store that starts later (a new machine) holds an earlier session, or one of the days
+        after, and ``_custody_day`` alone would settle for that one: the period end's own session
+        is asked for instead, and is then the one the reports are read against."""
+        if closes is None or not len(closes.frame) or closes.frame.index[-1].date() < end:
+            return None
+        day = closes.session(end.isoformat())
+        return day if 0 <= (end - date.fromisoformat(day)).days <= 10 else None
+
     with takas.connect(settings, readonly=True) as conn:
         known = {r[0] for r in conn.execute("SELECT DISTINCT symbol FROM snapshot")}
-        day_of = {e: _custody_day(conn, date.fromisoformat(e)) or session(date.fromisoformat(e)) for e in {e for _, e in held}}
+        day_of = {e: last_session(date.fromisoformat(e)) or _custody_day(conn, date.fromisoformat(e)) or session(date.fromisoformat(e))
+                  for e in {e for _, e in held}}
         have = {d: {r[0] for r in conn.execute("SELECT symbol FROM snapshot WHERE date = ?", (d,))} for d in set(day_of.values()) if d}
     tasks = sorted({(sym, date.fromisoformat(day_of[e])) for sym, e in held
                     if day_of[e] and sym in known and sym not in have[day_of[e]]})
@@ -1163,13 +1189,27 @@ def _unreported_flows(frame: pd.DataFrame, company: dict) -> pd.DataFrame:
     return frame
 
 
+def _clip(frame: pd.DataFrame, table: str) -> pd.DataFrame:
+    for col, width in TEXT_WIDTHS.get(table, {}).items():
+        if len(frame) and col in frame:
+            frame[col] = [v[:width] if isinstance(v, str) else v for v in frame[col]]
+    return frame
+
+
 def _clip_text(frames: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
-    for table, widths in TEXT_WIDTHS.items():
-        frame = frames[table]
-        for col, width in widths.items():
-            if len(frame) and col in frame:
-                frame[col] = [v[:width] if isinstance(v, str) else v for v in frame[col]]
+    for table in TEXT_WIDTHS:
+        _clip(frames[table], table)
     return frames
+
+
+def peer_rows(tef: pd.DataFrame) -> pd.DataFrame:
+    """The returns table by umbrella type: how many funds, and the median return over each span."""
+    if tef.empty:
+        return pd.DataFrame(columns=TABLE_COLS["fund_peers"])
+    g = tef[tef["umbrella"].fillna("") != ""].groupby("umbrella")
+    peers = g[RETURN_COLS].median().reset_index()
+    peers.insert(1, "n", g.size().to_numpy())
+    return peers
 
 
 def serving_frames(data: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
@@ -1198,11 +1238,7 @@ def serving_frames(data: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
     newest, why = (data.get("status") or {}).get("period"), (data.get("status") or {}).get("by_code")
     funds["report_status"] = ["read" if newest and isinstance(p, str) and p >= newest else (why.get(code, "not_filed") if why is not None else None)
                               for code, p in zip(funds["code"], funds["period"])]
-    peers = pd.DataFrame(columns=TABLE_COLS["fund_peers"])
-    if not tef.empty:
-        g = tef[tef["umbrella"].fillna("") != ""].groupby("umbrella")
-        peers = g[RETURN_COLS].median().reset_index()
-        peers.insert(1, "n", g.size().to_numpy())
+    peers = peer_rows(tef)
     monthly = _unreported_flows(rep.reindex(columns=MONTHLY_COLS), company) if not rep.empty else pd.DataFrame(columns=MONTHLY_COLS)
     holdings = hold.reindex(columns=HOLDING_COLS) if not hold.empty else pd.DataFrame(columns=HOLDING_COLS)
     if not holdings.empty:
@@ -1212,6 +1248,7 @@ def serving_frames(data: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
 
 
 WHOLE = 0.8                       # a store that gives this share of the rows the serving tables hold has not lost them
+DERIVED_COLS = ("adv", "custody_pct", "funds_line_pct")      # what a holding gets from the price and custody stores, not from its report
 
 
 def would_shrink(have: dict[str, int], new: dict[str, int], whole: float = WHOLE) -> dict[str, str]:
@@ -1247,7 +1284,14 @@ def load_serving_db(settings: Settings, force: bool = False) -> dict:
             for table in TABLE_COLS:
                 cur.execute(f"SELECT COUNT(*) FROM {table}")
                 have[table] = int(cur.fetchone()[0])
-            lost = {} if force else would_shrink(have, {table: len(frame) for table, frame in frames.items()})
+            new = {table: len(frame) for table, frame in frames.items()}
+            # the figures the custody and price stores add to a holding: a store with every report but
+            # without those stores gives the same number of rows, all of them blank where it counts
+            for column in DERIVED_COLS:
+                cur.execute(f"SELECT COUNT({column}) FROM fund_holdings")
+                have[f"fund_holdings.{column}"] = int(cur.fetchone()[0])
+                new[f"fund_holdings.{column}"] = int(frames["fund_holdings"][column].notna().sum())
+            lost = {} if force else would_shrink(have, new)
             if lost:
                 log.warning("fund serving load refused, the tables are left as they are: %s", lost)
                 return {"kept": lost}
@@ -1258,6 +1302,280 @@ def load_serving_db(settings: Settings, force: bool = False) -> dict:
                 cur.execute(f"DELETE FROM {table}")
         for table, frame in frames.items():
             out[table] = mysql_sink.upsert(conn, table, frame, TABLE_COLS[table])
+    return out
+
+
+# --------------------------------------------------------------------------- additive loads (a host that only adds)
+# ``load_serving_db`` above mirrors a store that holds everything. A host whose store starts later
+# (the always-on server: the history before it was written by the owner's desktop) cannot do
+# that, and should not rewrite five tables a day when one column group moved. Two writes replace
+# it there: the returns table alone, and the report months this store holds, fund by fund.
+HOST_FROM = "2026-11"             # the first report month an additive load writes; earlier months are never touched
+RETURNS_WHOLE = 0.9               # a returns table with this share of the funds that have returns now is a whole one
+RETURNS_COLS = ["code", "name", "umbrella", "risk", "on_tefas", *RETURN_COLS, "returns_as_of"]
+# what a fund's row says about its newest report (the rest of the row belongs to the returns table)
+REPORT_COLS = ["founder", "founder_key", "manager", "inception", "period", "period_end", "period_kind", "report_status", "nav", "price",
+               "r_period", "inflow", "outflow", "equity_pct", "foreign_pct", "n_stocks", "top1_pct", "top5_pct", "hhi", "liq_days",
+               "illiquid_pct", "dense_pct", "max_custody_pct"]
+CODES_PER_STATEMENT = 200
+GUARD_SAMPLE = 20                 # holdings: fewer than this many carried a figure, and its share among them says nothing
+
+
+def plain(v):
+    """A cell as it compares between the store's frames and the serving database's rows: a
+    number to twelve digits (a DOUBLE comes back as it went in; a DECIMAL or an INT is the same
+    number), a date as its ISO day, a blank text as nothing. For comparing only: what is written
+    is the frame's own value."""
+    if v is None or v is pd.NaT:
+        return None
+    if isinstance(v, str):
+        return v or None
+    if isinstance(v, (date, datetime)):
+        return v.isoformat()[:10]
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    return None if f != f or f in (float("inf"), float("-inf")) else float(f"{f:.12g}")
+
+
+def _rows(frame: pd.DataFrame, columns: list[str]) -> list[tuple]:
+    return [tuple(plain(v) for v in rec) for rec in frame[columns].itertuples(index=False, name=None)]
+
+
+def _fetch(conn, sql: str, args=()) -> list[tuple]:
+    with conn.cursor() as cur:
+        cur.execute(sql, args)
+        return [tuple(plain(v) for v in row) for row in cur.fetchall()]
+
+
+def _in(n: int) -> str:
+    return ",".join(["%s"] * n)
+
+
+def returns_rows(tef: pd.DataFrame) -> pd.DataFrame:
+    """The returns table (one day of the store's ``tefas``) as rows of ``funds``: ``RETURNS_COLS``."""
+    out = tef.rename(columns={"as_of": "returns_as_of"}).copy()
+    out["name"] = out["name"].where(out["name"].notna() & (out["name"] != ""), out["code"])
+    out["on_tefas"] = (out["status"] == "tefas").astype(int)
+    return _clip(out[RETURNS_COLS].copy(), "funds")
+
+
+def returns_to_write(mine: list[tuple], have: dict[str, tuple], whole: float = RETURNS_WHOLE) -> tuple[list[tuple], list[str], str | None]:
+    """What a returns-only write changes: (rows that are new or differ, funds that left the table, why nothing may be written).
+
+    ``mine``: today's table as ``RETURNS_COLS`` rows; ``have``: the serving rows of every fund in
+    the same columns. A row is written when a value in it differs; its date then becomes today's
+    table's. A row whose values stand keeps the date they were first seen with, so the date a
+    page shows is the day the figures last moved, and a second run on the same table writes
+    nothing. A fund that has returns and is no longer in the table loses them (they would go
+    stale under an old date) but only when the table is a whole one: a page that came short
+    (``whole`` of the funds with returns) changes nothing and is reported instead."""
+    there = {code for code, row in have.items() if row[-1] is not None}
+    codes = {row[0] for row in mine}
+    if there and len(codes & there) < whole * len(there):
+        return [], [], f"the serving table holds returns of {len(there)} funds, today's table has {len(codes & there)} of them"
+    changed = [row for row in mine if row[0] not in have or row[1:-1] != have[row[0]][1:-1]]
+    return changed, sorted(there - codes), None
+
+
+def load_returns(settings: Settings) -> dict:
+    """The newest stored returns table into ``funds`` and ``fund_peers``, and nothing else: no
+    report column, no report table. One transaction, opened after the table was read and compared;
+    rows whose values stand are not written (``returns_to_write``)."""
+    from . import mysql_sink
+
+    with connect(settings, readonly=True) as conn:
+        as_of = conn.execute("SELECT MAX(as_of) FROM tefas").fetchone()[0]
+        tef = pd.read_sql_query("SELECT * FROM tefas WHERE as_of = ?", conn, params=[as_of]) if as_of else pd.DataFrame()
+    if tef.empty:
+        return {"funds": 0, "wrote": False}
+    frame = returns_rows(tef)
+    mine = _rows(frame, RETURNS_COLS)
+    peers = peer_rows(tef)
+    peer_cols = TABLE_COLS["fund_peers"]
+    out: dict = {"funds": len(mine), "as_of": as_of, "changed": 0, "new": 0, "gone": 0, "fund_peers": 0, "wrote": False}
+    with mysql_sink.connect(settings) as conn:
+        have = {row[0]: row for row in _fetch(conn, f"SELECT {', '.join(RETURNS_COLS)} FROM funds")}
+        company = dict(row for row in _fetch(conn, "SELECT founder_key, MAX(founder) FROM funds WHERE founder_key IS NOT NULL GROUP BY founder_key"))
+        peers_there = {row[0]: row for row in _fetch(conn, f"SELECT {', '.join(peer_cols)} FROM fund_peers")}
+        conn.commit()                              # the reads end here: what follows is one transaction of writes
+        changed, gone, short = returns_to_write(mine, have)
+        if short:
+            log.warning("fund returns: nothing written: %s", short)
+            return out | {"kept": {"funds": short}}
+        codes = {row[0] for row in changed}
+        part = frame[frame["code"].isin(codes)]
+        out["changed"] = mysql_sink.upsert(conn, "funds", part, RETURNS_COLS)
+        fresh = part[~part["code"].isin(set(have))]
+        if len(fresh):                             # a fund seen for the first time: its name says which company runs it
+            names = [company_from_name(n) for n in fresh["name"]]
+            keys = [founder_key(n) or None for n in names]
+            first = pd.DataFrame({"code": list(fresh["code"]), "name": list(fresh["name"]), "founder_key": keys,
+                                  "founder": [company.get(k) or n if k else None for k, n in zip(keys, names)]})
+            out["new"] = mysql_sink.upsert(conn, "funds", _clip(first, "funds"), ["code", "name", "founder", "founder_key"])
+        if gone:                                   # left the table: no returns to show, and not on the platform
+            blank = pd.DataFrame({"code": gone, "name": [have[c][1] for c in gone], "on_tefas": 0, "returns_as_of": None,
+                                  **{c: None for c in RETURN_COLS}}, dtype="object")
+            out["gone"] = mysql_sink.upsert(conn, "funds", blank, ["code", "name", "on_tefas", *RETURN_COLS, "returns_as_of"])
+        mine_peers = {row[0]: row for row in _rows(peers, peer_cols)}
+        if mine_peers != peers_there:
+            left = sorted(set(peers_there) - set(mine_peers))
+            if left:                               # an umbrella type no fund carries any more: its own row, by its key
+                with conn.cursor() as cur:
+                    cur.execute(f"DELETE FROM fund_peers WHERE umbrella IN ({_in(len(left))})", left)
+            differ = [u for u, row in mine_peers.items() if peers_there.get(u) != row]
+            out["fund_peers"] = mysql_sink.upsert(conn, "fund_peers", peers[peers["umbrella"].isin(differ)], peer_cols)
+        out["wrote"] = bool(out["changed"] or out["gone"] or mine_peers != peers_there)
+    return out
+
+
+def month_units(monthly: list[tuple], holdings: list[tuple], assets: list[tuple]) -> dict[tuple[str, str], dict]:
+    """A report month's rows grouped into what is replaced as one: per (fund, month) the row of
+    ``fund_monthly``, its holdings and its asset classes, in the tables' column order."""
+    units: dict[tuple[str, str], dict] = {(r[0], r[1]): {"monthly": r, "holdings": set(), "assets": set()} for r in monthly}
+    for name, rows in (("holdings", holdings), ("assets", assets)):
+        for r in rows:
+            unit = units.get((r[0], r[1]))
+            if unit is not None:                    # rows without a report row belong to nothing that is shown
+                unit[name].add(r)
+    return units
+
+
+def months_to_write(mine: dict, have: dict, whole: float = WHOLE) -> tuple[dict[str, list[str]], dict[str, str], dict[str, int]]:
+    """Which (fund, month) units an additive load replaces: ({month: funds}, {month: why it is left
+    as it is}, counts). Both sides as ``month_units`` gives them, for the same months.
+
+    A unit is written when the store's reading of it differs from the serving rows, or they have
+    none; never when the serving rows are of a later week of the month than the store's. A fund
+    the store has no report of keeps its serving rows. A whole month is left alone, and named,
+    when this store is clearly not the one it was written from: it holds fewer of the month's
+    funds than ``whole`` of those the serving database has, or the units it would replace would
+    lose the figures the custody and price stores add (``DERIVED_COLS``: a store with the reports
+    but without the period end's custody snapshot gives the same rows with those columns blank).
+    That is judged on the share of the BIST holdings that carry the figure, before and after,
+    over the units to be replaced: one fund's corrected filing moves it by little, a missing
+    snapshot takes it from every unit of the month at once."""
+    end = MONTHLY_COLS.index("period_end")
+    kind = HOLDING_COLS.index("kind")
+    at = {c: HOLDING_COLS.index(c) for c in DERIVED_COLS}
+    write: dict[str, list[str]] = {}
+    kept: dict[str, str] = {}
+    counts = {"same": 0, "later_there": 0}
+    for month in sorted({k[1] for k in mine}):
+        codes = sorted(code for code, m in mine if m == month)
+        there = {code for code, m in have if m == month}
+        if there and len(codes) < whole * len(there):
+            kept[month] = f"the serving database holds {len(there)} funds of {month}, the local store {len(codes)}"
+            continue
+        todo = []
+        for code in codes:
+            new, old = mine[(code, month)], have.get((code, month))
+            if old is not None and (old["monthly"][end] or "") > (new["monthly"][end] or ""):
+                counts["later_there"] += 1
+            elif old is None or any(new[k] != old[k] for k in ("monthly", "holdings", "assets")):
+                todo.append(code)
+            else:
+                counts["same"] += 1
+        lost = None
+        both = [code for code in todo if (code, month) in have]
+        old_rows = [r for code in both for r in have[(code, month)]["holdings"] if r[kind] == "tr"]
+        new_rows = [r for code in both for r in mine[(code, month)]["holdings"] if r[kind] == "tr"]
+        for column, i in at.items():
+            was, now = sum(r[i] is not None for r in old_rows), sum(r[i] is not None for r in new_rows)
+            if was >= GUARD_SAMPLE and now / max(len(new_rows), 1) < whole * was / len(old_rows):
+                lost = (f"{column} of {month}: the serving rows carry it on {was} of {len(old_rows)} holdings, "
+                        f"the local store would leave it on {now} of {len(new_rows)}")
+                break
+        if lost:
+            kept[month] = lost
+        elif todo:
+            write[month] = todo
+    return write, kept, counts
+
+
+def fund_rows_to_write(mine: list[tuple], have: dict[str, tuple], months: set[str], kept: set[str], newest: str | None,
+                       since: str = HOST_FROM) -> tuple[list[str], dict[str, list[str]]]:
+    """What an additive load changes in ``funds``: (funds whose report columns are written, {status: funds}).
+
+    ``mine`` and ``have`` hold ``["code", "name", *REPORT_COLS]`` per fund. A fund's report columns
+    follow its newest report, so they are written when the store's newest report of the fund is
+    of one of ``months`` (the months this load may write) and not older than the one the serving
+    row shows; a row that says the same already is left. A fund whose newest month's report this
+    store did not read gets only its status (why there is no portfolio: pending, unread, exempt
+    ...), when the serving row is of an earlier month too and ``newest`` is this store's to
+    write. A fund the serving database does not know and that has no report here is the returns
+    table's to add."""
+    period, status, end = 2 + REPORT_COLS.index("period"), 2 + REPORT_COLS.index("report_status"), 2 + REPORT_COLS.index("period_end")
+    codes: list[str] = []
+    statuses: dict[str, list[str]] = {}
+    for row in mine:
+        code, old = row[0], have.get(row[0])
+        if row[period] and row[period] >= since and row[period] in months:
+            if old is not None and old[period] and (old[period] > row[period] or (old[period] == row[period] and (old[end] or "") > (row[end] or ""))):
+                continue
+            if old is None or old[2:] != row[2:]:
+                codes.append(code)
+        elif (newest and newest >= since and newest not in kept and row[status] and old is not None
+              and (old[period] or "") < newest and (row[period] or "") < newest and old[status] != row[status]):
+            statuses.setdefault(row[status], []).append(code)
+    return codes, statuses
+
+
+def load_months(settings: Settings, since: str = HOST_FROM) -> dict:
+    """The report months from ``since`` on that the local store holds, into the serving tables:
+    each (fund, month) replaced as one unit, a month to a transaction, opened after everything was
+    computed and compared. Months before ``since``, funds the store has no report of and the
+    returns columns are not touched; a unit that reads the same as the serving rows is not written
+    again. What the store may not replace is left and named under ``kept`` (``months_to_write``)."""
+    from . import mysql_sink
+
+    data = look_through(settings)
+    frames = serving_frames(data)
+    newest = (data.get("status") or {}).get("period")           # the month the statuses speak about: the newest one with a listing
+    monthly = frames["fund_monthly"]
+    monthly = monthly[monthly["period"].fillna("") >= since]
+    months = sorted(set(monthly["period"]))
+    out: dict = {"months": months, "fund_monthly": 0, "fund_holdings": 0, "fund_assets": 0, "funds": 0, "statuses": 0, "wrote": False}
+    if not months:
+        return out
+    tables = {"fund_monthly": MONTHLY_COLS, "fund_holdings": HOLDING_COLS, "fund_assets": TABLE_COLS["fund_assets"]}
+    part = {"fund_monthly": monthly, **{t: frames[t][frames[t]["period"].isin(months)] for t in ("fund_holdings", "fund_assets")}}
+    mine = month_units(*(_rows(part[t], cols) for t, cols in tables.items()))
+    fund_cols = ["code", "name", *REPORT_COLS]
+    look = frames["funds"]
+    with mysql_sink.connect(settings) as conn:
+        there = [_fetch(conn, f"SELECT {', '.join(cols)} FROM {t} WHERE period IN ({_in(len(months))})", months) for t, cols in tables.items()]
+        have_funds = {row[0]: row for row in _fetch(conn, f"SELECT {', '.join(fund_cols)} FROM funds")}
+        conn.commit()                              # the reads end here; each month below is a transaction of its own
+        have = month_units(*there)
+        write, kept, counts = months_to_write(mine, have)
+        codes, statuses = fund_rows_to_write(_rows(look, fund_cols), have_funds, set(months) - set(kept), set(kept), newest, since)
+        rows = look[look["code"].isin(set(codes))][fund_cols].copy()
+        rows["name"] = [have_funds[c][1] if c in have_funds else n for c, n in zip(rows["code"], rows["name"])]     # the name is the returns table's
+        by_month = {month: g for month, g in rows.groupby("period")}
+        for month in sorted(set(write) | set(by_month)):
+            codes = write.get(month, [])
+            old = [c for c in codes if (c, month) in have]
+            with conn.cursor() as cur:
+                for i in range(0, len(old), CODES_PER_STATEMENT):       # only this month's rows of the funds being replaced
+                    chunk = old[i:i + CODES_PER_STATEMENT]
+                    for t in ("fund_holdings", "fund_assets", "fund_monthly"):
+                        cur.execute(f"DELETE FROM {t} WHERE period = %s AND code IN ({_in(len(chunk))})", [month, *chunk])
+            for t, cols in tables.items():
+                frame = part[t]
+                out[t] += mysql_sink.upsert(conn, t, frame[(frame["period"] == month) & frame["code"].isin(set(codes))], cols)
+            if month in by_month:
+                out["funds"] += mysql_sink.upsert(conn, "funds", by_month[month], fund_cols)
+            conn.commit()
+        for status, codes in sorted(statuses.items()):
+            names = pd.DataFrame({"code": codes, "name": [have_funds[c][1] for c in codes], "report_status": status}, dtype="object")
+            out["statuses"] += mysql_sink.upsert(conn, "funds", names, ["code", "name", "report_status"])
+    out |= {"replaced": {m: len(c) for m, c in write.items()}, **counts}
+    out["wrote"] = bool(out["fund_monthly"] or out["funds"] or out["statuses"])
+    if kept:
+        out["kept"] = kept
+        log.warning("fund months left as they are: %s", kept)
     return out
 
 

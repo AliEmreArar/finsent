@@ -70,3 +70,7 @@ services:
         value: "30"
       - key: FINSENT_GUEST_LLM_TOTAL_PER_DAY
         value: "200"
+      - key: FINSENT_SOCIAL_DAILY_USD      # what a day's X searches may cost in all; the always-on host's .env must name the same figure
+        value: "3"
+      - key: FINSENT_SOCIAL_WEB_EFFORT     # the reasoning effort of the page's "Şimdi ara" read (low: about 15 s)
+        value: low

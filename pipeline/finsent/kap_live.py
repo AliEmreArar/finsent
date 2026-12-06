@@ -22,6 +22,7 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 
+from . import timecheck
 from .config import Settings
 
 log = logging.getLogger(__name__)
@@ -104,6 +105,7 @@ class KapLiveClient:
         self.list_url = os.environ.get("FINSENT_KAP_LIST_URL", f"{base}/tr/api/disclosure/members/byCriteria")
         self.detail_url = base + "/tr/Bildirim/{idx}"
         self._last = 0.0
+        self.rate_limited = False              # KAP answered 429 to a text request: the caller holds its next looks back
 
     def _throttle(self) -> None:
         wait = self.settings.kap_request_interval_s - (time.monotonic() - self._last)
@@ -125,6 +127,7 @@ class KapLiveClient:
                 delay *= 2
                 continue
             if resp.status_code == 200:
+                timecheck.note(getattr(resp, "headers", None), "kap")      # KAP's clock against ours, for free (finsent.timecheck)
                 return resp
             if resp.status_code in (429, 500, 502, 503, 504) and attempt < attempts:
                 try:  # honour the server's Retry-After when it sends one
@@ -172,7 +175,9 @@ class KapLiveClient:
         rows: list[dict] = []
         day = start
         while day <= end:
-            if day.weekday() < 5 or os.environ.get("FINSENT_KAP_WEEKENDS") == "1":
+            # every day of the week: companies file at weekends too (a lawsuit, a board decision), a handful a day.
+            # FINSENT_KAP_WEEKENDS=0 leaves Saturdays and Sundays out, as before.
+            if day.weekday() < 5 or os.environ.get("FINSENT_KAP_WEEKENDS", "1") != "0":
                 items = self.list_day(day)
                 kept = [i for i in items if (i.get("subject") or "").strip() not in NOISE_SUBJECTS]
                 for i in kept:
@@ -207,6 +212,7 @@ class KapLiveClient:
             except KapRateLimited:
                 # back off for the rest of the run; the list summaries are still scored
                 log.warning("KAP rate limit reached after %d bodies; skipping the remaining texts", fetched)
+                self.rate_limited = True
                 break
             except Exception as e:  # noqa: BLE001 - a missing body is not fatal
                 log.warning("KAP body %s failed: %s", key, e)

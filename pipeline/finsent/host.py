@@ -1,11 +1,13 @@
-"""The jobs of a small always-on host: everything but prices that the evening DAG does and a
-machine without Airflow, Docker or an object store can do (``scripts/server/finsent-job.sh``).
+"""The jobs of a small always-on host: the writer of everything the app shows, on a machine
+without Airflow, Docker or an object store (``scripts/server/finsent-job.sh``).
 
-The owner's desktop makes a day's data in one evening run and pushes whole parts to the always-on
-copy's database; when it is off the copy stands still. This host is the other way in (see
-``daily.py`` and ``live.py`` for prices): it writes straight into the serving database it is
+The owner's desktop used to make a day's data in one evening run and push whole parts to the
+always-on copy's database; when it was off the copy stood still. This host is the other way in
+(see ``daily.py`` and ``live.py`` for prices): it writes straight into the serving database it is
 pointed at (``MYSQL_*``: the cloud database itself, over TLS), adding and correcting rows, and
-never runs ``cloud-push``. The lake is a folder (``FINSENT_LAKE_DIR``, ``storage.py``).
+never runs ``cloud-push``. It leaves its name in that database as the writer (``claim_writer``),
+and a push from any other machine is refused while that mark is fresh (``cloud.other_writer``).
+The lake is a folder (``FINSENT_LAKE_DIR``, ``storage.py``).
 
     finsent kap-now                     # today's KAP list -> what is new -> Grok score -> serving DB
     finsent kap-day --day 2026-12-04    # the complete pass of a day (texts, patterns, a week reloaded)
@@ -16,28 +18,52 @@ never runs ``cloud-push``. The lake is a folder (``FINSENT_LAKE_DIR``, ``storage
 
 What runs when (the crontab is scripts/server/crontab.txt):
 
-kap-now     every 15 minutes in the session, and three times in the evening (a fifth of a day's
-            disclosures are published after 19:00). The data version changes at most once an
-            hour, and only when a disclosure arrived (``mark_if_due``): each change makes the
-            copy compute its kept answers again.
+kap-now     every 15 minutes from 07:00 to midnight and once an hour in the night, on all seven
+            days: the day's list (one request; the day before as well in the first look after
+            midnight), what is new in it, its text, its Grok reading, the serving database. Only
+            the new rows are written, and no data version is left: the app's pages read what is
+            newer than their kept answers from /api/kap-live. That a version is owed is noted
+            (``mark_pending``); the next job that leaves one anyway pays it.
 evening     after the day's bars are in: the day's KAP pass (the notice texts too), the
             sessions of the last week that had no complete one (one window, list only, scored in
             bulk: yesterday is always among them, for what was published after its own pass),
             patterns for the days that lack them, the last days' disclosures loaded again (their
             price reaction fills in as the days pass, and a row another writer's month-sized push
-            removed comes back), broker distribution, X, the brief; then one new data version
-            and, when the target is the cloud database, the warm-up.
+            removed comes back), broker distribution, X (``host_social.evening``), the brief;
+            then ONE new data version, for this run and for everything that waited for one, and,
+            when the target is the cloud database, the warm-up. The KAP lock goes back as soon
+            as the KAP pass is done (``release_lock``), so kap-now is not held up by X and the brief.
 morning     custody for the previous session (its file is published late in the evening), broker
-            distribution once more; when something was written, a new data version and, when the
-            target is the cloud database, the warm-up.
-bootstrap   once on a new target: the target must already hold data; the lake's dedup index and
-            the last month of disclosures are written from it, so that nothing already there is
-            fetched or scored again; the local store of crypto and US bars is built when missing.
+            distribution once more; when something was written or waited, ONE new data version
+            and, when the target is the cloud database, the warm-up.
+bootstrap   once on a new target: the target must already hold data; the tables schema.sql has
+            and the database lacks are created (``ensure_schema``); the lake's dedup index and
+            the last month of disclosures are written from the target, so that nothing already
+            there is fetched or scored again; the local store of crypto and US bars is built
+            when missing; and this host's name is left as the database's writer.
+research, research-weekly, gold, funds-returns, funds-reports, x-now, follow, watch
+            each lives in a module of its own (``MODULE_JOBS``; one function ``(settings, now)``
+            that answers with a flat result) and is imported when it is started, so one that is
+            missing or broken fails alone. Before the watch module looks at the data, the watch
+            job renews the writer mark and creates new tables (``housekeeping``).
+
+The data version. Each new version makes the copy compute its kept answers again, which the cloud
+database counts against the month's request units, so only four jobs leave one: daily-bist (a
+stored session is shown at once), evening, daily-world and morning. Every other job that writes
+rows people see calls ``mark_pending`` after its rows are committed; the next of those four leaves
+one version for all of them (``announce``) and warms the copy.
+
+Time. This machine's clock is not exact (131 s fast when this was written; ``timecheck`` measures
+it from the answers a job receives anyway and says so in the job's result when it is off by more
+than half a minute). No rule here hinges on less than five minutes: the hours of the crontab keep
+that distance from every "is it finished yet" threshold, nothing that asks for today's date starts
+within five minutes of midnight, and a job waits for the job that feeds it (AFTER in the wrapper)
+instead of trusting the minutes between their hours.
 
 Whether a day is a trading day is asked of the data where it can be: the bars in the local
 stores for a past day, the delayed quotes (``live.py``) for today; the holiday list only when
-neither can say yet. Heavy research (the direction forecast, the model basket, the gold forecast,
-fund reports, the lakehouse) stays on the owner's machine.
+neither can say yet. What stays on the owner's machine: the lakehouse and its experiment
+tracking, and following a strategy's signals (it needs the strategy runner).
 """
 from __future__ import annotations
 
@@ -62,15 +88,33 @@ from .storage import Lake
 log = logging.getLogger(__name__)
 
 JOBS = ("live-bist", "live-us", "live-crypto", "live-instrument", "daily-bist", "daily-world", "daily-instrument", "kap-now",
-        "evening", "morning", "bootstrap")
+        "research", "evening", "follow", "funds-returns", "funds-reports", "x-now", "gold", "morning", "research-weekly", "watch",
+        "bootstrap")
+# The jobs that live in a module of their own: job -> (module, function). Each is one function
+# (settings, now) -> a flat dict with "ok" and a few short facts. The module is imported when the
+# job is started, so a job whose module is missing or broken fails alone (``run_job``).
+MODULE_JOBS = {
+    "research":        ("host_research", "nightly"),     # the direction forecast with its ranges, the model basket (predict only)
+    "research-weekly": ("host_research", "weekly"),      # the weekly retrain and the studies
+    "gold":            ("host_research", "gold"),        # the gold and silver forecast
+    "funds-returns":   ("host_funds", "returns"),        # the funds' return table
+    "funds-reports":   ("host_funds", "reports"),        # newly filed fund reports
+    "x-now":           ("host_social", "discover"),      # which stocks X talks about most (one call)
+    "follow":          ("host_follow", "run"),           # the copy trades the portfolios that follow the model basket
+    "watch":           ("host_watch", "run"),            # freshness and job results into app_settings; no outside request
+}
 STATE_KEY = "state/host.json"     # what this host remembers: the target it was primed for, the days with a complete pass, a pending mark
+PENDING_PREFIX = "state/pending/" # one small object for each job that wrote rows and left no data version of its own (mark_pending)
+SCHEMA_STATE_KEY = "state/schema.json"     # the schema.sql this host last compared the serving database with, and on which day
 PRIME_DAYS = 30                   # the disclosures of this many days are written into the lake from the serving database
 RELOAD_DAYS = 10                  # the evening pass loads this many days again (5 sessions of price reaction, and a long weekend)
 FILL_DAYS = 7                     # how far back the evening pass looks for sessions that had no complete pass
-MARK_MINUTES = 60                 # kap-now: the least time between two data versions
 LIVE_KNOWN = clock(10, 25)        # quotes fetched after this hour without a bar of today: no session today (the source is 15 minutes behind)
 NEW_YORK = ZoneInfo("America/New_York")
-US_OPEN, US_LAST = clock(9, 30), clock(16, 31)       # the quotes job runs in the session and once after the close (the closing price)
+# The quotes job runs in the session and once after the close (the closing price): the 16:30 run.
+# It may start minutes late (it waits up to two for the source's lock, and the machine's clock is
+# not exact), so the last minute it still counts is 16:40, not 16:31; the 16:45 run stays out.
+US_OPEN, US_LAST = clock(9, 30), clock(16, 40)
 KEEP_STATE_DAYS = 90
 
 
@@ -123,21 +167,6 @@ def passes_done(sessions: set[date], first: date, day: date, today: date) -> set
     without a complete pass, and the next evening's look back asks its list once more. What is
     known already is skipped there, so only the late ones are scored."""
     return {d.isoformat() for d in sessions | {day} if first <= d <= day and d < today}
-
-
-def mark_due(wrote: bool, pending: bool, version: str | None, now: datetime, minutes: int = MARK_MINUTES) -> tuple[bool, bool]:
-    """(leave a new data version now, something is still waiting for one). A version is a UTC
-    time (``cloud.new_version``); ``now`` is UTC too. Nothing to announce: neither. The last
-    version is younger than ``minutes``: wait, whoever left it."""
-    if not (wrote or pending):
-        return False, False
-    try:
-        age = (now - datetime.strptime(version or "", "%Y%m%d%H%M%S")).total_seconds() / 60
-    except ValueError:
-        age = None                             # no version yet, or one in another form
-    if age is None or age >= minutes or age < 0:
-        return True, False
-    return False, True
 
 
 def patterns_to_send(local: dict[str, int], serving: dict[str, int]) -> list[str]:
@@ -284,34 +313,221 @@ def target_state(conn) -> dict:
 
 
 # --------------------------------------------------------------------------- the data version
-def mark_if_due(conn, lake: Lake, wrote: bool, now: datetime | None = None, minutes: int | None = None) -> str | None:
-    """Leaves a new data version when something was written and the last one is old enough;
-    otherwise remembers that one is owed (the next run, or the evening, leaves it). Returns the
-    new version, or None."""
-    from . import cloud
+def mark_pending(where: Lake | Settings | None, reason: str, now: datetime | None = None) -> str:
+    """Says that a data version is owed: what a job calls that wrote rows people see but leaves no
+    version of its own (research, gold, funds-*, x-now, daily-instrument). Call it AFTER the rows
+    are committed. The next of evening / morning / daily-world (and daily-bist, when it stored a
+    day) leaves ONE version for everything that waited and warms the copy: each version makes the
+    copy compute its kept answers again, which costs request units, so a weekday has a handful.
 
-    minutes = int(os.environ.get("FINSENT_KAP_MARK_MINUTES") or MARK_MINUTES) if minutes is None else minutes
-    state = load_state(lake)
-    now = now or datetime.now(timezone.utc).replace(tzinfo=None)
-    mark, pending = mark_due(wrote, bool(state.get("mark_pending")), cloud.setting(conn, cloud.VERSION_KEY), now, minutes)
-    version = cloud.mark_changed(conn, finished=False) if mark else None      # finished=False: the mark of a push in progress is another machine's
-    if bool(state.get("mark_pending")) != pending:
-        state["mark_pending"] = pending
-        save_state(lake, state)
-    return version
+    ``where``: the lake (or the settings to open it from; None = this process's settings).
+    ``reason``: the job's name; it is shown in the result of the job that leaves the version.
+
+    Each call is one small lake object of its own (``state/pending/…``): nothing is read and
+    written back, so two jobs that finish in the same second cannot lose each other's mark, and
+    the job that leaves the version removes exactly the marks it saw before it."""
+    lake = where if isinstance(where, Lake) else Lake(where or get_settings())
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("mark_pending needs the job's name as the reason")
+    now = now or datetime.now()
+    name = "".join(c if c.isalnum() or c in "-_" else "-" for c in reason.strip().lower())[:40]
+    key = f"{PENDING_PREFIX}{now:%Y%m%dT%H%M%S}-{os.getpid()}-{name}.json"
+    lake.put_json(key, {"reason": reason.strip(), "at": f"{now:%Y-%m-%d %H:%M:%S}"})
+    return key
+
+
+def pending(lake: Lake) -> dict[str, str]:
+    """What waits for a data version: lake key -> the reason given (``mark_pending``), oldest first.
+    The flag an earlier form of kap-now kept in the state file counts too (key ``STATE_KEY``)."""
+    out: dict[str, str] = {}
+    for key in lake.list_keys(PENDING_PREFIX):
+        note = lake.get_json(key, default=None)
+        out[key] = str(note.get("reason") or "?") if isinstance(note, dict) else "?"
+    if load_state(lake).get("mark_pending"):
+        out[STATE_KEY] = "kap-now"
+    return out
+
+
+def waiting(lake: Lake) -> list[str]:
+    """The reasons of ``pending``, each once; empty when nothing waits. A lake that cannot be
+    read counts as nothing waiting (said in the log)."""
+    try:
+        return sorted(set(pending(lake).values()))
+    except Exception as exc:  # noqa: BLE001 - the job's own work is still announced
+        log.warning("host: the pending marks were not read: %s", exc)
+        return []
 
 
 def mark_now(settings: Settings, lake: Lake | None = None) -> str:
+    """Leaves a new data version now, and takes away the marks of what waited for one: those that
+    were there BEFORE the version was left. A mark that arrives while this runs stays for the next."""
     from . import cloud
 
+    seen: dict[str, str] = {}
+    if lake is not None:
+        try:
+            seen = pending(lake)
+        except Exception as exc:  # noqa: BLE001 - the version is still left; the marks stay and cost one version more
+            log.warning("host: the pending marks were not read: %s", exc)
     with mysql_sink.connect(settings) as conn:
         version = cloud.mark_changed(conn, finished=False)
-    if lake is not None:
-        state = load_state(lake)
-        if state.get("mark_pending"):
+    if seen:
+        if seen.pop(STATE_KEY, None):
+            state = load_state(lake)
             state["mark_pending"] = False
             save_state(lake, state)
+        lake.delete_keys(list(seen))
     return version
+
+
+def announce(out: dict, settings: Settings, lake: Lake, wrote: bool) -> None:
+    """The end of a job that leaves data versions (evening, morning, daily-world): ONE version when
+    this run wrote something or another job's rows waited for one, then the warm-up (a new version
+    empties the kept answers: the copy computes them once, here, not under the day's first visitor).
+    Neither when there is nothing to announce."""
+    owed = waiting(lake)
+    if not (wrote or owed):
+        return
+    mark = _step(out, "mark", lambda: {"data_version": mark_now(settings, lake)} | ({"also_for": owed} if owed else {}))
+    if mark.get("data_version"):
+        _step(out, "warm", warm_copy)
+
+
+# --------------------------------------------------------------------------- the source locks
+def lock_fds(text: str | None) -> dict[str, int]:
+    """FINSENT_LOCK_FDS ("kap:10 feed:11") -> {"kap": 10, "feed": 11}: the source locks the wrapper
+    took for this job, and the descriptors it left open for it."""
+    out: dict[str, int] = {}
+    for item in (text or "").split():
+        name, _, fd = item.partition(":")
+        if name and fd.isdigit():
+            out[name] = int(fd)
+    return out
+
+
+def release_lock(name: str) -> bool:
+    """Gives a source lock back before the job ends: for a job that is done with a source long
+    before it finishes (the evening job's KAP pass takes minutes, X and the brief after it much
+    longer; kap-now would be skipped all that time). The wrapper took the lock on a descriptor
+    this process inherited; unlocking it here frees it for everybody. True when a lock was freed;
+    False when this job does not hold one of that name (run by hand, in a test)."""
+    import fcntl
+
+    held = lock_fds(os.environ.get("FINSENT_LOCK_FDS"))
+    fd = held.pop(name, None)
+    if fd is None:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError as exc:
+        log.warning("host: the %s lock was not given back: %s", name, exc)
+        return False
+    os.environ["FINSENT_LOCK_FDS"] = " ".join(f"{n}:{f}" for n, f in held.items())
+    log.info("host: the %s lock is given back", name)
+    return True
+
+
+# --------------------------------------------------------------------------- the writer and the schema
+def claim_writer(conn, takeover: bool = False) -> dict:
+    """Leaves this machine's name in the serving database as its writer, or renews when it was
+    last seen (``cloud.WRITER_KEY``; the times are the database's own clock). ``finsent cloud-push``
+    from any other machine is refused while the mark is fresh. A fresh mark of ANOTHER machine is
+    left alone unless ``takeover`` (bootstrap, which the owner starts by hand): two hosts that both
+    add rows would each score and pay for the same disclosures."""
+    from . import cloud
+
+    me = cloud.machine_name()
+    previous = cloud.read_writer(cloud.setting(conn, cloud.WRITER_KEY))
+    with conn.cursor() as cur:
+        cur.execute("SELECT UTC_TIMESTAMP()")
+        now = cur.fetchone()[0]
+    now = now if isinstance(now, datetime) else datetime.strptime(str(now)[:19], "%Y-%m-%d %H:%M:%S")
+    if not takeover and cloud.other_writer(previous, me, now):
+        return {"ok": False, "writer": previous["host"], "seen": previous.get("seen"),
+                "error": f"another machine is the writer of this database ({previous['host']}): this host's mark was not left. "
+                         "Run `finsent host bootstrap` here if this host is to take over."}
+    value = cloud.writer_value(me, now, previous)
+    cloud.set_setting(conn, cloud.WRITER_KEY, value)
+    mark = json.loads(value)
+    return {"ok": True, "writer": me, "since": mark["since"], "seen": mark["seen"]} | (
+        {"before": previous["host"]} if previous and previous["host"] != me else {})
+
+
+def missing_tables(statements: list[str], have: set[str]) -> list[tuple[str, str]]:
+    """(table, its statement) for every ``CREATE TABLE IF NOT EXISTS`` of schema.sql whose table the
+    database does not list. Names compare without case. Nothing else is ever selected: no ALTER,
+    no statement without IF NOT EXISTS, no table that is there in an older shape."""
+    import re
+
+    known = {t.lower() for t in have}
+    out = []
+    for stmt in statements:
+        m = re.match(r"(?is)\s*CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+`?([A-Za-z0-9_]+)`?", stmt)
+        if m and m.group(1).lower() not in known:
+            out.append((m.group(1), stmt))
+            known.add(m.group(1).lower())
+    return out
+
+
+def ensure_schema(conn, schema_path: Path | None = None) -> dict:
+    """Creates the tables of backend/sql/schema.sql that the serving database does not have yet: a
+    table added by a new version of the code must not wait for a push from the owner's desktop,
+    which no longer comes. One question (the table names) and one CREATE TABLE IF NOT EXISTS for
+    each missing table; a table that exists is never touched, whatever its columns."""
+    import re
+
+    from . import cloud
+
+    stmts = cloud.statements((schema_path or cloud.schema_file()).read_text(encoding="utf-8"))
+    with conn.cursor() as cur:
+        cur.execute("SELECT table_name, VERSION() FROM information_schema.tables WHERE table_schema = DATABASE()")
+        rows = cur.fetchall()
+    conn.commit()
+    have = {str(r[0]) for r in rows}
+    tidb = any("tidb" in str(r[1]).lower() for r in rows[:1])
+    created = []
+    for table, stmt in missing_tables(stmts, have):
+        if not tidb:                           # "AUTO_ID_CACHE 1" is the distributed database's own option (cloud.statements adds it)
+            stmt = re.sub(r"(?i)\s+AUTO_ID_CACHE\s+1\s*$", "", stmt)
+        with conn.cursor() as cur:
+            cur.execute(stmt)
+        conn.commit()
+        created.append(table)
+        log.info("host: the table %s was created (it is in schema.sql and was not in the database)", table)
+    return {"tables": len(have) + len(created), "created": created}
+
+
+def housekeeping(settings: Settings, now: datetime, lake: Lake | None = None) -> dict:
+    """What the hourly watch job does for the host itself before it looks at the data: renews the
+    writer mark (every run), and creates the tables schema.sql has gained (once a day, and at once
+    when the file changed: its hash is kept in the lake).
+
+    The mark is left only by a host that was bootstrapped for this database (its lake is primed
+    from it): a machine that is merely pointed at a database does not lock the desktop's push out
+    before its owner has run the bootstrap, which is the step that says "this host writes here"."""
+    from . import cloud
+
+    lake = lake or Lake(settings)
+    out: dict = {}
+    with mysql_sink.connect(settings) as conn:
+        if load_state(lake).get("target") == target_id(settings):
+            mark = claim_writer(conn)
+            out["writer"] = mark["writer"] if mark["ok"] else f"NOT this host: {mark['writer']}"
+        else:
+            mark = {"ok": True}
+            out["writer"] = "no mark left: bootstrap has not run for this database"
+        try:
+            digest = hashlib.sha256(cloud.schema_file().read_bytes()).hexdigest()
+        except (RuntimeError, OSError) as exc:
+            log.warning("host: the schema was not checked: %s", exc)
+            return out | {"ok": mark["ok"], "schema": "schema.sql was not found"}
+        last = lake.get_json(SCHEMA_STATE_KEY, default=None) or {}
+        if last.get("hash") != digest or last.get("day") != now.date().isoformat() or last.get("target") != target_id(settings):
+            res = ensure_schema(conn)
+            lake.put_json(SCHEMA_STATE_KEY, {"hash": digest, "day": now.date().isoformat(), "target": target_id(settings)})
+            if res["created"]:
+                out["tables_created"] = res["created"]
+    return out | {"ok": mark["ok"]}
 
 
 def warm_copy() -> dict:
@@ -329,33 +545,100 @@ def warm_copy() -> dict:
 
 
 # --------------------------------------------------------------------------- KAP
+KAP_STATE_KEY = "state/kap_now.json"      # kap-now's own notes: its last look, a pause KAP asked for, rows scored but not yet written
+KAP_BACK_DAYS = 2                 # kap-now never asks further back than this many days before today (a host that was off)
+KAP_LOOK_MARGIN = timedelta(minutes=5)     # a look this soon after midnight does not count as one that saw the day before whole
+KAP_PAUSE_MINUTES = 60            # after KAP said "too many requests": no look for this long
+
+
+def _when(text) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(text))
+    except ValueError:
+        return None
+
+
+def kap_days(now: datetime, looked: datetime | None, back: int = KAP_BACK_DAYS) -> list[date]:
+    """The days whose list kap-now asks: today, and every day since its last look that had not
+    ended when it was looked at. That is yesterday in the first look after midnight (what was
+    published in the day's last minutes came after the look before), and more after a host that
+    was off or a pause. A new host asks yesterday too. Never more than ``back`` days before today."""
+    today = now.date()
+    first = (looked - KAP_LOOK_MARGIN).date() if looked else today - timedelta(days=1)
+    first = max(min(first, today), today - timedelta(days=back))
+    return [first + timedelta(days=i) for i in range((today - first).days + 1)]
+
+
 def kap_now(settings: Settings | None = None, day: date | None = None, now: datetime | None = None, force: bool = False) -> dict:
-    """What the ``finsent_live`` DAG task does: today's list (one request), what is new, its
-    Grok score, the serving database. Then a new data version, at most once an hour."""
+    """The look at KAP that runs every few minutes, on any day and at any hour: the day's list
+    (one request a day asked), what is new in it, the texts worth having, the Grok reading, the
+    serving database. ``day`` asks that one day instead; ``force`` looks during a pause too.
+
+    What it does not do: it rewrites nothing (only the rows of this run are written, in one
+    transaction opened after the fetching and the scoring), it leaves no data version (the pages
+    read new rows from /api/kap-live; a version is only noted as owed), it neither reads nor
+    writes the big dedup file (the day's own raw files say what is known, see dedup.py), and it
+    writes no notice text to the serving database (the text stays in the lake).
+
+    What it repairs: rows an earlier run fetched but did not score (ended by the time limit),
+    rows only the offline lexicon scored although a model is configured (the model did not
+    answer; tried three times in all), rows scored but not written (the database was away).
+    When KAP answers "too many requests" the run stops and no look is made for an hour."""
     from .kap_live import KapRateLimited
 
     settings = settings or get_settings()
     now = now or datetime.now()
-    day = day or now.date()
     lake = Lake(settings)
-    out: dict = {"ok": True, "day": str(day)}
     primed(settings, lake)
-    if not force:
-        with mysql_sink.connect(settings) as conn:
-            ok, who = is_session(settings, day, now, conn)
-        if not ok:
-            return out | {"skipped": f"not a trading day ({who})"}
+    mine = lake.get_json(KAP_STATE_KEY, default=None) or {}
+    days = [day] if day else kap_days(now, _when(mine.get("looked")))
+    first, last = days[0], days[-1]
+    out: dict = {"ok": True, "day": str(last)} | ({"from": str(first)} if first != last else {})
+    pause = _when(mine.get("pause_until"))
+    if pause and now < pause and not force:
+        return out | {"skipped": f"KAP asked for a pause: no look before {pause:%H:%M}"}
+
+    def paused(why: str) -> dict:
+        lake.put_json(KAP_STATE_KEY, mine | {"pause_until": f"{now + timedelta(minutes=KAP_PAUSE_MINUTES):%Y-%m-%dT%H:%M:%S}"})
+        return {"ok": False, "stopped": why[:160]}
+
     rid = run_id("now", now)
     try:
-        out |= jobs.live_kap(settings, day, rid)
-    except KapRateLimited as exc:              # KAP said to slow down: nothing is asked again in this run
-        return out | {"ok": False, "stopped": str(exc)[:160]}
-    if out.get("scored") and (lost := fallbacks(settings, lake, day, day, rid)):
-        out |= {"ok": False, "lexicon_fallbacks": lost}
-    with mysql_sink.connect(settings) as conn:
-        version = mark_if_due(conn, lake, bool(out.get("loaded")))
-    if version:
-        out["data_version"] = version
+        # texts for today and yesterday; a day further back is a gap, filled from the list alone
+        k = jobs.ingest_disclosures(settings, first, last, rid, index="days", texts_from=last - timedelta(days=1))
+    except KapRateLimited as exc:              # KAP said to slow down: nothing is asked again in this run, nor in the next hour
+        return out | paused(str(exc))
+    out |= {"new": k["new"], "fetched": k["fetched"]} | ({"texts": k["bodies_downloaded"]} if k["new"] else {})
+
+    # the new rows, and the rows of the last two days that an earlier run left without a (model's) reading
+    since = min(first, last - timedelta(days=1))
+    todo = jobs.unscored_disclosures(lake, since, last, llm=llm_wanted(settings))
+    write = {str(i): str(d) for i, d in (mine.get("unloaded") or {}).items() if str(d) >= str(now.date() - timedelta(days=RELOAD_DAYS))}
+    if not todo.empty:
+        scored = jobs.score_frame(settings, lake, todo, rid)
+        stats = jobs.score_stats(scored)
+        out |= {"scored": stats["scored"], "provider": stats.get("provider"), "labels": stats.get("labels")}
+        if len(todo) > k["new"]:
+            out["scored_late"] = len(todo) - k["new"]
+        lost = int((scored["provider"] == "lexicon").sum()) if llm_wanted(settings) else 0
+        if lost:                               # scored offline although a model is configured: said, not hidden; the next look tries again
+            out |= {"ok": False, "lexicon_fallbacks": lost}
+        write |= {str(i): str(d) for i, d in zip(scored["disclosure_id"], scored["published_date"])}
+    if write:
+        # noted before the write: a run that ends inside it, or a database that is away, leaves the rows owed to the next look
+        lake.put_json(KAP_STATE_KEY, mine | {"unloaded": write})
+        span = [date.fromisoformat(d) for d in write.values()] + [last]
+        frames = jobs._prepare_disclosures(lake, settings, min(span), max(span), ids=set(write))
+        with mysql_sink.connect(settings) as conn:
+            counts = jobs._write_disclosures(conn, frames, body=False)
+        out["loaded"] = counts.get("disclosures", 0)
+        if out["loaded"]:
+            mark_pending(lake, "kap-now", now)
+    mine = {"looked": f"{now:%Y-%m-%dT%H:%M:%S}"}
+    if k.get("rate_limited"):                  # the list was read, a text request was refused: the rows are in, scored from the list
+        out |= paused("KAP rate limit while fetching notice texts: the rest was scored from the list")
+    else:
+        lake.put_json(KAP_STATE_KEY, mine)
     return out
 
 
@@ -467,7 +750,7 @@ def kap_day(settings: Settings | None = None, day: date | None = None, start: da
             out["ok"] = False
             out["patterns"] = {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
         before = _disclosures_in(conn, first, day)
-        counts = jobs._load_disclosures(conn, lake, settings, first, day)
+        counts = jobs._load_disclosures(conn, lake, settings, first, day, body=False)      # the notice texts stay in the lake
         # "added": rows the serving database did not have (new ones, and ones another writer's push had removed)
         out["loaded"] = {"window": f"{first}..{day}", **counts, "added": _disclosures_in(conn, first, day) - before}
         for report_run, report in kap_reports:
@@ -499,6 +782,21 @@ def social_now(settings: Settings | None = None, day: date | None = None, symbol
         if have >= settings.social_top_n:
             return {"skipped": f"{day} has its {have} rows already"}
     return jobs.social_sentiment(settings, day, day, run_id("soc"))
+
+
+def social_evening(settings: Settings, day: date, now: datetime) -> dict:
+    """The evening job's X step: ``host_social.evening`` (which stocks X talks about most, then a
+    detailed read of the first few, under a daily spending cap) when that module is on this host;
+    the fixed watchlist of ``social_now`` otherwise."""
+    import importlib
+
+    try:
+        module = importlib.import_module(f"{__package__}.host_social")
+    except ModuleNotFoundError as exc:
+        if exc.name != f"{__package__}.host_social":
+            raise
+        return social_now(settings, day)
+    return module.evening(settings, now)
 
 
 def brief_now(settings: Settings | None = None, day: date | None = None, force: bool = False) -> dict:
@@ -548,15 +846,17 @@ def evening(settings: Settings | None = None, day: date | None = None, now: date
     if not ok:
         return out | {"skipped": f"not a trading day ({who})"}
     kap = _step(out, "kap", kap_day, settings, day, now=now)
+    # KAP is done with for this run; X and the brief below take much longer. The lock goes back now,
+    # so that the 19:15 and 19:30 looks of kap-now are not skipped (each waits a minute for it).
+    release_lock("kap")
     feed = _step(out, "akd", akd.run, settings, day)
-    social = _step(out, "social", social_now, settings, day)
+    release_lock("feed")                       # and the custody and broker feed, the same way
+    social = _step(out, "social", social_evening, settings, day, now)
     news = _step(out, "brief", brief_now, settings, day)
     # kap["changed"]: something new reached the serving database. (kap["loaded"] is the reload's row counts, there on every run.)
     changed = bool(kap.get("changed") or (feed.get("serving") or {}).get("changed")
-                   or social.get("symbols") or news.get("as_of") or load_state(lake).get("mark_pending"))
-    if changed:
-        _step(out, "mark", lambda: {"data_version": mark_now(settings, lake)})
-        _step(out, "warm", warm_copy)
+                   or social.get("symbols") or social.get("changed") or news.get("as_of"))
+    announce(out, settings, lake, changed)     # ONE version: for this run and for what waited (research, the funds' returns, X at midday)
     return out
 
 
@@ -568,16 +868,16 @@ def morning(settings: Settings | None = None, day: date | None = None) -> dict:
     out: dict = {"ok": True, "day": str(day)}
     custody = _step(out, "takas", takas.run, settings, day)
     feed = _step(out, "akd", akd.run, settings, day)
-    if (custody.get("serving") or {}).get("changed") or (feed.get("serving") or {}).get("changed"):
-        mark = _step(out, "mark", lambda: {"data_version": mark_now(settings)})
-        if mark.get("data_version"):           # a new version empties the kept answers: the copy computes them once, here, not under the day's first visitor
-            _step(out, "warm", warm_copy)
+    # ONE version: for what this run wrote and for what waited (metals' bars, the gold forecast, the night's fund reports)
+    announce(out, settings, Lake(settings), bool((custody.get("serving") or {}).get("changed") or (feed.get("serving") or {}).get("changed")))
     return out
 
 
 def bootstrap(settings: Settings | None = None, now: datetime | None = None, reprime: bool = False) -> dict:
     """First run against a serving database; safe to run again (a lake already primed from this
-    target is left as it is unless ``reprime``)."""
+    target is left as it is unless ``reprime``). It also makes this host the database's writer:
+    the tables schema.sql has and the database lacks are created, and the writer mark is left
+    (``claim_writer``), from which moment a ``cloud-push`` from another machine is refused."""
     from . import lake_rebuild, world
 
     settings = settings or get_settings()
@@ -590,6 +890,11 @@ def bootstrap(settings: Settings | None = None, now: datetime | None = None, rep
         # this host only adds to a database that is filled: an empty one is the wrong address, or one to fill from the owner's machine first
         return out | {"ok": False, "error": "the serving database holds no price rows or no disclosures: nothing was done. "
                                               "Fill it first (cloud-push from the machine that holds the data), then run this again."}
+    # the database is the right one and is filled: the tables this version of the code needs and it lacks
+    with mysql_sink.connect(settings) as conn:
+        schema = _step(out, "schema", ensure_schema, conn)
+    if schema.get("error"):
+        return out
     files = {"history": Path(settings.market_sqlite_path).exists(), "updates": Path(settings.market_updates_path).exists()}
     out["price_files"] = files
     if not files["history"]:
@@ -631,6 +936,13 @@ def bootstrap(settings: Settings | None = None, now: datetime | None = None, rep
         out["world"] = {"built": res, "seconds": round(time.monotonic() - started, 1)}
         if any(isinstance(r, dict) and r.get("error") for r in res.values()):
             out["ok"] = False
+    if out["ok"]:
+        # This host is ready to write: its name goes into the database (taking over from a mark
+        # another machine left: bootstrap is started by the owner, by hand). A bootstrap that
+        # could not finish leaves no mark, and the desktop's push keeps working until it can.
+        with mysql_sink.connect(settings) as conn:
+            mark = claim_writer(conn, takeover=True)
+        out["writer"] = {k: mark[k] for k in ("writer", "since", "before") if k in mark}
     return out
 
 
@@ -669,19 +981,27 @@ def run_job(job: str, settings: Settings | None = None, now: datetime | None = N
         return {"ok": out["ok"], "market": market, **info}
     if job == "daily-bist":
         # with the stocks, the index's own bar of the day (an instrument row). Metals and currencies are
-        # still trading at this hour: nothing of theirs is finished, so nothing of theirs is written
-        return daily.run(settings, ("bist", "instrument"))
-    if job == "daily-world":
-        out = daily.run(settings, ("crypto", "us"))
+        # still trading at this hour: nothing of theirs is finished, so nothing of theirs is written.
+        # A stored day is shown at once (a version of its own); the warm-up is the evening job's.
+        out = daily.run(settings, ("bist", "instrument"), mark=False)
         if out.get("changed"):
-            out["warm"] = warm_copy()
+            _step(out, "mark", lambda: {"data_version": mark_now(settings, Lake(settings))})
+        return out
+    if job == "daily-world":
+        out = daily.run(settings, ("crypto", "us"), mark=False)
+        # ONE version: for a new day of crypto or US bars and for what waited (the night's fund reports, a late run of another job)
+        announce(out, settings, Lake(settings), bool(out.get("changed")))
         return out
     if job == "daily-instrument":
         # Metals and currencies, once their day is over at the source: a future's day runs from midnight
         # to midnight in New York (08:00 Istanbul in winter, 07:00 in summer), so the 03:20 run saw
-        # yesterday's bar as unfinished every time and stored it a day late. No warm-up here: the
-        # morning job starts a few minutes later and asks for one after its own new version.
-        return daily.run(settings, ("instrument",))
+        # yesterday's bar as unfinished every time and stored it a day late. No version and no warm-up
+        # here: the morning job starts ten minutes later and leaves one for everything that waited.
+        out = daily.run(settings, ("instrument",), mark=False)
+        if out.get("changed"):
+            mark_pending(Lake(settings), "daily-instrument")
+            out["version"] = "owed: the morning job leaves it"
+        return out
     if job == "kap-now":
         return kap_now(settings, now=now)
     if job == "evening":
@@ -690,7 +1010,39 @@ def run_job(job: str, settings: Settings | None = None, now: datetime | None = N
         return morning(settings)
     if job == "bootstrap":
         return bootstrap(settings, now=now)
+    if job == "watch":
+        # first the host's own upkeep (the writer's heartbeat, new tables), which must not depend on
+        # the watch module being there; then the look at the data
+        now = now or datetime.now()
+        try:
+            kept = housekeeping(settings, now)
+        except Exception as exc:  # noqa: BLE001 - the look at the data is still worth having
+            log.exception("host: housekeeping failed")
+            kept = {"ok": False, "housekeeping": f"{type(exc).__name__}: {str(exc)[:160]}"}
+        out = module_job(job, settings, now)
+        return {**{k: v for k, v in kept.items() if k != "ok"}, **out, "ok": bool(out.get("ok", True)) and kept["ok"]}
+    if job in MODULE_JOBS:
+        return module_job(job, settings, now or datetime.now())
     raise ValueError(f"unknown job: {job}")
+
+
+def module_job(job: str, settings: Settings, now: datetime) -> dict:
+    """A job that lives in its own module (``MODULE_JOBS``). The module is imported here, not at
+    the top: one that is not on this host yet, or does not import, fails this job only and says
+    which file is meant."""
+    import importlib
+
+    module, name = MODULE_JOBS[job]
+    try:
+        fn = getattr(importlib.import_module(f"{__package__}.{module}"), name, None)
+    except ModuleNotFoundError as exc:
+        if exc.name == f"{__package__}.{module}":
+            return {"ok": False, "error": f"the job {job} is not on this host yet: pipeline/finsent/{module}.py is missing"}
+        return {"ok": False, "error": f"the job {job} cannot start: the package {exc.name} is not installed in pipeline/.venv"}
+    if fn is None:
+        return {"ok": False, "error": f"the job {job} is not on this host yet: pipeline/finsent/{module}.py has no function {name}"}
+    out = fn(settings, now)
+    return out if isinstance(out, dict) else {"ok": False, "error": f"{module}.{name} returned {type(out).__name__}, not a result"}
 
 
 # --------------------------------------------------------------------------- a second try the same day
@@ -734,7 +1086,16 @@ ROWS = (("bist", "BIST günlük"), ("us", "ABD günlük"), ("crypto", "Kripto g�
 WHY = {"closed: New York": "New York seansı kapalı", "not a trading day (a weekend)": "hafta sonu, işlem günü değil",
        "not a trading day": "işlem günü değil", "another job was using the same source": "aynı kaynağı başka bir iş kullanıyordu",
        "ended by the time limit": "süre sınırı doldu",
-       "the target is the local development database": "hedef yerel veritabanı: burada yalnız fiyat işleri çalışır", "the lake was not primed": "önce bootstrap çalışmalı (KAP dizini bu veritabanı için hazır değil)"}
+       "the target is the local development database": "hedef yerel veritabanı: bu iş yalnız bulut hedefinde çalışır",
+       "the job": "bu iş henüz bu sunucuda yok (modülü eksik)", "another machine is the writer": "bu veritabanını başka bir makine yazıyor", "the lake was not primed": "önce bootstrap çalışmalı (KAP dizini bu veritabanı için hazır değil)",
+       # the follow job (host_follow)
+       "every following portfolio is at the basket": "izleyen portföylerin hepsi yürürlükteki sepette",
+       "no portfolio follows the model basket": "model sepetini izleyen portföy yok", "no model basket yet": "model sepeti henüz hesaplanmadı",
+       "traded from the next session on": "sinyal günü: sepet bir sonraki seansın akşamı uygulanır", "followed already": "bu sepet zaten uygulandı",
+       "the target is not the cloud database": "hedef bulut veritabanı değil: portföyleri hep açık kopya işler",
+       "the copy's address is not known": "kopyanın adresi bilinmiyor (FINSENT_CLOUD_URL)", "the copy refused the token": "kopya anahtarı kabul etmedi",
+       "the copy does not know": "kopya bu isteği tanımıyor: yeni kod yayınlanmalı", "the copy did not answer": "kopya yanıt vermedi (uyuyor ya da yayında değil)",
+       "the copy's job door is closed": "kopyanın iş kapısı bir saatliğine kapalı (çok sayıda reddedilen istek)"}
 
 
 def _note(summary) -> str:
@@ -755,9 +1116,10 @@ def _note(summary) -> str:
         bits.append(f"{summary['n']} sembol")
     if "as_of" in summary and "session" in summary:
         bits.append(f"fiyat {str(summary['as_of'])[5:16]}")
-    if "new" in summary:
+    kap = "new" in summary and any(k in summary for k in ("fetched", "loaded", "scored"))      # a look at KAP (other jobs count "new" things of their own)
+    if kap:
         bits.append(f"{summary['new']} yeni bildirim" + (f", {summary.get('scored', 0)} puanlandı" if summary["new"] else ""))
-    if "changed" in summary and "new" not in summary:
+    if "changed" in summary and not kap:
         bits.append("yeni veri yazıldı" if summary["changed"] else "yeni gün yok")
     for name, part in summary.items():         # the parts of a composite job, each by what it did
         if not isinstance(part, dict) or name in ("target", "price_files", "live"):
@@ -772,9 +1134,22 @@ def _note(summary) -> str:
             bits.append("sürüm yenilendi")
         if name == "warm" and "stored" in part:
             bits.append(f"ısıtma {part['stored']}+{part.get('already', 0)}")
+    if summary.get("version"):                 # rows written, no version of its own (mark_pending)
+        bits.append("sürümü sıradaki iş bırakır")
+    if summary.get("tables_created"):
+        bits.append(f"{len(summary['tables_created'])} yeni tablo kuruldu")
+    if summary.get("status") and "following" in summary:           # the follow job: what the copy did with the portfolios that follow the basket
+        bits.append(f"sepet {str(summary.get('signal'))[5:10]}: {summary.get('applied', 0)} portföy sepete getirildi, {summary.get('orders', 0)} emir"
+                    + (f", {summary['failed']} portföy başarısız" if summary.get("failed") else "")
+                    + (" (kopyada günün kapanışı henüz yok)" if summary["status"] == "pending" else ""))
+    if "sets" in summary and "current" in summary:                 # the watch job: how many data sets are in which state
+        bits.append(f"{summary['sets']} veri kümesi: {summary['current']} güncel"
+                    + (f", {summary['waiting']} bekleniyor" if summary.get("waiting") else "") + (f", {summary['late']} gecikmiş" if summary.get("late") else ""))
     failed = [k for k, v in summary.items() if isinstance(v, dict) and (v.get("error") or v.get("stopped") or v.get("aborted") or v.get("serving_error"))]
     if failed:
         bits.append("sorunlu: " + ", ".join(failed))
+    if isinstance(summary.get("clock_ahead_s"), (int, float)):      # finsent.timecheck: only there when the clock is off by more than half a minute
+        bits.append(f"makine saati {abs(int(summary['clock_ahead_s']))} sn {'ileride' if summary['clock_ahead_s'] > 0 else 'geride'}")
     return " · ".join(bits)[:84]
 
 
@@ -791,9 +1166,82 @@ def status(settings: Settings | None = None, status_dir: Path | None = None) -> 
     try:
         with mysql_sink.connect(settings) as conn:
             out["data"] = target_state(conn)
+            out["host"] = host_state(settings, conn, status_dir)
+            out["sets"] = freshness(settings, conn, status_dir)
     except Exception as exc:  # noqa: BLE001 - the table of jobs is still worth showing
         out["data_error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
     return out
+
+
+def freshness(settings: Settings, conn, status_dir: Path) -> list[dict]:
+    """Every data set with its state (ok, waiting, late) as the watch job sees it at this moment
+    (``host_watch``); nothing when that module cannot be asked: the plain list of newest days is printed then."""
+    try:
+        from . import host_watch
+
+        return host_watch.look(settings, datetime.now(), conn, status_dir)["sets"]
+    except Exception as exc:  # noqa: BLE001 - a part of the table, not the table
+        mysql_sink.quiet_rollback(conn)
+        log.info("host: the freshness of the data sets was not computed: %s", str(exc)[:120])
+        return []
+
+
+STATES = {"ok": "güncel", "waiting": "bekleniyor", "late": "GECİKMİŞ"}
+
+
+def freshness_lines(sets: list[dict]) -> list[str]:
+    """The freshness table of the status text (Turkish): one line a data set, grouped as on the app's system page."""
+    lines = ["", "Veri tazeliği (hedef veritabanında; iş günü takvimiyle)", "-" * 100]
+    group = None
+    for s in sets:
+        if s.get("group") != group:
+            group = s.get("group")
+            lines.append(f"[{group}]")
+        lines.append(f"  {str(s.get('name')):<38} {str(s.get('newest') or 'yok'):<17} {STATES.get(s.get('state'), str(s.get('state'))):<11} "
+                     f"{s.get('note') or s.get('when') or ''}")
+    late = sum(1 for s in sets if s.get("state") == "late")
+    lines.append(f"Özet: {len(sets)} veri kümesinden {sum(1 for s in sets if s.get('state') == 'ok')} güncel"
+                 + (f", {sum(1 for s in sets if s.get('state') == 'waiting')} bekleniyor" if any(s.get("state") == "waiting" for s in sets) else "")
+                 + (f", {late} GECİKMİŞ" if late else ""))
+    return lines
+
+
+def host_state(settings: Settings, conn, status_dir: Path) -> dict:
+    """The host itself: who the database's writer is, which jobs' rows wait for a data version, the clock."""
+    from . import cloud, timecheck
+
+    out: dict = {"name": cloud.machine_name()}
+    try:
+        out["writer"] = cloud.read_writer(cloud.setting(conn, cloud.WRITER_KEY))
+    except Exception:  # noqa: BLE001 - a line of the table, not the table
+        mysql_sink.quiet_rollback(conn)
+    if settings.lake_dir:
+        out["waiting"] = waiting(Lake(settings))
+    out["clock"] = timecheck.last(status_dir)
+    return out
+
+
+def host_lines(host: dict | None) -> list[str]:
+    """The lines of the status table about the host itself (Turkish)."""
+    if not host:
+        return []
+    lines = ["", "Sunucunun kendisi", "-" * 100]
+    writer = host.get("writer")
+    if not writer:
+        lines.append(f"{'Yazan makine':<24} işaret yok (bootstrap çalışınca bu sunucu yazılır; o zamana dek masaüstünün gönderimi engellenmez)")
+    elif writer.get("host") == host.get("name"):
+        lines.append(f"{'Yazan makine':<24} bu sunucu ({writer['host']}) · {str(writer.get('since'))[:10]} gününden beri · son işaret {str(writer.get('seen'))[5:16]} UTC")
+    else:
+        lines.append(f"{'Yazan makine':<24} BAŞKA BİR MAKİNE: {writer.get('host')} · son işaret {str(writer.get('seen'))[5:16]} UTC (bu sunucu: {host.get('name')})")
+    if "waiting" in host:
+        lines.append(f"{'Sürüm bekleyen':<24} {', '.join(host['waiting']) if host['waiting'] else 'yok'}"
+                     + (" (sıradaki evening / daily-world / morning tek sürüm bırakır)" if host["waiting"] else ""))
+    clock = host.get("clock")
+    if clock:
+        ahead = float(clock["ahead_s"])
+        how = "doğru" if abs(ahead) <= 30 else f"{abs(round(ahead))} sn {'ileride' if ahead > 0 else 'geride'}"
+        lines.append(f"{'Makine saati':<24} {how} ({str(clock.get('at'))[5:16]} ölçümü, yanıtların tarih başlığından)")
+    return lines
 
 
 def status_text(st: dict) -> str:
@@ -807,15 +1255,18 @@ def status_text(st: dict) -> str:
             continue
         took = f"{int(r.get('seconds') or 0)} sn"
         lines.append(f"{r['job']:<16} {str(r['start'])[5:16]:<17} {took:>6}  {RESULTS.get(r.get('result'), str(r.get('result'))):<12} {_note(r.get('summary'))}")
-    lines += ["", "Verinin son günü (hedef veritabanında)", "-" * 100]
+    if st.get("sets"):                         # each data set with its state; without the watch module, the plain list of newest days
+        lines += freshness_lines(st["sets"])
+    lines += ["", "Verinin son günü (hedef veritabanında)" if not st.get("sets") else "Anlık fiyatlar ve veri sürümü", "-" * 100]
     if "data" in st:
         data = st["data"]
-        for key, label in ROWS:
+        for key, label in ROWS if not st.get("sets") else ():
             value = data.get(key)
             lines.append(f"{label:<24} {str(value)[:16] if value else 'yok'}")
         for market, info in (data.get("live") or {}).items():
             lines.append(f"{'Anlık fiyat ' + market:<24} {info.get('as_of')}  ({'seans açık' if info.get('session') == 'open' else 'seans kapalı'}, {info.get('n')} sembol)")
         lines.append(f"{'Veri sürümü':<24} {data.get('data_version') or 'yok'}")
+        lines += host_lines(st.get("host"))
     else:
         lines.append(f"Veritabanına bağlanılamadı: {st.get('data_error')}")
     return "\n".join(lines)

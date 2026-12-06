@@ -10,7 +10,16 @@ trend rule beat buy-and-hold). Its *volatility* is, so production forecasts a ca
 range per horizon (vol regression + empirical quantiles of standardised returns) and reports the
 direction study, trend-rule backtests and a macro driver snapshot honestly alongside it.
 
-    python -m finsent.gold_forecast --research     # walk-forward study -> MLflow + JSON
+The nine daily series come from where they already are, and the rest is asked for directly
+(``world.Http``: this project's own User-Agent, request starts spaced out, HTTP 418 / 429 stops
+the run; the ``yfinance`` package, which presents itself as a browser, is not used): gold, silver
+and the dollar rate are the instrument rows of the serving table (``instruments.py`` asked for
+them minutes before, and the forecast then stands on the very closes the pages show), the S&P 500
+is in the local store of the two markets, and the dollar index, the US 10-year yield, VIX, oil
+and copper are stored nowhere: five requests a run.
+
+    finsent gold-now [--study]                     # the host's command (host_research.gold)
+    python -m finsent.gold_forecast --research     # walk-forward study -> MLflow + JSON, then the forecast
     python -m finsent.gold_forecast                # fit, forecast, write to MySQL `forecasts`
 """
 from __future__ import annotations
@@ -19,6 +28,8 @@ import argparse
 import json
 import logging
 import os
+from datetime import date, datetime, timezone
+
 import numpy as np
 import pandas as pd
 
@@ -45,21 +56,90 @@ LABELS = {
 }
 
 
-def download() -> pd.DataFrame:
-    import yfinance as yf
+STORED = {"GOLD": "XAUUSD", "SILVER": "XAGUSD", "USDTRY": "USDTRY"}     # instrument rows of market_daily (instruments.py)
+LOCAL = {"SPX": ("us", "SPX")}          # the local store of the two markets (world.py)
+FIRST_DAY = date(1990, 1, 1)            # before the first bar of any of them
+MIN_STORED = 4000                       # a stored series shorter than this is not a whole history: it is asked for instead
+STUDY_DAYS = 7                          # the walk-forward study is redone once it is this many days behind the forecast's day
 
-    cols = {}
-    for k, t in TICKERS.items():
-        d = yf.download(t, period="max", interval="1d", progress=False, auto_adjust=False)
-        if isinstance(d.columns, pd.MultiIndex):
-            d.columns = d.columns.get_level_values(0)
-        cols[k] = d["Close"].astype(float)
-        if k == "GOLD":
-            cols["GOLD_H"], cols["GOLD_L"] = d["High"].astype(float), d["Low"].astype(float)
+
+def _closes(pairs) -> pd.Series:
+    """(day, close) pairs -> closes by day; a weekend-dated bar is the source's rounding of a Friday night and is left out (as instruments.py does)."""
+    s = pd.Series({pd.Timestamp(str(d)[:10]): float(c) for d, c in pairs if c is not None}, dtype=float).sort_index()
+    return s[s.index.day_of_week < 5]
+
+
+def _ask(http, ticker: str, now: datetime) -> pd.Series:
+    """One ticker's finished daily closes, its whole history in one request."""
+    from .market_refresh import _bars
+
+    rows = _bars(http, ticker, FIRST_DAY, now, False)
+    if not rows:
+        raise RuntimeError(f"the source returned no bars for {ticker}: nothing was written")
+    return _closes((r[0], r[4]) for r in rows)
+
+
+def _stored(conn) -> dict[str, pd.Series]:
+    """Gold, silver and the dollar rate as the serving table holds them (three reads by primary key, about 19,000 small rows)."""
+    out = {}
+    with conn.cursor() as cur:
+        for key, symbol in STORED.items():
+            cur.execute("SELECT trade_date, close FROM market_daily WHERE symbol = %s AND source = 'instrument' ORDER BY trade_date", (symbol,))
+            s = _closes(cur.fetchall())
+            if len(s) >= MIN_STORED:
+                out[key] = s
+    return out
+
+
+def _local(settings) -> dict[str, pd.Series]:
+    """The S&P 500 from the local store of the two markets, when that store is on this machine."""
+    from . import world
+
+    out = {}
+    if not world.db_path(settings).exists():
+        return out
+    conn = world.connect(settings, readonly=True)
+    try:
+        for key, (market, symbol) in LOCAL.items():
+            s = _closes(conn.execute("SELECT date, close FROM bar WHERE market = ? AND symbol = ? ORDER BY date", (market, symbol)).fetchall())
+            if len(s) >= MIN_STORED:
+                out[key] = s
+    finally:
+        conn.close()
+    return out
+
+
+def download(settings=None, conn=None, http=None, now: datetime | None = None) -> pd.DataFrame:
+    """The nine series by day, on gold's days, short gaps of the others carried forward.
+    ``conn`` (the serving database): gold, silver and the dollar rate are read from it; without
+    it, or where a stored series is missing, short or days behind gold, the source is asked.
+    ``attrs["asked"]`` names the series that cost a request."""
+    from . import world
+    from .config import get_settings
+
+    settings = settings or get_settings()
+    now = now or datetime.now(timezone.utc)
+    have: dict[str, pd.Series] = {}
+    if conn is not None:
+        have |= _stored(conn)
+    try:
+        have |= _local(settings)
+    except Exception as exc:  # noqa: BLE001 - a store that cannot be read: the series is asked for
+        log.warning("gold: the local store was not read (%s): the S&P 500 is asked for", str(exc)[:120])
+    http = http or world.Http(settings.world_user_agent, world.YAHOO_INTERVAL_S)
+    cols, asked = {}, []
+    for key, ticker in TICKERS.items():        # gold first: the others are measured against its last day
+        s = have.get(key)
+        if s is not None and key != "GOLD" and s.index[-1] < cols["GOLD"].index[-1] - pd.Timedelta(days=7):
+            s = None                           # a store that stopped being kept up: stale closes would be carried forward as if they were today's
+        if s is None:
+            s = _ask(http, ticker, now)
+            asked.append(key)
+        cols[key] = s
     df = pd.DataFrame(cols)
-    df.index = pd.to_datetime(df.index).tz_localize(None).normalize()
-    df = df[df["GOLD"].notna()].sort_index()
-    return df.ffill(limit=5)
+    df = df[df["GOLD"].notna()].sort_index().ffill(limit=5)
+    df.attrs["asked"] = asked
+    return df
 
 
 def rsi(s: pd.Series, n: int = 14) -> pd.Series:
@@ -240,8 +320,8 @@ def trend_rules(df: pd.DataFrame, since: str = "2012-01-01", cost: float = 0.000
     return res
 
 
-def research() -> dict:
-    raw = download()
+def research(raw: pd.DataFrame | None = None) -> dict:
+    raw = download() if raw is None else raw
     out = {}
     for target in TARGETS:
         df, feats = features(raw, target)
@@ -290,14 +370,45 @@ def driver_table(df: pd.DataFrame) -> list[dict]:
     return rows
 
 
-def run(study: dict | None = None) -> dict:
+def study_stale(study: dict | None, day: date) -> str | None:
+    """Why the walk-forward study is to be redone before a forecast for ``day``; None when it
+    serves: there is none, a target has none (a metal added since), or it is ``STUDY_DAYS`` behind."""
+    if not study:
+        return "there is no study file"
+    if not set(TARGETS) <= set(study):
+        return "a target has no study"
+    try:
+        behind = (day - date.fromisoformat(str(study.get("as_of"))[:10])).days
+    except ValueError:
+        return "the study does not say which day it reaches"
+    return f"the study reaches {study['as_of']}" if behind >= STUDY_DAYS else None
+
+
+def save_study(res: dict, as_of) -> dict:
+    """The study in its file (whole or not at all) with the day it reaches; returned as the file reads back."""
+    from . import model_files
+
+    model_files.write_json(_study_path(), {**res, "as_of": str(as_of)[:10]}, indent=1, default=float)
+    return model_files.read_json(_study_path())
+
+
+def load_study() -> dict:
+    from . import model_files
+
+    return model_files.read_json(_study_path()) or {}
+
+
+def run(study: dict | None = None, raw: pd.DataFrame | None = None, settings=None) -> dict:
     """Fit on all history, forecast ranges from the latest day, store in MySQL `forecasts`."""
     from .config import get_settings
     from . import mysql_sink
 
+    settings = settings or get_settings()
     if study is None:
-        study = json.loads(_study_path().read_text()) if _study_path().exists() else {}
-    raw = download()
+        study = load_study()
+    if raw is None:
+        with mysql_sink.connect(settings) as conn:
+            raw = download(settings, conn)
     rows = []
     for target in TARGETS:
         df, feats = features(raw, target)
@@ -328,7 +439,7 @@ def run(study: dict | None = None) -> dict:
                              "evaluation": "Yıl bazında ileri yürüyen test, 2012-2026"},
                    "disclaimer": "Aralıklar olasılıksaldır; %90 bandın dışına çıkış yaklaşık 10'da 1 beklenir. Yatırım tavsiyesi değildir."}
         rows.append((target, payload["as_of"], json.dumps(payload, ensure_ascii=False, default=float)))
-    with mysql_sink.connect(get_settings()) as conn, conn.cursor() as cur:
+    with mysql_sink.connect(settings) as conn, conn.cursor() as cur:
         cur.executemany("REPLACE INTO forecasts (symbol, as_of, payload) VALUES (%s, %s, %s)", rows)
     return {"written": [r[0] for r in rows], "as_of": rows[0][1]}
 
@@ -345,10 +456,12 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--research", action="store_true")
     a = ap.parse_args()
+    from . import mysql_sink
+    from .config import get_settings
+
+    with mysql_sink.connect(get_settings()) as _conn:
+        _raw = download(get_settings(), _conn)
     if a.research:
-        res = research()
-        _study_path().parent.mkdir(parents=True, exist_ok=True)
-        _study_path().write_text(json.dumps(res, indent=1, default=float))
-        print(json.dumps(run(json.loads(_study_path().read_text())), indent=1))
+        print(json.dumps(run(save_study(research(_raw), _raw.index[-1].date()), _raw), indent=1))
     else:
-        print(json.dumps(run(), indent=1))
+        print(json.dumps(run(raw=_raw), indent=1))

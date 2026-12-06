@@ -44,6 +44,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from . import timecheck
 from .config import Settings, get_settings
 
 log = logging.getLogger(__name__)
@@ -175,6 +176,7 @@ class Http:
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": self.user_agent, "Accept": "application/json"})
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    timecheck.note(resp.headers, urllib.parse.urlsplit(url).hostname or "")       # the sender's clock against ours, for free
                     return resp.read()
             except urllib.error.HTTPError as exc:
                 if exc.code in (418, 429):

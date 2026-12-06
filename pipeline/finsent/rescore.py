@@ -2,6 +2,10 @@
 lexicon). Newest first; idempotent (only rows without an ``xai`` score are taken) and keeps
 polling for a while so it also picks up windows a concurrent KAP backfill is still loading.
 
+The notice text is read from the lake's raw files, not from the serving database (the always-on
+host does not write it there): a row whose text the lake does not hold is scored from KAP's
+subject and summary line, as the history was.
+
     python -m finsent.rescore --workers 40 --batch 20
 """
 from __future__ import annotations
@@ -24,13 +28,24 @@ log = logging.getLogger("finsent.rescore")
 
 def pending(conn, limit: int) -> pd.DataFrame:
     with conn.cursor() as cur:
-        cur.execute("""SELECT d.disclosure_id, d.symbol, d.subject, d.summary, d.body, d.published_at
+        cur.execute("""SELECT d.disclosure_id, d.symbol, d.company_title, d.subject, d.summary, d.published_at
                          FROM disclosures d
                          LEFT JOIN disclosure_sentiment x ON x.disclosure_id = d.disclosure_id AND x.provider = 'xai'
                         WHERE x.disclosure_id IS NULL
                         ORDER BY d.published_at DESC LIMIT %s""", (limit,))
         rows = cur.fetchall()
-    return pd.DataFrame(rows, columns=["disclosure_id", "symbol", "subject", "summary", "body", "published_at"])
+    return pd.DataFrame(rows, columns=["disclosure_id", "symbol", "company_title", "subject", "summary", "published_at"])
+
+
+def lake_texts(lake: Lake, todo: pd.DataFrame) -> dict[str, str]:
+    """{disclosure_id: notice text} for the rows whose text the lake's raw files hold."""
+    days = sorted(set(pd.to_datetime(todo["published_at"]).dt.date)) if len(todo) else []
+    want, out = set(todo["disclosure_id"]), {}
+    for day in days:
+        for rec in lake.read_jsonl_prefix(f"raw/kap/published_date={day}/"):
+            if rec.get("disclosure_id") in want and rec.get("body"):
+                out[rec["disclosure_id"]] = str(rec["body"])
+    return out
 
 
 def run(workers: int = 40, batch: int = 20, chunk: int = 4000, idle_minutes: int = 25) -> dict:
@@ -48,8 +63,9 @@ def run(workers: int = 40, batch: int = 20, chunk: int = 4000, idle_minutes: int
             time.sleep(120)
             continue
         idle_since = None
-        items = [{"id": r.disclosure_id, "symbol": r.symbol, "subject": r.subject,
-                  "text": f"{r.subject}. {r.summary}. {r.body or ''}"} for r in todo.itertuples()]
+        texts = lake_texts(lake, todo)
+        items = [{"id": r.disclosure_id, "symbol": r.symbol, "company": r.company_title, "subject": r.subject,
+                  "text": f"{r.subject}. {r.summary}. {texts.get(r.disclosure_id, '')}"} for r in todo.itertuples()]
         groups = [items[i:i + batch] for i in range(0, len(items), batch)]
         with ThreadPoolExecutor(workers) as ex:
             results = [x for g in ex.map(grok.analyze_batch, groups) for x in g]

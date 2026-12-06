@@ -648,16 +648,21 @@ def window_days(conn: sqlite3.Connection, windows: tuple[int, ...] = WINDOWS) ->
     return pd.DataFrame(rows, columns=["window_days", "sessions", "first_date", "last_date"])
 
 
+WHOLE_DAY = "date IN (SELECT date FROM day)"     # a session taken whole: one that is only partly asked is in ``trade`` too
+
+
 def flows(settings: Settings, windows: tuple[int, ...] = WINDOWS) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Per stock, window and member: lots and value bought and sold over the window's sessions,
-    and the windows themselves. The newest stored session closes every window."""
+    and the windows themselves. The newest session taken whole closes every window; a session of
+    which only some members answered (a run that stopped halfway) is in none of them."""
     with connect(settings, readonly=True) as conn:
         meta = window_days(conn, windows)
         frames = []
-        for w, first in zip(meta["window_days"], meta["first_date"]):
-            f = pd.read_sql_query("""SELECT symbol, broker, SUM(buy_lots) AS buy_lots, SUM(sell_lots) AS sell_lots,
-                                            SUM(buy_value) AS buy_value, SUM(sell_value) AS sell_value
-                                       FROM trade WHERE date >= ? GROUP BY symbol, broker""", conn, params=[first])
+        for w, first, last in zip(meta["window_days"], meta["first_date"], meta["last_date"]):
+            f = pd.read_sql_query(f"""SELECT symbol, broker, SUM(buy_lots) AS buy_lots, SUM(sell_lots) AS sell_lots,
+                                             SUM(buy_value) AS buy_value, SUM(sell_value) AS sell_value
+                                        FROM trade WHERE date BETWEEN ? AND ? AND {WHOLE_DAY} GROUP BY symbol, broker""",
+                                  conn, params=[first, last])
             f.insert(1, "window_days", int(w))
             frames.append(f)
     cols = ["symbol", "window_days", "broker", "buy_lots", "sell_lots", "buy_value", "sell_value", "net_lots", "net_value"]
@@ -671,11 +676,12 @@ def flows(settings: Settings, windows: tuple[int, ...] = WINDOWS) -> tuple[pd.Da
 
 def daily(settings: Settings, since: date | None = None) -> pd.DataFrame:
     """One row per stock and session: how much traded, how much of it changed hands between
-    members (the sum of the net buyers' purchases), and who led each side."""
+    members (the sum of the net buyers' purchases), and who led each side. Only sessions taken
+    whole: the figures of a partly asked one would be those of the members that happened to answer."""
     cols = ["symbol", "trade_date", "lots", "value", "members", "net_lots", "top5_buy_value", "top5_sell_value",
             "top_buyer", "top_buyer_value", "top_seller", "top_seller_value"]
     with connect(settings, readonly=True) as conn:
-        t = pd.read_sql_query("SELECT date, symbol, broker, buy_lots, sell_lots, buy_value, sell_value FROM trade WHERE date >= ?",
+        t = pd.read_sql_query(f"SELECT date, symbol, broker, buy_lots, sell_lots, buy_value, sell_value FROM trade WHERE date >= ? AND {WHOLE_DAY}",
                               conn, params=[(since or date(2000, 1, 1)).isoformat()])
     if t.empty:
         return pd.DataFrame(columns=cols)
@@ -706,7 +712,8 @@ def leaders(settings: Settings, top: int = LEADERS, sessions: int = WINDOWS[-1])
         days = [d for (d,) in conn.execute("SELECT date FROM day ORDER BY date")][-sessions:]
         if not days:
             return pd.DataFrame(columns=["symbol", "payload"])
-        t = pd.read_sql_query("SELECT date, symbol, broker, buy_lots - sell_lots AS net FROM trade WHERE date >= ?", conn, params=[days[0]])
+        t = pd.read_sql_query(f"SELECT date, symbol, broker, buy_lots - sell_lots AS net FROM trade WHERE date BETWEEN ? AND ? AND {WHOLE_DAY}",
+                              conn, params=[days[0], days[-1]])
     rows = []
     for symbol, g in t.groupby("symbol"):
         total = g.groupby("broker")["net"].sum().sort_values(ascending=False)

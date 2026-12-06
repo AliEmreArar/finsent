@@ -123,6 +123,8 @@ services:
       FINSENT_PUBLIC_URL: ${FINSENT_PUBLIC_URL:-}
       FINSENT_GUEST_LLM_PER_DAY: ${FINSENT_GUEST_LLM_PER_DAY:-30}
       FINSENT_GUEST_LLM_TOTAL_PER_DAY: ${FINSENT_GUEST_LLM_TOTAL_PER_DAY:-200}
+      FINSENT_SOCIAL_DAILY_USD: ${FINSENT_SOCIAL_DAILY_USD:-3}
+      FINSENT_SOCIAL_WEB_EFFORT: ${FINSENT_SOCIAL_WEB_EFFORT:-low}
     ports: ["127.0.0.1:8090:80"]
     volumes:
       - ${FINSENT_RELEASE_DIR:-./.release}/pipeline/finsent/resources:/var/www/resources:ro
@@ -198,18 +200,19 @@ services:
       FINSENT_CLOUD_DB_PASSWORD: ${FINSENT_CLOUD_DB_PASSWORD:-}
       FINSENT_CLOUD_DB_NAME: ${FINSENT_CLOUD_DB_NAME:-finsent}
       FINSENT_CLOUD_URL: ${FINSENT_CLOUD_URL:-}                  # the copy's address, when it should not be read from its database
+      FINSENT_WRITER_NAME: ${FINSENT_WRITER_NAME:-}              # this machine's name for the writer mark (cloud-push is refused while another machine's mark is fresh); empty = the container's host name
       FINSENT_SCHEMA_SQL: /opt/finsent/backend/sql/schema.sql    # what `finsent cloud-init` applies there
       FINSENT_TAKAS_INTERVAL_S: ${FINSENT_TAKAS_INTERVAL_S:-0.5}
       FINSENT_KAP_MODE: ${FINSENT_KAP_MODE:-live}
       FINSENT_KAP_SAMPLE: /opt/finsent/data/samples/kap_disclosures_sample.jsonl
       FINSENT_KAP_MAX_BODIES: ${FINSENT_KAP_MAX_BODIES:-150}
       FINSENT_KAP_INTERVAL_S: ${FINSENT_KAP_INTERVAL_S:-3.0}
-      FINSENT_KAP_MARK_MINUTES: ${FINSENT_KAP_MARK_MINUTES:-60}  # finsent kap-now: the least minutes between two data versions
       # Not passed on purpose: FINSENT_LAKE_DIR (the lake is the s3 service here), MYSQL_TLS / MYSQL_SSL_CA /
       # MYSQL_TIME_ZONE (the serving database is the mysql service; the cloud database has its own
       # FINSENT_CLOUD_DB_* above) and the FINSENT_DATA_DIR / FINSENT_CLOUD_ENV / FINSENT_LOCAL_* family, which
       # only scripts/server/ reads on a host without Docker (docs/sunucu.md).
-      FINSENT_SOCIAL_TOP_N: ${FINSENT_SOCIAL_TOP_N:-10}
+      FINSENT_SOCIAL_TOP_N: ${FINSENT_SOCIAL_TOP_N:-5}
+      FINSENT_SOCIAL_DAILY_USD: ${FINSENT_SOCIAL_DAILY_USD:-3}
       FINSENT_SOCIAL_SYMBOLS: ${FINSENT_SOCIAL_SYMBOLS:-}
       # spark / mlflow
       FINSENT_SPARK_TARGET: ${FINSENT_SPARK_TARGET:-local}

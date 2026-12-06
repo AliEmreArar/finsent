@@ -97,8 +97,16 @@ class Settings:
         default_factory=lambda: _env("XAI_FAST_MODEL", "grok-4.20-0309-non-reasoning"))
 
     # --- social sentiment (Grok X search) ------------------------------------------
+    # host_social: one discovery call ranks what X talks about most (FINSENT_SOCIAL_LIST_N stocks at
+    # most; FINSENT_SOCIAL_DISCOVER=0 leaves the list to our own data), then a detailed read for the
+    # first FINSENT_SOCIAL_TOP_N. FINSENT_SOCIAL_SYMBOLS names the stocks to read instead.
+    # FINSENT_SOCIAL_DAILY_USD is what all X searches of a day may cost together, the page's
+    # "Şimdi ara" included (the figure the API reports).
     social_symbols: str = field(default_factory=lambda: _env("FINSENT_SOCIAL_SYMBOLS", ""))
-    social_top_n: int = field(default_factory=lambda: int(_env("FINSENT_SOCIAL_TOP_N", "10")))
+    social_top_n: int = field(default_factory=lambda: int(_env("FINSENT_SOCIAL_TOP_N", "5")))
+    social_list_n: int = field(default_factory=lambda: int(_env("FINSENT_SOCIAL_LIST_N", "12")))
+    social_discover: bool = field(default_factory=lambda: (_env("FINSENT_SOCIAL_DISCOVER", "1") or "1").strip().lower() not in ("0", "false", "no", "off"))
+    social_daily_usd: float = field(default_factory=lambda: float(_env("FINSENT_SOCIAL_DAILY_USD", "3") or 3))
     social_lookback_days: int = field(default_factory=lambda: int(_env("FINSENT_SOCIAL_LOOKBACK_DAYS", "3")))
 
     # --- KAP live ---------------------------------------------------------------------

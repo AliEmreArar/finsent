@@ -5,7 +5,8 @@
 #     scripts/server/durum.sh --json    # the same figures as one JSON object
 #
 # Reads ~/finsent-data/status/*.json (written by finsent-job.sh) and asks the target database a
-# few index lookups. Changes nothing.
+# few index lookups. Changes nothing. The last line says whether the installed crontab is the one
+# crontab.txt describes now (after an update of the code it is not, until install-cron.sh runs again).
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
@@ -15,10 +16,11 @@ cd "$FINSENT_REPO/pipeline" || exit 1
 code=$?
 if [ "${1:-}" != "--json" ]; then
     echo
-    if crontab -l 2>/dev/null | grep -q '^# >>> finsent server jobs'; then
-        echo "Zamanlayıcı: kurulu (crontab). Kayıtlar: $FINSENT_DATA/logs/"
-    else
-        echo "Zamanlayıcı: kurulu değil. Kurmak için: scripts/server/install-cron.sh"
-    fi
+    "$HERE/install-cron.sh" --check >/dev/null 2>&1
+    case $? in
+        0) echo "Zamanlayıcı: kurulu ve güncel (crontab). Kayıtlar: $FINSENT_DATA/logs/" ;;
+        1) echo "Zamanlayıcı: kurulu ama ESKİ: crontab.txt değişmiş (yeni işler ya da saatler). Güncellemek için: scripts/server/install-cron.sh" ;;
+        *) echo "Zamanlayıcı: kurulu değil. Kurmak için: scripts/server/install-cron.sh" ;;
+    esac
 fi
 exit "$code"

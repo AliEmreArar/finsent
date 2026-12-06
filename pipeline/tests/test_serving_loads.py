@@ -172,6 +172,58 @@ def test_a_run_that_fetched_nothing_writes_nothing_twice(settings, monkeypatch):
     assert out["windows"] == [5] and out["days"] == ["2026-12-02"] and out["changed"]
 
 
+def test_a_partly_asked_session_is_in_no_window_and_on_no_page(settings, monkeypatch):
+    """A run that stopped halfway (a member that failed, the time limit, an interrupted backfill)
+    leaves a session's rows in the store without the session being whole. Its figures are those of
+    the members that happened to answer: they belong to no window, no day row and no leader chart,
+    and they must not replace the whole session the serving database may hold."""
+    db = serving(monkeypatch, AKD_DDL)
+    akd_store(settings, WEEK[:2] + WEEK[3:])                    # Wednesday is missing from the whole sessions ...
+    conn = akd.connect(settings)
+    conn.executemany("INSERT INTO trade VALUES (?,?,?,?,?,?,?)",
+                     [("2026-12-02", "THYAO", "YKR", 9000.0, 0.0, 9e6, 0.0),        # ... one member of it answered,
+                      ("2026-12-07", "THYAO", "YKR", 7000.0, 0.0, 7e6, 0.0)])       # and one of the session after the newest whole one
+    conn.executemany("INSERT INTO asked VALUES (?,?,?,?)", [("2026-12-02", "YKR", 1, "t"), ("2026-12-07", "YKR", 1, "t")])
+    conn.commit()
+    conn.close()
+    db.db.execute("INSERT INTO akd_daily VALUES ('THYAO','2026-12-02',55,1,9,0,0,0,NULL,NULL,NULL,NULL)")   # the whole Wednesday, from a longer store
+    db.db.commit()
+
+    flow, meta = akd.flows(settings)
+    assert dict(zip(meta["window_days"], meta["sessions"])) == {1: 1, 5: 4, 21: 4, 63: 4}
+    assert set(meta["last_date"]) == {"2026-12-04"}
+    lots = {(r.window_days, r.broker): r.buy_lots for r in flow.itertuples()}
+    assert lots[(1, "YKR")] == 103.0 and lots[(5, "YKR")] == 100.0 + 101.0 + 102.0 + 103.0       # 9,000 and 7,000 are in neither
+    days = akd.daily(settings)
+    assert [str(d) for d in days["trade_date"]] == ["2026-11-30", "2026-12-01", "2026-12-03", "2026-12-04"]
+    chart = json.loads(akd.leaders(settings)["payload"].iloc[0])
+    assert chart["dates"] == ["2026-11-30", "2026-12-01", "2026-12-03", "2026-12-04"]
+    assert chart["members"][0] == {"broker": "YKR", "net": [100, 101, 102, 103]}
+
+    out = akd.load_serving_db(settings)
+    assert "2026-12-02" not in out["days"] and "2026-12-07" not in out["days"]
+    assert db.rows("SELECT lots, members FROM akd_daily WHERE trade_date = '2026-12-02'") == [(55.0, 9)]     # the serving row of that day stands
+    assert db.rows("SELECT COUNT(*) FROM akd_daily WHERE trade_date = '2026-12-07'") == [(0,)]
+    assert db.rows("SELECT last_date FROM akd_windows WHERE window_days = 1") == [("2026-12-04",)]
+
+
+def test_the_long_windows_are_written_as_soon_as_the_store_covers_them(settings, monkeypatch):
+    """After the history was fetched (``akd-backfill``) the store holds the 63 sessions the widest
+    window needs: the next daily run replaces what another machine's store left, the leaders with
+    it, also when that run fetched no new session (``force`` false)."""
+    db = serving(monkeypatch, AKD_DDL)
+    long_history(db, last="2026-12-03")
+    sessions = [d for d in (date(2026, 9, 1) + timedelta(days=i) for i in range(95)) if d.weekday() < 5]      # 69 sessions to 4 December
+    akd_store(settings, sessions)
+    out = akd.load_serving_db(settings, force=False)
+    assert out["windows"] == [1, 5, 21, 63] and "kept" not in out and out["changed"]
+    assert {w: n for w, n, *_ in db.rows("SELECT * FROM akd_windows")} == {1: 1, 5: 5, 21: 21, 63: 63}
+    assert db.rows("SELECT DISTINCT symbol FROM akd_flows") == [("THYAO",)]                # the other machine's sums are replaced whole
+    chart = json.loads(db.rows("SELECT payload FROM akd_leaders WHERE symbol = 'THYAO'")[0][0])
+    assert len(chart["dates"]) == 63 and chart["dates"][-1] == "2026-12-04"
+    assert db.rows("SELECT COUNT(DISTINCT trade_date) FROM akd_daily WHERE symbol = 'THYAO' AND members = 2") == [(len(sessions),)]
+
+
 def test_each_window_is_its_own_transaction_and_a_load_that_stops_leaves_the_rest_whole(settings, monkeypatch):
     """The cloud database bounds the size of a transaction: the windows go one by one, as the push
     sends them. A load that fails at the third leaves the first two new and the last two exactly
@@ -235,3 +287,34 @@ def test_custody_keeps_what_the_store_does_not_hold(settings, monkeypatch):
     # again, with nothing new: the newest days are written over, nothing else, and nothing counts as changed
     out = takas.load_serving_db(settings, since=date(2026, 8, 1))
     assert out["stocks_replaced"] == 0 and not out["changed"] and len(db.rows("SELECT * FROM takas_holdings")) == 4
+
+
+def test_a_day_the_serving_database_holds_more_of_is_not_sent_again_every_run(settings, monkeypatch):
+    """A period end fetched for the funds' holdings alone is a day of a few stocks in this store and
+    of every stock in the serving database. Its rows are each one stock's own snapshot, so the
+    store has nothing to add; a count that differs must not make every run write the day again
+    and leave a data version for it. A stock the serving rows of that day lack is still added."""
+    db = serving(monkeypatch, TAKAS_DDL)
+    for sym in ("THYAO", "GARAN", "ASELS"):                     # 27 November, whole, from a longer store; the newer days too
+        for d in ("2026-11-27", "2026-12-02", "2026-12-03"):
+            db.db.execute("INSERT INTO takas_daily (symbol, trade_date, holders) VALUES (?, ?, 99)", (sym, d))
+    db.db.commit()
+    for d, symbols in ((date(2026, 11, 27), ("THYAO",)), (date(2026, 12, 2), ("THYAO", "GARAN", "ASELS")), (date(2026, 12, 3), ("THYAO", "GARAN", "ASELS"))):
+        for sym in symbols:
+            store_reply = reply({"CIY": (600, 0, 0, 0, 0), "IYM": (400, 0, 0, 0, 0)})
+            conn = takas.connect(settings)
+            takas._store(conn, sym, d, store_reply, takas.parse(store_reply))
+            conn.commit()
+            conn.close()
+    takas.load_serving_db(settings, since=date(2026, 8, 1))     # the first load brings the newest days and the holders
+    out = takas.load_serving_db(settings, since=date(2026, 8, 1))
+    assert not out["changed"] and "2026-11-27" not in out["days"]
+    assert db.rows("SELECT holders FROM takas_daily WHERE symbol = 'THYAO' AND trade_date = '2026-11-27'") == [(99,)]      # the fuller day's row stands
+    conn = takas.connect(settings)                              # the store learns a stock of that day the serving rows do not have
+    takas._store(conn, "NEWCO", date(2026, 11, 27), store_reply, takas.parse(store_reply))
+    conn.commit()
+    conn.close()
+    out = takas.load_serving_db(settings, since=date(2026, 8, 1))
+    assert out["changed"] and "2026-11-27" in out["days"]
+    assert sorted(db.rows("SELECT symbol, holders FROM takas_daily WHERE trade_date = '2026-11-27'")) == [("ASELS", 99), ("GARAN", 99), ("NEWCO", 2), ("THYAO", 99)]
+    assert not takas.load_serving_db(settings, since=date(2026, 8, 1))["changed"]
