@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta
 
 import pendulum
 from airflow.decorators import dag, task
-from airflow.exceptions import AirflowSkipException
+from airflow.exceptions import AirflowFailException, AirflowSkipException
 from airflow.models.param import Param
 from airflow.operators.trigger_dagrun import TriggerDagRunOperator
 
@@ -278,12 +278,22 @@ def finsent_ingest():
         """What the run produced goes to the always-on copy's database (finsent.cloud): the parts of
         the shared tables that changed. Then the copy is asked for its heavy pages once, so that the
         first visitor does not wait for them; a copy that is asleep or unreachable is a note in the
-        result, not a failure. Does nothing when no cloud database is configured."""
+        result, not a failure. Does nothing when no cloud database is configured.
+
+        Parts the push held back (this database holds far fewer rows of them than were sent, or none:
+        finsent.cloud.guard) fail the task after everything else was sent and warmed: the copy keeps
+        its rows, and the owner sees it here instead of in a return value nobody opens. It is the
+        same every evening until `finsent cloud-push --allow-drop` / `--force` (when this database is
+        right) or the missing rows are back, so the task is not tried again."""
         try:
             from finsent import cloud
         except ImportError:          # the DAG file is mounted, the package is part of the image: an image built before this step
             return {"skipped": "this pipeline image has no finsent.cloud yet: rebuild it (docker compose build airflow)"}
-        return cloud.run()
+        out = cloud.run()
+        if out.get("held_back"):
+            raise AirflowFailException("cloud push: parts were held back and left as they are in the cloud ("
+                                       + cloud.held_text(out["held_back"]) + "). The rest was sent. " + str(out.get("note") or ""))
+        return out
 
     @task(retries=2, trigger_rule="all_done")
     def jarvis_push() -> dict:

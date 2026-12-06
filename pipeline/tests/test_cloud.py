@@ -273,18 +273,26 @@ def test_a_warm_up_writes_its_key_as_a_hash_and_removes_it(monkeypatch):
     import hashlib
 
     db = _Db({"copy_url": "https://finsent-abcd.onrender.com"})
-    db.close = lambda: None
+    held = []                                                                                  # connections open now
+
+    def connect(cfg):
+        held.append(1)
+        return db
+    db.close = held.pop
     monkeypatch.setenv("FINSENT_CLOUD_DB_HOST", "gateway.example.com")
     monkeypatch.delenv("FINSENT_CLOUD_URL", raising=False)
-    monkeypatch.setattr(cloud, "connect_target", lambda cfg: db)
+    monkeypatch.setattr(cloud, "connect_target", connect)
     seen = {}
 
     def post(url, headers, payload):
         seen["during"] = db.settings.get("warm_key")
         seen["key"] = headers["X-FinSent-Warm"]
+        seen["held"] = len(held)
         return 200, {"kept": "stored", "ms": 3}
 
     out = cloud.warm(paths=["/api/overview"], post=post, wait=lambda s: None)
+    # the copy takes minutes; the cloud database drops a connection idle that long: none is held meanwhile
+    assert seen["held"] == 0 and held == []
     digest, until = seen["during"].split(":")
     assert out["stored"] == 1 and out["url"] == "https://finsent-abcd.onrender.com"
     assert digest == hashlib.sha256(seen["key"].encode()).hexdigest() and seen["key"] not in seen["during"]
@@ -297,9 +305,171 @@ def test_a_warm_up_writes_its_key_as_a_hash_and_removes_it(monkeypatch):
     import pytest
     with pytest.raises(RuntimeError):
         cloud.warm(paths=["/api/overview"], post=broken, wait=lambda s: None)
-    assert "warm_key" not in db.settings
+    assert "warm_key" not in db.settings and held == []
 
     nowhere = _Db({})
     nowhere.close = lambda: None
     monkeypatch.setattr(cloud, "connect_target", lambda cfg: nowhere)
     assert "skipped" in cloud.warm(post=post) and "warm_key" not in nowhere.settings           # the address is not known: nothing is asked
+
+
+# --------------------------------------------------------------------------- a push from a source that is not the whole database
+def _guarded(source, sent, **flags):
+    send, drop = cloud.plan(source, sent)
+    return cloud.guard(source, sent, send, drop, **flags)
+
+
+def test_the_daily_push_of_a_full_database_goes_through_as_planned():
+    sent = {"2026-10": (12000, 1), "2026-11": (12600, 2), "2026-12": (1800, 3)}
+    grown = sent | {"2026-12": (2400, 9)}                                                             # a new day
+    assert _guarded(grown, sent) == (["2026-12"], [], {})
+    fewer = sent | {"2026-11": (12570, 8)}                                                            # a pair that left the most traded ones
+    assert _guarded(fewer, sent) == (["2026-11"], [], {})
+    assert _guarded({"2026-12": (5, 1)}, {}) == (["2026-12"], [], {})                                 # the first push ever
+    assert _guarded({"all": (95, 2)}, {"all": (100, 1)}) == (["all"], [], {})                         # a table in one part, a few rows fewer
+
+
+def test_the_old_end_of_a_rolling_window_may_shrink_and_go():
+    """akd_daily keeps 200 days: its oldest month has fewer rows every day, then none. Legitimate
+    as long as every later part is whole."""
+    sent = {"2026-05": (600, 1), "2026-06": (12000, 2), "2026-07": (13000, 3), "2026-12": (1800, 4)}
+    rolled = {"2026-06": (2400, 7), "2026-07": (13000, 3), "2026-12": (2400, 8)}                      # May gone, June a fifth of what it was
+    assert _guarded(rolled, sent, rolling=True) == (["2026-06", "2026-12"], ["2026-05"], {})
+    # only a table that is declared to roll: in any other one the same picture is history that went missing
+    assert _guarded(rolled, sent) == (["2026-12"], [], {"shrunk": ["2026-06"], "gone": ["2026-05"]})
+    assert "akd_daily" in cloud.ROLLING and "market_daily" not in cloud.ROLLING and "disclosures" not in cloud.ROLLING
+    # and a window moves on by a month or two, not by most of the table
+    year = {f"2026-{m:02d}": (4000, m) for m in range(1, 13)}
+    newest = {"2026-12": (4000, 12)}
+    assert _guarded(newest, year, rolling=True) == ([], [], {"gone": sorted(set(year) - set(newest))})
+
+
+def test_a_source_whole_only_in_its_newest_months_does_not_remove_the_history():
+    """A desktop database that was made again: complete from here on, the years before it missing
+    or thin. Every part after the oldest one that is whole used to count as "the old end"."""
+    year = {f"2026-{m:02d}": (12000, m) for m in range(1, 13)}
+    newest = {"2026-12": (12600, 99)}                                                                 # only the newest month, and it is whole
+    assert _guarded(newest, year) == (["2026-12"], [], {"gone": [f"2026-{m:02d}" for m in range(1, 12)]})
+    # prices again for the last 45 days only: the months before hold crypto and US rows, no BIST
+    thin = {p: ((4000, 50) if p < "2026-11" else (12000, 60)) for p in year}
+    send, drop, held = _guarded(thin, year)
+    assert (send, drop) == (["2026-11", "2026-12"], []) and held == {"shrunk": [f"2026-{m:02d}" for m in range(1, 11)]}
+    # disclosures of two months at the source, six years in the cloud
+    sent = {f"{y}-{m:02d}": (4000, y * 100 + m) for y in range(2021, 2027) for m in range(1, 13)}
+    two = {"2026-11": (4000, 202611), "2026-12": (4100, 7)}
+    send, drop, held = _guarded(two, sent)
+    assert (send, drop) == (["2026-12"], []) and len(held["gone"]) == 70
+    assert _guarded(two, sent, allow_drop=True)[1] == sorted(set(sent) - set(two))                    # the owner says the source is right
+
+
+def test_what_was_held_back_fits_one_line():
+    held = {"market_daily": {"shrunk": [f"2026-{m:02d}" for m in range(1, 11)]}, "disclosures": {"gone": ["2021-01", "2021-02"], "shrunk": ["2026-11"]}}
+    assert cloud.held_text(held) == "disclosures: gone 2021-01, 2021-02, shrunk 2026-11; market_daily: shrunk 2026-01, 2026-02, 2026-03 … (10)"
+
+
+def test_an_empty_source_removes_nothing():
+    sent = {"2026-11": (12600, 2), "2026-12": (1800, 3)}
+    assert _guarded({}, sent) == ([], [], {"gone": ["2026-11", "2026-12"]})                           # the machine that never ran the pipeline
+    assert _guarded({}, {"all": (40, 1)}) == ([], [], {"gone": ["all"]})
+    assert _guarded({}, sent, allow_drop=True) == ([], ["2026-11", "2026-12"], {})                    # the owner says the source is right
+
+
+def test_an_older_or_half_filled_source_does_not_replace_what_it_lacks():
+    sent = {"2026-10": (12000, 1), "2026-11": (12600, 2), "2026-12": (1800, 3)}
+    stale = {"2026-10": (12000, 1), "2026-11": (3000, 7)}                                             # loaded from a snapshot of 7 November
+    assert _guarded(stale, sent) == ([], [], {"shrunk": ["2026-11"], "gone": ["2026-12"]})
+    assert _guarded(stale, sent, force=True) == (["2026-11"], [], {"gone": ["2026-12"]})
+    assert _guarded(stale, sent, allow_drop=True, force=True) == (["2026-11"], ["2026-12"], {})
+    hole = {"2026-10": (12000, 1), "2026-11": (3000, 7), "2026-12": (2400, 9)}                        # current again, a hole behind it
+    assert _guarded(hole, sent) == (["2026-12"], [], {"shrunk": ["2026-11"]})
+    no_world = {"2026-10": (5000, 5), "2026-11": (5200, 6), "2026-12": (700, 7)}                      # every month without two of the three markets
+    assert _guarded(no_world, sent) == ([], [], {"shrunk": ["2026-10", "2026-11", "2026-12"]})
+    assert _guarded({"all": (700, 2)}, {"all": (1800, 1)}) == ([], [], {"shrunk": ["all"]})           # a table in one part, most of it gone
+    undated = {"2026-12": (1800, 3)}                                                                  # rows without a date got one: not judged
+    assert _guarded(undated, {"2026-12": (1800, 3), "null": (4, 1)}) == ([], ["null"], {})
+
+
+def test_a_database_is_never_pushed_to_itself(monkeypatch):
+    from dataclasses import replace
+
+    from finsent.config import get_settings
+
+    same = cloud.same_endpoint
+    assert same({"host": "localhost", "port": 3307, "database": "finsent"}, {"host": "127.0.0.1", "port": 3307, "database": "FinSent"})
+    assert same({"host": "Gateway01.EU.example.com.", "port": 4000, "database": "finsent"}, {"host": "gateway01.eu.example.com", "port": "4000", "database": "finsent"})
+    assert not same({"host": "127.0.0.1", "port": 3307, "database": "finsent"}, {"host": "127.0.0.1", "port": 4000, "database": "finsent"})
+    assert not same({"host": "127.0.0.1", "port": 3307, "database": "finsent"}, {"host": "127.0.0.1", "port": 3307, "database": "test"})
+    assert not same({"host": "mysql", "port": 3306, "database": "finsent"}, {"host": "gateway.example.com", "port": 4000, "database": "finsent"})
+
+    def no_connection(*args, **kwargs):
+        raise AssertionError("refused before any connection is opened")
+    monkeypatch.setattr(cloud, "connect_source", no_connection)
+    monkeypatch.setattr(cloud, "connect_target", no_connection)
+    for name, value in (("HOST", "gateway.example.com"), ("PORT", "4000"), ("NAME", "finsent"), ("USER", "u"), ("PASSWORD", "")):
+        monkeypatch.setenv(f"FINSENT_CLOUD_DB_{name}", value)
+    writer = replace(get_settings(), mysql_host="gateway.example.com", mysql_port=4000, mysql_database="finsent")     # the always-on host's settings
+    for dry_run in (False, True):
+        try:
+            cloud.push(writer, dry_run=dry_run)
+            raise AssertionError("pushed a database to itself")
+        except cloud.Refused as exc:
+            assert "itself" in str(exc)
+
+
+class _Plain:
+    """A connection that answers every statement with ``rows`` and keeps what it was asked."""
+
+    def __init__(self, rows=()):
+        self.rows, self.sql, self.closed = list(rows), [], False
+
+    def cursor(self, *args):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, args=()):
+        self.sql.append(sql)
+        return 0
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+def test_a_source_without_prices_is_refused_before_anything_is_touched(monkeypatch):
+    from dataclasses import replace
+
+    from finsent.config import get_settings
+
+    src, dst = _Plain(rows=[]), _Plain()                                           # market_daily is there and empty
+    monkeypatch.setattr(cloud, "connect_source", lambda settings: src)
+    monkeypatch.setattr(cloud, "connect_target", lambda cfg: dst)
+    monkeypatch.setattr(cloud, "same_database", lambda a, b: False)
+    monkeypatch.setenv("FINSENT_CLOUD_DB_HOST", "gateway.example.com")
+    home = replace(get_settings(), mysql_host="127.0.0.1", mysql_port=3307, mysql_database="finsent")
+    for flags in ({}, {"allow_drop": True, "force": True}, {"dry_run": True}):     # no flag talks it into it
+        try:
+            cloud.push(home, **flags)
+            raise AssertionError("pushed an empty source")
+        except cloud.Refused as exc:
+            assert "no prices" in str(exc)
+    assert dst.sql == [] and src.closed and dst.closed                             # nothing was asked of the cloud database, not even its state table
+
+
+def test_the_latest_quotes_are_a_databases_own():
+    assert cloud.LIVE == "market_live" and cloud.LIVE in cloud.SKIP                # never read for a push
+    assert cloud.LIVE not in snapshot.TABLES and cloud.LIVE not in cloud.PARTS     # and not in a published snapshot
+    schema = cloud.schema_file().read_text(encoding="utf-8")
+    assert sum(s.startswith("CREATE TABLE IF NOT EXISTS market_live") for s in cloud.statements(schema)) == 1    # but made over there with the others

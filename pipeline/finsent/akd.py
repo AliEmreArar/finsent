@@ -748,8 +748,68 @@ WINDOW_COLS = ["window_days", "sessions", "first_date", "last_date"]
 DAILY_KEEP_DAYS = 200            # the per-session rows the pages chart; the local store keeps everything
 
 
-def load_serving_db(settings: Settings) -> dict:
-    """Rebuild the three tables as a copy of what the local store gives, in one transaction."""
+def windows_to_load(store: dict[int, tuple[int, str]], serving: dict[int, tuple[int, str]],
+                    windows: tuple[int, ...] = WINDOWS) -> tuple[list[int], dict[int, str]]:
+    """Which windows the serving database gets from the local store, and why the others are left
+    as they are. Both sides as {window: (sessions it covers, its last day)}.
+
+    A window is a sum over the newest sessions, so it can only be written whole. A store that is
+    younger than the window (a new machine: it starts with a week of sessions) cannot rebuild the
+    three months another machine's store put there, and must not replace them with its week. A
+    window is written when the store holds all of its sessions, or at least as many as the serving
+    rows cover (nothing is lost), or when there is nothing there yet; never when the serving rows
+    reach a later day than the store does."""
+    load, kept = [], {}
+    for w in windows:
+        if w not in store:
+            continue
+        n, last = store[w]
+        if w not in serving:
+            load.append(w)
+            continue
+        have_n, have_last = serving[w]
+        if str(last) < str(have_last):
+            kept[w] = f"the serving rows reach {have_last}, the local store only {last}"
+        elif n >= w or n >= have_n:
+            load.append(w)
+        else:
+            kept[w] = f"the local store holds {n} of the window's {w} sessions and the serving rows cover {have_n}: left as they are until the store is long enough"
+    return load, kept
+
+
+def _serving_state(conn, since: date) -> tuple[dict[int, tuple[int, str]], dict[str, int], dict[int, str]]:
+    """What the serving database holds: its windows, its per-day row counts from ``since`` on, and each window's first day."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT window_days, sessions, first_date, last_date FROM akd_windows")
+        rows = cur.fetchall()
+        cur.execute("SELECT trade_date, COUNT(*) FROM akd_daily WHERE trade_date >= %s GROUP BY trade_date", (since,))
+        per_day = {str(d)[:10]: int(n) for d, n in cur.fetchall()}
+    return {int(w): (int(n), str(last)[:10]) for w, n, _first, last in rows}, per_day, {int(w): str(first)[:10] for w, _n, first, _last in rows}
+
+
+def load_serving_db(settings: Settings, force: bool = True, everything: bool = False) -> dict:
+    """The serving tables from the local store, without taking away what the store cannot rebuild
+    (the serving database may have been filled from another machine's longer store, and this one
+    may be weeks old). One transaction per unit, the way ``cloud.push`` sends these tables: each
+    window with its ``akd_windows`` row (the widest with the leaders), then the day rows. A window
+    is replaced whole or not at all, which is what a page needs, and no transaction is larger
+    than what the cloud database has already taken (a distributed database bounds their size; all
+    four windows, the days and the leaders in one would be the largest write this project makes).
+    A run that stops halfway leaves the remaining windows as they were, under their own dates;
+    the next run sees that they differ and writes them.
+
+    * ``akd_daily`` (a row per stock and session): only days the store holds are written, and of
+      those only the ones that differ and the newest few (a session is asked again while a stock
+      in it does not balance, so its rows can change). Days older than the table's window
+      (``DAILY_KEEP_DAYS`` before the store's newest session) are removed, as they always were.
+    * ``akd_flows`` / ``akd_windows`` (sums over 1, 5, 21 and 63 sessions): a window is replaced
+      only when the store can rebuild it (``windows_to_load``); the others stay, with the dates
+      they were computed for, and the result names them under ``kept``.
+    * ``akd_leaders`` (day by day over the widest window): replaced only together with that window.
+
+    ``force`` false leaves alone a window whose sessions and dates are already the serving ones
+    (a run that fetched nothing new). ``everything`` writes every day the store holds in the
+    table's window again, not only the ones that differ (``finsent akd-load``)."""
     from . import mysql_sink
 
     if not db_path(settings).exists():
@@ -758,22 +818,53 @@ def load_serving_db(settings: Settings) -> dict:
     if flow.empty:
         return {"akd_flows": 0}
     last = date.fromisoformat(meta["last_date"].max())
-    days = daily(settings, since=last - timedelta(days=DAILY_KEEP_DAYS))
-    lead = leaders(settings)
+    since = last - timedelta(days=DAILY_KEEP_DAYS)
+    days = daily(settings, since=since)
     brokers = pd.DataFrame([{"code": c, "name": v["name"], "kind": v.get("kind", "broker")} for c, v in takas.load_brokers().items()])
     unnamed = sorted(set(flow["broker"]) - set(brokers["code"]))        # a member the broker list does not know yet: shown by its code
     brokers = pd.concat([brokers, pd.DataFrame([{"code": c, "name": c, "kind": "broker"} for c in unnamed])], ignore_index=True)
+    store = {int(r.window_days): (int(r.sessions), str(r.last_date)) for r in meta.itertuples()}
+    first = {int(r.window_days): str(r.first_date) for r in meta.itertuples()}
     with mysql_sink.connect(settings) as conn:
         with conn.cursor() as cur:
             for ddl in SERVING_DDL:
                 cur.execute(ddl)
-            for table in ("akd_flows", "akd_daily", "akd_windows", "akd_leaders"):
-                cur.execute(f"DELETE FROM {table}")
+        serving, per_day, serving_first = _serving_state(conn, since)
+        load, kept = windows_to_load(store, serving)
+        if not force:                          # nothing new was fetched: a window that already says the same is not written again
+            load = [w for w in load if serving.get(w) != store[w] or serving_first.get(w) != first[w]]
+        days["_day"] = days["trade_date"].astype(str)
+        mine_days = days.groupby("_day").size().to_dict()
+        send = set(mine_days) if everything else set(takas.days_to_send(mine_days, per_day, tail=5 if force else 0))
+        differ = takas.days_to_send(mine_days, per_day, tail=0)
+        part = days[days["_day"].isin(send)].drop(columns="_day")
+        out: dict = {"akd_windows": 0, "akd_flows": 0, "akd_daily": 0, "akd_leaders": 0}
+        lead = leaders(settings) if WINDOWS[-1] in load else None      # computed before anything is taken away
+        conn.commit()                          # the reads end here; each unit below is a transaction of its own
         mysql_sink.upsert(conn, "brokers", brokers, ["code", "name", "kind"])
-        return {"akd_windows": mysql_sink.upsert(conn, "akd_windows", meta, WINDOW_COLS),
-                "akd_flows": mysql_sink.upsert(conn, "akd_flows", flow, FLOW_COLS),
-                "akd_daily": mysql_sink.upsert(conn, "akd_daily", days, DAILY_COLS),
-                "akd_leaders": mysql_sink.upsert(conn, "akd_leaders", lead, ["symbol", "payload"]), "unnamed_members": unnamed}
+        conn.commit()
+        for w in load:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM akd_flows WHERE window_days = %s", (w,))
+            out["akd_flows"] += mysql_sink.upsert(conn, "akd_flows", flow[flow["window_days"] == w], FLOW_COLS)
+            out["akd_windows"] += mysql_sink.upsert(conn, "akd_windows", meta[meta["window_days"] == w], WINDOW_COLS)
+            if w == WINDOWS[-1]:               # the card's day-by-day chart spans the widest window: it goes with it
+                with conn.cursor() as cur:
+                    cur.execute("DELETE FROM akd_leaders")
+                out["akd_leaders"] = mysql_sink.upsert(conn, "akd_leaders", lead, ["symbol", "payload"])
+            conn.commit()
+        if WINDOWS[-1] not in load and WINDOWS[-1] in kept:
+            kept["leaders"] = "the day-by-day chart spans the widest window: left as it is with it"
+        with conn.cursor() as cur:
+            # the table's own window: sessions older than it are not charted. Never when the serving rows are the newer ones.
+            if not per_day or max(per_day) <= last.isoformat():
+                cur.execute("DELETE FROM akd_daily WHERE trade_date < %s", (since,))
+        out["akd_daily"] = mysql_sink.upsert(conn, "akd_daily", part, DAILY_COLS)          # committed when the connection closes
+    out |= {"windows": load, "days": sorted(send), "unnamed_members": unnamed, "changed": bool(load or differ)}
+    if kept:
+        out["kept"] = {str(k): v for k, v in kept.items()}
+        log.warning("akd serving load: left as they are: %s", out["kept"])
+    return out
 
 
 def status(settings: Settings) -> dict:
@@ -805,8 +896,8 @@ def run(settings: Settings | None = None, end: date | None = None) -> dict:
         stats["months_built"] = complete_months(settings)       # a month whose last session has just been stored
     except Exception as exc:  # noqa: BLE001 - the sessions are stored; the month is written on the next run
         log.warning("akd: a month could not be written from its sessions: %s", exc)
-    try:
-        stats["serving"] = load_serving_db(settings)
+    try:                                       # a run that fetched no session writes only what the serving database lacks
+        stats["serving"] = load_serving_db(settings, force=bool(stats.get("sessions")))
     except Exception as exc:  # noqa: BLE001 - the local store is the source of truth; serving can be reloaded
         log.warning("akd serving load failed: %s", exc)
         stats["serving_error"] = str(exc)[:200]

@@ -1211,7 +1211,22 @@ def serving_frames(data: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
                        "fund_assets": assets.reindex(columns=TABLE_COLS["fund_assets"]), "fund_peers": peers})
 
 
-def load_serving_db(settings: Settings) -> dict:
+WHOLE = 0.8                       # a store that gives this share of the rows the serving tables hold has not lost them
+
+
+def would_shrink(have: dict[str, int], new: dict[str, int], whole: float = WHOLE) -> dict[str, str]:
+    """The tables a load would leave with clearly fewer rows than the serving database holds now:
+    {table: why}. Both sides as {table: rows}. The load is a rebuild, so a local store that is
+    younger than the one the serving tables were filled from (a new machine, a lost file) would
+    take months of reports away; it is refused instead."""
+    return {t: f"the serving table holds {n} rows, the local store gives {new.get(t, 0)}"
+            for t, n in have.items() if n and new.get(t, 0) < whole * n}
+
+
+def load_serving_db(settings: Settings, force: bool = False) -> dict:
+    """Rebuild the serving tables from the local store. Refused, with the reason under ``kept``,
+    when the store would leave a table clearly smaller than it is (``would_shrink``); ``force``
+    for when that is meant."""
     from . import mysql_sink
 
     frames = serving_frames(look_through(settings))
@@ -1228,6 +1243,14 @@ def load_serving_db(settings: Settings) -> dict:
                                 WHERE table_schema = DATABASE() AND table_name = %s AND column_name = %s""", (table, column))
                 if not cur.fetchone()[0]:
                     cur.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+            have = {}
+            for table in TABLE_COLS:
+                cur.execute(f"SELECT COUNT(*) FROM {table}")
+                have[table] = int(cur.fetchone()[0])
+            lost = {} if force else would_shrink(have, {table: len(frame) for table, frame in frames.items()})
+            if lost:
+                log.warning("fund serving load refused, the tables are left as they are: %s", lost)
+                return {"kept": lost}
             # The serving tables mirror the local store: all of them are rebuilt each time, so a report
             # the parser no longer reads leaves nothing behind. One transaction (committed when the
             # connection closes): the pages keep showing the previous load until the new one is whole.

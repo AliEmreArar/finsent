@@ -20,6 +20,13 @@ the other side, next to the data they describe. A part whose fingerprint changed
 one transaction: its rows are deleted and written again, so a correction of old prices travels
 like a new day does, and a push that stops halfway leaves every part either old or new.
 
+Replacing is only right from the machine that holds the whole database. A push therefore refuses
+a source without prices and a source that is the cloud database itself, and holds back the parts
+of which the source has lost rows the way an empty or older database lacks them (``guard``; the
+overrides are ``--allow-drop`` and ``--force``). A second machine that only keeps prices fresh
+does not push at all: it writes its rows straight into the cloud database (``daily.py``,
+``live.py``), and ``market_live``, the latest quotes, is each database's own and never sent.
+
 The copy keeps the answers that are the same for every visitor until the data changes
 (backend/src/Cache.php). So a push that changed something leaves a new ``data_version`` there, and
 then asks the copy for the heavy answers once (``warm``): the first visitor of the day finds them
@@ -50,7 +57,8 @@ log = logging.getLogger(__name__)
 
 STATE = "cloud_sync"
 CACHE = "api_cache"                    # the answers a copy keeps for itself (backend/src/Cache.php): never sent
-SKIP = snapshot.PERSONAL | {STATE, CACHE}
+LIVE = "market_live"                   # the latest delayed quotes (live.py), written straight into each database: never sent
+SKIP = snapshot.PERSONAL | {STATE, CACHE, LIVE}
 BATCH = 500
 # A few values in the cloud database's app_settings that the copy and this module leave for each other.
 SETTINGS = "app_settings"
@@ -71,7 +79,7 @@ WARM = (
     "/api/funds", "/api/funds/list?sort=nav&dir=desc&limit=120&held=1",                                             # funds
     "/api/world/crypto", "/api/world/us", "/api/world-scan", "/api/symbols?market=crypto", "/api/symbols?market=us",
     "/api/market/XU100?range=1y&interval=1d", "/api/market/BTCUSDT?range=1m", "/api/market/SPX?range=1m",           # the benchmarks
-    "/api/gold-analysis", "/api/pipeline",
+    "/api/gold-analysis", "/api/metals", "/api/pipeline",
 )
 WARM_MINUTES = 30                      # how long a warm-up's key is good for
 WAKE_TRIES = 8                         # a sleeping free host needs about a minute: asked again this many times, WAKE_WAIT apart
@@ -102,6 +110,19 @@ COLLATION = "utf8mb4_general_ci"       # the cloud database has no Turkish colla
 
 class NotConfigured(RuntimeError):
     """No cloud database is named in the environment."""
+
+
+class Refused(RuntimeError):
+    """This push would empty the cloud database instead of bringing it up to date: nothing was sent."""
+
+
+WHOLE = 0.8                            # a part that still holds this share of the rows that were sent has not lost them
+# The tables that keep a window of days and legitimately lose rows at their old end (akd.DAILY_KEEP_DAYS),
+# and how many of the oldest parts may shrink or go in one push: the month that left the window and the
+# one that is leaving it. Every other table only grows; rows missing from its old months are a source
+# that is not the whole database, however complete its newest month is.
+ROLLING = frozenset({"akd_daily"})
+ROLL_PARTS = 2
 
 
 # --------------------------------------------------------------------------- connections
@@ -189,6 +210,85 @@ def plan(source: dict[str, tuple[int, int]], sent: dict[str, tuple[int, int]], s
     send = sorted(p for p, fp in source.items() if sent.get(p) != fp and not (since and re.fullmatch(r"\d{4}-\d{2}", p) and p < since))
     drop = sorted(p for p in sent if p not in source)
     return send, drop
+
+
+def guard(source: dict[str, tuple[int, int]], sent: dict[str, tuple[int, int]], send: list[str], drop: list[str],
+          allow_drop: bool = False, force: bool = False, rolling: bool = False) -> tuple[list[str], list[str], dict[str, list[str]]]:
+    """What of a table's plan is safe to carry out: (parts to send, parts to remove, parts held back).
+
+    A push makes the cloud table equal to the source, so a source that is not the whole database
+    (a machine with empty tables, one loaded from an older snapshot, a store that was lost) would
+    remove there what it does not have here. Such a source and a healthy one are told apart by
+    *where* rows are missing, against what was sent last time:
+
+    * a part is **whole** when the source still holds at least ``WHOLE`` of the rows that were sent
+      for it (a day's small corrections, a pair that left the most traded ones);
+    * in a table that keeps a rolling window (``rolling``; the tables in ``ROLLING``) the
+      **oldest** parts may shrink or go while every part after them is whole: ``akd_daily`` holds
+      the last 200 days, so its oldest month has fewer rows every day and then none, legitimately.
+      At most ``ROLL_PARTS`` of them in one push: more than that is not a window moving on;
+    * anything else that lost rows (the newest parts, a part between two whole ones, a table with
+      no whole part left, and in every other table the old months too: a database made again that
+      is whole only in its newest months must not remove the history) is what an empty, older or
+      half-filled source looks like. Those parts are **held back**: one that shrank is not
+      replaced, one that is gone is not removed.
+
+    ``force`` replaces the parts that shrank anyway, ``allow_drop`` removes the ones that are gone
+    anyway: for the owner who knows the source is right (rows were deleted on purpose). A part of
+    rows without a date ("null") is not judged. Pure; ``plan`` itself is unchanged."""
+    lost = {p for p, (n, _) in sent.items() if p != "null" and (p not in source or source[p][0] < WHOLE * n)}
+    whole = {p for p in sent if p != "null" and p not in lost}
+    if rolling and whole:
+        old = {p for p in lost if p < min(whole)}  # older than everything whole: the end of a rolling window
+        if len(old) <= ROLL_PARTS:
+            lost -= old
+    shrunk = sorted(p for p in lost if p in source and not force)
+    gone = sorted(p for p in lost if p not in source and not allow_drop)
+    held = {k: v for k, v in (("shrunk", [p for p in shrunk if p in send]), ("gone", [p for p in gone if p in drop])) if v}
+    return [p for p in send if p not in shrunk], [p for p in drop if p not in gone], held
+
+
+def held_text(held_back: dict[str, dict[str, list[str]]]) -> str:
+    """The parts a push held back, short enough for a log line or a failed task's message:
+    ``market_daily: shrunk 2026-01, 2026-02 … (10); disclosures: gone 2021-01 … (70)``."""
+    def some(parts: list[str]) -> str:
+        return ", ".join(parts[:3]) + (f" … ({len(parts)})" if len(parts) > 3 else "")
+    return "; ".join(f"{table}: " + ", ".join(f"{kind} {some(parts)}" for kind, parts in sorted(kinds.items()))
+                     for table, kinds in sorted(held_back.items()))
+
+
+def same_endpoint(a: dict, b: dict) -> bool:
+    """Whether two connection settings ({"host", "port", "database"}) name the same database, as far
+    as their text says: "localhost" and 127.0.0.1 are one machine, case does not matter."""
+    def key(c: dict) -> tuple:
+        host = str(c.get("host") or "").strip().lower().rstrip(".")
+        return ("127.0.0.1" if host in ("localhost", "::1", "") else host, int(c.get("port") or 0), str(c.get("database") or "").strip().lower())
+    return key(a) == key(b)
+
+
+def same_database(src, dst) -> bool:
+    """Whether two open connections reach the same database of the same server, asked of the servers
+    themselves (two names can lead to one machine): a named lock taken through one is seen as taken
+    through the other only there. False when the servers cannot say."""
+    name = f"finsent_same_{secrets.token_hex(8)}"
+    try:
+        with dst.cursor() as cur:
+            cur.execute("SELECT DATABASE(), GET_LOCK(%s, 0)", (name,))
+            there, got = cur.fetchone()
+        if not got:
+            return False
+        try:
+            with src.cursor() as cur:
+                cur.execute("SELECT DATABASE(), IS_USED_LOCK(%s)", (name,))
+                here, holder = cur.fetchone()
+        finally:
+            with dst.cursor() as cur:
+                cur.execute("SELECT RELEASE_LOCK(%s)", (name,))
+                cur.fetchone()
+        return holder is not None and str(here).lower() == str(there).lower()
+    except pymysql.err.MySQLError as exc:
+        log.info("cloud: the two servers could not be compared (%s)", exc)
+        return False
 
 
 def clean_url(url: str | None) -> str | None:
@@ -361,7 +461,10 @@ def mark_changed(conn, finished: bool = True) -> str:
                 conn.commit()
         conn.commit()
     except pymysql.err.MySQLError as exc:
-        conn.rollback()
+        try:
+            conn.rollback()
+        except pymysql.err.MySQLError:         # the connection itself is gone: the next statement says so
+            pass
         if not _missing_table(exc):            # no such table yet: the copy makes it when it first keeps an answer
             log.warning("cloud: the kept answers were not removed (none of them is served again; the copy bounds their number): %s", exc)
     if finished:
@@ -448,17 +551,47 @@ def init(settings: Settings | None = None, schema_path: Path | None = None) -> d
     return {"database": db, "statements": done, "tables": int(tables)}
 
 
-def push(settings: Settings | None = None, tables: list[str] | None = None, since: str | None = None, dry_run: bool = False) -> dict:
+def push(settings: Settings | None = None, tables: list[str] | None = None, since: str | None = None, dry_run: bool = False,
+         allow_drop: bool = False, force: bool = False) -> dict:
     """Sends the parts that changed since the last push. ``since`` (YYYY-MM): only the newer months
     now, to have the recent years there quickly; a later push without it sends the rest. A push that
     changed something ends by leaving a new data version (mark_changed): from then on the copy
-    computes its kept answers again."""
+    computes its kept answers again.
+
+    A push makes the cloud equal to the source, so it first makes sure the source is one:
+
+    * the source and the cloud database must be two databases (``Refused`` when they are one: the
+      push would delete each part and then find nothing left to copy);
+    * the source must hold prices (``Refused`` when its ``market_daily`` is empty or missing: a
+      machine that never ran the pipeline, whose push would empty every table over there);
+    * part by part, rows that are missing here in a way a healthy source does not lose them are not
+      removed there (``guard``: the rule and its two overrides, ``allow_drop`` and ``force``).
+      What was held back is named in the result (``held_back``) and the push goes on with the rest.
+
+    The daily push of a full database needs neither flag: its parts grow, or lose a few rows, or
+    (the tables in ``ROLLING``) roll off at the old end. A dry run applies the same checks and changes nothing."""
     settings = settings or get_settings()
     cfg = target_settings()
+    if same_endpoint({"host": settings.mysql_host, "port": settings.mysql_port, "database": settings.mysql_database}, cfg):
+        raise Refused("the cloud database named in FINSENT_CLOUD_DB_* is the serving database itself (MYSQL_*): there is nothing to push. "
+                      "A machine that writes straight into the cloud database (finsent daily-prices, live-prices) never runs cloud-push.")
     src, dst = connect_source(settings), connect_target(cfg)
     out: dict = {"tables": {}, "rows": 0, "parts": 0, "dry_run": dry_run}
     changed = finished = False
     try:
+        if same_database(src, dst):
+            raise Refused("the source and the cloud database are the same database under two names: there is nothing to push")
+        try:
+            with src.cursor() as cur:
+                cur.execute("SELECT 1 FROM `market_daily` LIMIT 1")
+                priced = cur.fetchone() is not None
+        except pymysql.err.ProgrammingError as exc:
+            if not _missing_table(exc):
+                raise
+            priced = False
+        if not priced:
+            raise Refused("the source database holds no prices (market_daily is empty): it is not the database the pipeline fills, and "
+                          "pushing it would empty the cloud database. Nothing was sent.")
         ensure_state(dst)
         if not dry_run:
             ensure_schema(dst)
@@ -476,8 +609,15 @@ def push(settings: Settings | None = None, tables: list[str] | None = None, sinc
         for table in [t for t in shared_tables(src) if not tables or t in tables]:
             cols = match_columns(src, dst, table)
             here = fingerprints(src, table, cols)
-            send, drop = plan(here, sent_state(dst, table), since)
+            sent = sent_state(dst, table)
+            send, drop = plan(here, sent, since)
+            send, drop, held = guard(here, sent, send, drop, allow_drop, force, rolling=table in ROLLING)
             stat = {"send": len(send), "drop": len(drop), "rows": sum(here[p][0] for p in send), "parts": len(here)}
+            if held:
+                stat["held"] = held
+                out.setdefault("held_back", {})[table] = held
+                log.warning("cloud: %s: held back, the source holds far fewer rows than were sent: %s", table,
+                            ", ".join(f"{k} {', '.join(v[:6])}{' …' if len(v) > 6 else ''}" for k, v in held.items()))
             out["tables"][table] = stat
             if dry_run or not (send or drop):
                 continue
@@ -522,7 +662,10 @@ def push(settings: Settings | None = None, tables: list[str] | None = None, sinc
                 log.warning("cloud: the change was not announced to the copy: %s", exc)
         src.close()
         dst.close()
-    out["tables"] = {t: s for t, s in out["tables"].items() if s["send"] or s["drop"]} if not dry_run else out["tables"]
+    out["tables"] = {t: s for t, s in out["tables"].items() if s["send"] or s["drop"] or s.get("held")} if not dry_run else out["tables"]
+    if out.get("held_back"):
+        out["note"] = ("held_back: parts the source no longer holds (gone) or holds far fewer rows of than were sent (shrunk) were left as they "
+                       "are in the cloud. If the source is right, repeat with --allow-drop (remove the gone ones) and/or --force (replace the shrunk ones).")
     return out
 
 
@@ -540,7 +683,7 @@ def status(settings: Settings | None = None) -> dict:
     finally:
         conn.close()
     out["pending_rows"] = sum(s["rows"] for s in out["tables"].values())
-    out["tables"] = {t: s for t, s in out["tables"].items() if s["send"] or s["drop"]}
+    out["tables"] = {t: s for t, s in out["tables"].items() if s["send"] or s["drop"] or s.get("held")}
     return out
 
 
@@ -638,8 +781,13 @@ def warm(url: str | None = None, paths=None, post=_post, wait=time.sleep) -> dic
 
     The copy does this only for whoever holds a key that is in its database: this machine writes
     the key's hash there, good for half an hour, sends the key with each request, and removes the
-    hash when it is done. Whoever can write to that database is the owner anyway."""
-    conn = connect_target(target_settings())
+    hash when it is done. Whoever can write to that database is the owner anyway.
+
+    No connection is held while the copy works. Waking it and computing the pages takes minutes,
+    and the cloud database drops a connection that sat idle that long (340 s on TiDB Cloud's
+    public endpoint; keep-alive does not count): the key is removed through a new one."""
+    cfg = target_settings()
+    conn = connect_target(cfg)
     try:
         url = copy_url(conn, url)
         if not url:
@@ -652,12 +800,19 @@ def warm(url: str | None = None, paths=None, post=_post, wait=time.sleep) -> dic
             cur.execute("SELECT UNIX_TIMESTAMP()")
             until = int(cur.fetchone()[0]) + WARM_MINUTES * 60
         set_setting(conn, WARM_KEY, f"{hashlib.sha256(key.encode()).hexdigest()}:{until}")
-        try:
-            out = warm_paths(url, key, WARM if paths is None else paths, post, wait)
-        finally:
-            set_setting(conn, WARM_KEY, None)
     finally:
         conn.close()
+    try:
+        out = warm_paths(url, key, WARM if paths is None else paths, post, wait)
+    finally:
+        try:
+            conn = connect_target(cfg)
+            try:
+                set_setting(conn, WARM_KEY, None)
+            finally:
+                conn.close()
+        except pymysql.err.MySQLError as exc:                  # the pages are kept all the same; the hash stops counting when its time is up
+            log.warning("cloud: warm: the key's hash was not removed (it ends by itself in %d minutes): %s", WARM_MINUTES, exc)
     log.info("cloud: warm: %d stored, %d already kept, %d failed in %.0f s%s", out["stored"], out["already"], len(out["failed"]),
              out["seconds"], f" (stopped: {out['stopped']})" if "stopped" in out else "")
     return out

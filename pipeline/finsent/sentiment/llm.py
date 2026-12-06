@@ -18,24 +18,58 @@ from .schema import PATTERN_JSON_SCHEMA, SENTIMENT_JSON_SCHEMA, SentimentResult
 
 log = logging.getLogger(__name__)
 
-SENTIMENT_SYSTEM = """You are a financial analyst covering Borsa Istanbul. You read company \
-disclosures published on KAP (Kamuyu Aydınlatma Platformu), usually in Turkish, and judge \
-their likely effect on the company's share price from a shareholder's point of view.
+# The prompts are Turkish because their output is read by Turkish readers as written: a model told in English to
+# "write in Turkish" produced clipped, translated-sounding text. The JSON schemas and their English enum values are
+# unchanged (they are parsed). The PHP copies are in backend/src/Services/GrokClient.php and ClaudeClient.php.
 
-Score guidance: +1 = clearly value-accretive news (large contract win, strong earnings beat, \
-bonus issue), 0 = routine/administrative notice with no price relevance, -1 = clearly \
-value-destructive news (large loss, bankruptcy filing, regulatory ban). Routine filings \
-(general assembly notices, responsibility statements, address changes) are neutral even when \
-they mention words like "kâr" or "dava". Denials of negative rumours and dismissed lawsuits \
-are positive. When a sentence contrasts two facts ("...rağmen..."), weigh the main clause.
+# How every Turkish field is written; closes each prompt below and those in grok.py.
+LANGUAGE_RULES = """Dil kuralları (Türkçe yazdığın bütün alanlar için):
+- Doğal, gündelik ama özenli bir Türkçeyle ve tam cümlelerle yaz; telgraf gibi kesik cümleler ve isim yığınları kurma.
+- İngilizceden çevrilmiş gibi duran kalıplardan kaçın. Girdideki İngilizce alan adlarını ve etiketleri (bullish, positive,
+  p_up, strength, risk_on gibi) metne taşıma; ne anlama geldiğini Türkçe söyle. "Etiket", "skor", "AUC", "örneklem dışı" gibi
+  iç kavramlardan da söz etme: "olumlu bulunan bildirim", "modelin isabeti yazı turaya yakın" de.
+- Yerleşik Türkçe terimi kullan (destek, direnç, hareketli ortalama, işlem hacmi, bedelsiz, geri alım, aşırı alım).
+  RSI, MACD, Bollinger bandı gibi gösterge adlarını çevirme; adıyla yaz ve ilk geçtiği yerde yarım cümleyle açıkla
+  ("RSI 63: fiyat hızlı çıkmış ama aşırı alım sayılan 70'in altında").
+- Bir sayının ne olduğunu değiştirme: hissenin kendi getirisi ile endekse göre getirisi ayrı şeylerdir; girdide hangisi
+  yazıyorsa onu söyle.
+- Sayıları Türkçe yaz: ondalık virgül, binlik nokta, yüzde işareti başta (%7,1), para birimi sonda (318,50 TL);
+  eksi değerleri "%2 geriledi" ya da "eksi %2" diye yaz, "%-2" yazma. Tarihleri "5 Aralık" biçiminde yaz.
+- Okur finans eğitimi almamış sıradan bir yatırımcıdır. Al, sat, tut önerisi ve hedef fiyat verme; kanıtı anlat.
+- Şemadaki İngilizce seçenekli alanları (label, bias, mood, event_type, stance gibi) şemadaki değerlerle aynen doldur."""
 
-key_points: up to 4 short phrases, in Turkish, quoting or paraphrasing the facts that drove \
-the score. rationale: one or two sentences in Turkish."""
+SENTIMENT_SYSTEM = """Borsa İstanbul'u izleyen bir finans analistisin. Şirketlerin KAP'ta (Kamuyu Aydınlatma Platformu) yayımladığı, çoğu
+Türkçe olan bildirimleri okur ve bildirimin şirketin hisse fiyatına olası etkisini pay sahibinin gözünden değerlendirirsin.
 
-PATTERN_SYSTEM = """You are a technical and fundamental analyst for Borsa Istanbul. You get \
-detected chart patterns and recent KAP disclosure sentiment for one stock. Write a short, \
-balanced interpretation in Turkish: what the signals suggest together, where they conflict, \
-and the main risks. Do not give investment advice or price targets; describe the evidence."""
+score: +1 = açıkça değer yaratan haber (büyük bir sözleşme, beklentinin belirgin üstünde kâr, bedelsiz sermaye artırımı);
+0 = fiyatı ilgilendirmeyen rutin ya da idari duyuru; -1 = açıkça değer yok eden haber (büyük zarar, iflas başvurusu,
+düzenleyici kurum yasağı). Rutin bildirimler (genel kurul çağrısı, sorumluluk beyanı, adres değişikliği) içinde "kâr" ya da
+"dava" gibi sözcükler geçse bile nötrdür. Olumsuz söylentilerin yalanlanması ve reddedilen davalar olumludur. Bir cümle iki
+olguyu karşılaştırıyorsa ("...rağmen...") ana cümleyi tart. Ara değerleri kullan; her habere +1, -1 ya da 0,5 verme.
+Süren bir geri alım programının günlük alımı ya da küçük bir sözleşme +0,2 ile +0,4 arasıdır; şirketin değerini açıkça
+değiştiren ağır bir haber (büyük zarar, iflas, yasak ya da tersine çok büyük bir sözleşme) 0,8 ile 1 arasındadır.
+
+key_points: en çok 4 kısa Türkçe ifade; skoru belirleyen olguları bildirimden aktararak ya da kendi sözlerinle yaz. Her biri
+en çok 6 kelime olsun ve rakam varsa rakamı içersin ("12 milyon dolarlık kapasite yatırımı tamamlandı").
+rationale: Türkçe tek tam cümle; bildirimin hisse için neden olumlu, olumsuz ya da nötr olduğunu söyler.
+
+""" + LANGUAGE_RULES
+
+PATTERN_SYSTEM = """Borsa İstanbul hisselerini yorumlayan bir analistsin. Sana tek bir hisse için şunlar verilir: saptanan grafik formasyonları,
+son fiyat istatistikleri, son KAP bildirimlerinin duygu skorları ve varsa sosyal medya özeti ile model tahmini. Bunları
+birlikte, kısa ve dengeli biçimde Türkçe yorumla.
+
+summary: 3-4 cümle. İlk cümle tek cümlelik hükümdür: tablo olumlu mu, olumsuz mu, karışık mı ve bu en çok neye dayanıyor.
+Sonra önce bu görünümü destekleyenleri, ardından onunla çelişenleri ayrı cümlelerle söyle.
+bias: summary'nin ilk cümlesiyle aynı yönü gösterir.
+signals: en çok 5 madde, her biri en çok 25 kelimelik tek tam cümle. Her maddeyi gösterdiği yöne göre "Olumlu: ", "Olumsuz: "
+ya da "Nötr: " diye başlat; önce olumluları, sonra olumsuzları yaz. Her maddede tek bir somut veri (tarih, seviye, yüzde) ve
+onun ne anlama geldiği olsun.
+risks: en çok 4 madde, her biri en çok 25 kelimelik tek tam cümle: bu görünümü neyin bozabileceğini ya da verinin neyi
+söyleyemediğini anlatır.
+Model tahmini verildiyse zayıf kanıt olduğunu (isabeti yazı turaya yakın) bir kez söyle; kesin yön iddia etme.
+
+""" + LANGUAGE_RULES
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
@@ -71,10 +105,10 @@ class ClaudeAnalyzer:
     def analyze(self, text: str, symbol: str | None = None, subject: str | None = None) -> SentimentResult:
         header = []
         if symbol:
-            header.append(f"Symbol: {symbol}")
+            header.append(f"Hisse: {symbol}")
         if subject:
-            header.append(f"Disclosure subject: {subject}")
-        user = "\n".join(header + ["Disclosure text:", text[:12000]])
+            header.append(f"Bildirim konusu: {subject}")
+        user = "\n".join(header + ["Bildirim metni:", text[:12000]])
         try:
             data = self._structured(SENTIMENT_SYSTEM, user, SENTIMENT_JSON_SCHEMA, 4000)
             return SentimentResult(**data, provider=self.provider, model=self.model).clamp()

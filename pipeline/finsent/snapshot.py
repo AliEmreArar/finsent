@@ -40,7 +40,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from .config import Settings
-from .mysql_sink import connect
+from .mysql_sink import connect, require_local
 
 log = logging.getLogger(__name__)
 
@@ -205,7 +205,10 @@ def _to_db(v):
     return v
 
 
-def load_tables(settings: Settings, folder: Path, tables: list[str] = TABLES) -> dict:
+def load_tables(settings: Settings, folder: Path, tables: list[str] = TABLES, allow_remote: bool = False) -> dict:
+    """Empties the snapshot's tables and fills them from the folder. TRUNCATE cannot be undone, so a
+    serving database that is not this machine's own is refused before connecting (``require_local``)."""
+    require_local(settings, "seed (loading a snapshot)", allow_remote)
     counts = {}
     with connect(settings) as conn, conn.cursor() as cur:
         cur.execute("SET FOREIGN_KEY_CHECKS = 0")
@@ -252,7 +255,8 @@ def _stage_local(src: Path, work: Path) -> dict:
 
 
 def seed(settings: Settings, tag: str | None = None, workdir: Path | None = None, lake: bool = True,
-         keep_downloads: bool = False, from_dir: Path | None = None) -> dict:
+         keep_downloads: bool = False, from_dir: Path | None = None, allow_remote: bool = False) -> dict:
+    require_local(settings, "seed", allow_remote)                      # before anything is downloaded or a market file replaced
     data_dir = Path(settings.market_updates_path).parent.parent        # <repo>/data
     work = Path(workdir or data_dir / "snapshot")
     if from_dir:
@@ -286,7 +290,7 @@ def seed(settings: Settings, tag: str | None = None, workdir: Path | None = None
             (data_dir / "models").mkdir(exist_ok=True)
             shutil.copy2(work / rel_path, data_dir / "models" / Path(rel_path).name)
 
-    counts = load_tables(settings, work)
+    counts = load_tables(settings, work, allow_remote=allow_remote)
     out = {"release": source, "tables": counts}
     if lake:
         from .lake_rebuild import rebuild

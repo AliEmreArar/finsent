@@ -43,6 +43,24 @@ CREATE TABLE IF NOT EXISTS market_daily (
     KEY idx_market_source_date (source, trade_date)     -- a market's newest day and its rows of a day, without reading the others
 ) ENGINE=InnoDB;
 
+-- The latest known price of every symbol, between two daily closes: one row a symbol, written over
+-- every few minutes by `finsent live-prices` on the always-on host (pipeline/finsent/live.py) and
+-- read by GET /api/live. Delayed quotes, never a finished bar: market_daily stays finished days only.
+-- A database's own: never sent by cloud-push (cloud.SKIP) and not in a data snapshot.
+CREATE TABLE IF NOT EXISTS market_live (
+    symbol     VARCHAR(12)    NOT NULL PRIMARY KEY,
+    market     VARCHAR(16)    NOT NULL,         -- bist | us | crypto | instrument
+    price      DECIMAL(28,12) NOT NULL,
+    prev_close DECIMAL(28,12) NULL,             -- the previous session's close; crypto: the price 24 hours before
+    change_pct DOUBLE         NULL,             -- in percent against prev_close (1.25 = +1.25 %)
+    day_high   DECIMAL(28,12) NULL,             -- stocks, instruments: of the day's 5-minute closes; crypto: of the last 24 hours
+    day_low    DECIMAL(28,12) NULL,
+    volume     DOUBLE         NULL,             -- crypto: traded value of the last 24 hours in USDT; NULL where the source gives none
+    bar_time   DATETIME       NOT NULL,         -- when the price is from, Istanbul time
+    fetched_at DATETIME       NOT NULL,         -- when it was fetched, Istanbul time
+    KEY idx_live_market (market)
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS disclosures (
     disclosure_id     VARCHAR(40)  NOT NULL PRIMARY KEY,
     disclosure_index  BIGINT       NOT NULL,

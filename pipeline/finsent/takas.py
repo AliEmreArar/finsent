@@ -434,7 +434,36 @@ DAILY_COLS = ["symbol", "trade_date", "price", "total_lots", "holders", "foreign
 HOLDING_COLS = ["symbol", "trade_date", "broker", "lots", "share_pct", "d1", "w1", "m1", "q3"]
 
 
-def load_serving_db(settings: Settings, since: date | None = None) -> dict:
+def days_to_send(store: dict[str, int], serving: dict[str, int], tail: int = 2) -> list[str]:
+    """The days of a per-day table to write: those of which the serving database holds another
+    number of rows than the local store gives (none at all included), and the store's newest
+    ``tail`` days whatever their count. Only days the store holds: a day it does not have is never
+    touched. Both sides as {day: rows}."""
+    days = sorted(store)
+    newest = set(days[-tail:]) if tail else set()
+    return [d for d in days if d in newest or serving.get(d, 0) != store[d]]
+
+
+def holdings_to_replace(store: dict[str, tuple[str, int]], serving: dict[str, tuple[str, int]]) -> list[str]:
+    """The stocks whose holders' table (each stock's newest snapshot) is replaced: those of which
+    the local store holds a later snapshot than the serving database, or the same day's with
+    another number of holders, or one the serving database does not have. A stock the store does
+    not know, or knows only from an earlier day, keeps its serving rows: a store that is days old
+    must not empty a table filled from a longer one. Both sides as {symbol: (day, rows)}."""
+    out = []
+    for symbol, (day, n) in store.items():
+        have = serving.get(symbol)
+        if have is None or str(day) > str(have[0]) or (str(day) == str(have[0]) and n != have[1]):
+            out.append(symbol)
+    return sorted(out)
+
+
+def load_serving_db(settings: Settings, since: date | None = None, everything: bool = False) -> dict:
+    """The serving tables from the local store, without taking away what the store does not hold
+    (the serving database may have been filled from another machine's longer store): the per-day
+    table gets the store's days that differ (``everything``: all of its days from ``since`` on,
+    as ``finsent takas-load`` asks), and the holders' table is replaced stock by stock, only
+    where the store's snapshot is the newer one."""
     from . import mysql_sink
 
     f = features(settings, start=since)
@@ -456,16 +485,34 @@ def load_serving_db(settings: Settings, since: date | None = None) -> dict:
                           "share_pct": h["share"] * 100.0, "d1": h["d1"], "w1": h["w1"], "m1": h["m1"], "q3": h["q3"]})
     brokers = pd.DataFrame([{"code": c, "name": v["name"], "kind": v.get("kind", "broker")}
                             for c, v in load_brokers().items()])
+    day_of = daily["trade_date"].astype(str)
+    first_day = day_of.min()
     with mysql_sink.connect(settings) as conn:
         with conn.cursor() as cur:
             for ddl in SERVING_DDL:
                 cur.execute(ddl)
+            cur.execute("SELECT trade_date, COUNT(*) FROM takas_daily WHERE trade_date >= %s GROUP BY trade_date", (first_day,))
+            per_day = {str(d)[:10]: int(n) for d, n in cur.fetchall()}
+            cur.execute("SELECT symbol, MAX(trade_date), COUNT(*) FROM takas_holdings GROUP BY symbol")
+            held = {str(s): (str(d)[:10], int(n)) for s, d, n in cur.fetchall()}
         mysql_sink.upsert(conn, "brokers", brokers, ["code", "name", "kind"])
-        n_daily = mysql_sink.upsert(conn, "takas_daily", daily, DAILY_COLS)
+        mine_days = day_of.value_counts().to_dict()
+        send = set(mine_days) if everything else set(days_to_send(mine_days, per_day))
+        differ = days_to_send(mine_days, per_day, tail=0)      # without the tail: what the serving database did not have as the store has it
+        n_daily = mysql_sink.upsert(conn, "takas_daily", daily[day_of.isin(send)], DAILY_COLS)
+        mine = {str(s): (str(g["trade_date"].iloc[0]), len(g)) for s, g in holds.groupby("symbol")}
+        replace = holdings_to_replace(mine, held)
         with conn.cursor() as cur:      # the holdings table keeps only each stock's newest snapshot
-            cur.execute("DELETE FROM takas_holdings")
-        n_hold = mysql_sink.upsert(conn, "takas_holdings", holds, HOLDING_COLS)
-    return {"takas_daily": n_daily, "takas_holdings": n_hold, "brokers": len(brokers)}
+            for i in range(0, len(replace), 500):
+                chunk = replace[i:i + 500]
+                cur.execute(f"DELETE FROM takas_holdings WHERE symbol IN ({','.join(['%s'] * len(chunk))})", chunk)
+        n_hold = mysql_sink.upsert(conn, "takas_holdings", holds[holds["symbol"].isin(set(replace))], HOLDING_COLS)
+    out = {"takas_daily": n_daily, "takas_holdings": n_hold, "brokers": len(brokers), "days": sorted(send), "stocks_replaced": len(replace),
+           "changed": bool(differ or replace)}
+    left = len(set(held) - set(mine))
+    if left:
+        out["stocks_kept"] = left          # in the serving database, not in this store: their rows stay
+    return out
 
 
 def status(settings: Settings) -> dict:

@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
+import time
 from contextlib import contextmanager
 
 import numpy as np
@@ -15,21 +17,126 @@ from .config import Settings
 log = logging.getLogger(__name__)
 
 
+APP_TIME_ZONE = "+03:00"         # the app's clock (Istanbul): what NOW() and TIMESTAMP columns mean everywhere in it
+
+
+def connect_options(settings: Settings) -> tuple[dict, str | None]:
+    """What ``connect`` adds for a serving database that is not on this machine, and the time zone
+    it sets for the session (None: the server's own is kept). Pure: tested without a database.
+
+    With MYSQL_TLS=1, or a CA file named in MYSQL_SSL_CA, the connection is encrypted and the
+    server's certificate and host name are checked (certifi's bundle unless a file is named), the
+    way ``cloud.connect_target`` reaches the cloud database. Such a server keeps its clock in UTC,
+    so the session is put on the app's clock: a TIMESTAMP written through it reads the same on the
+    always-on copy as at home. MYSQL_TIME_ZONE names another offset, and sets one without TLS too.
+    With none of the three set nothing changes: a plain connection in the server's own zone."""
+    tls = settings.mysql_tls or bool(settings.mysql_ssl_ca)
+    extra: dict = {}
+    if tls:
+        ca = settings.mysql_ssl_ca
+        if not ca:
+            import certifi
+            ca = certifi.where()
+        extra = {"ssl_ca": ca, "ssl_verify_cert": True, "ssl_verify_identity": True,
+                 "connect_timeout": 20, "read_timeout": 600, "write_timeout": 600}
+    zone = settings.mysql_time_zone or (APP_TIME_ZONE if tls else None)
+    return extra, zone
+
+
+class NotLocal(RuntimeError):
+    """A command that empties tables was pointed at a serving database that is not this machine's
+    own (the always-on copy's): refused before any connection was opened."""
+
+
+def remote_target(settings: Settings, env: dict | None = None) -> str | None:
+    """Why the serving database the settings name is not a local one, or None when it is one.
+    Pure: tested without a database.
+
+    On the always-on host ``scripts/server/env.sh`` points MYSQL_* at the cloud database itself
+    (FINSENT_TARGET=cloud, MYSQL_TLS=1), so a command typed in such a shell acts on the data every
+    visitor sees. Any one sign is enough: the target's name, TLS, or the cloud database's own address."""
+    env = os.environ if env is None else env
+    if (env.get("FINSENT_TARGET") or "").strip().lower() == "cloud":
+        return "FINSENT_TARGET=cloud: this shell's MYSQL_* name the cloud database (scripts/server/env.sh)"
+    if settings.mysql_tls or settings.mysql_ssl_ca:
+        return "the serving database is reached over TLS (MYSQL_TLS / MYSQL_SSL_CA): it is not on this machine"
+
+    def host(name) -> str:
+        name = str(name or "").strip().lower().rstrip(".")
+        return "127.0.0.1" if name in ("localhost", "::1") else name
+
+    cloud_host = host(env.get("FINSENT_CLOUD_DB_HOST"))
+    if cloud_host and cloud_host == host(settings.mysql_host) and int(env.get("FINSENT_CLOUD_DB_PORT") or 4000) == int(settings.mysql_port):
+        return "MYSQL_HOST and MYSQL_PORT are the cloud database's own (FINSENT_CLOUD_DB_HOST)"
+    return None
+
+
+def require_local(settings: Settings, what: str, allow_remote: bool = False, env: dict | None = None) -> None:
+    """Called first by the commands that empty serving tables (``seed``, ``reset-disclosures``):
+    raises ``NotLocal`` when the settings name the always-on copy's database, unless the caller
+    said in so many words that this is meant (``--allow-remote``)."""
+    reason = None if allow_remote else remote_target(settings, env)
+    if reason:
+        raise NotLocal(f"{what} empties tables of the serving database, and {reason}. Nothing was done. "
+                       "Run it in a shell whose MYSQL_* name the local database; to empty the remote one on purpose, add --allow-remote.")
+
+
+CONNECT_TRIES = 3                # a serving database across the internet: a connection that fails to open is tried again
+CONNECT_PAUSE_S = 5.0
+REFUSED_LOGIN = (1044, 1045, 1049)       # no right to the database, a wrong password, no such database: trying again cannot help
+
+
+def open_connection(settings: Settings, wait=time.sleep):
+    """A connection to the serving database, not committed or closed for the caller (``connect`` does both).
+
+    To a database reached over TLS the opening is tried ``CONNECT_TRIES`` times, a few seconds
+    apart: a gateway that drops one handshake would otherwise cost a once-a-day job its day. A
+    refused login is not tried again, and a local database fails at once, as before."""
+    extra, zone = connect_options(settings)
+    tries = CONNECT_TRIES if extra else 1
+    for attempt in range(1, tries + 1):
+        try:
+            conn = pymysql.connect(
+                host=settings.mysql_host, port=settings.mysql_port, user=settings.mysql_user,
+                password=settings.mysql_password, database=settings.mysql_database,
+                charset="utf8mb4", autocommit=False, **extra,
+            )
+            break
+        except pymysql.err.OperationalError as exc:
+            if attempt == tries or (exc.args and exc.args[0] in REFUSED_LOGIN):
+                raise
+            log.warning("serving database: the connection did not open (%s), try %d of %d", str(exc)[:120], attempt, tries)
+            wait(CONNECT_PAUSE_S * attempt)
+    if zone:
+        with conn.cursor() as cur:
+            cur.execute("SET time_zone = %s", (zone,))
+    return conn
+
+
+def quiet_rollback(conn) -> None:
+    """A rollback in an error handler. On a connection the server has dropped the rollback itself
+    raises (``InterfaceError (0, '')``), which would replace the error that says what happened;
+    there is nothing to roll back on a dead connection anyway."""
+    try:
+        conn.rollback()
+    except pymysql.err.Error as exc:
+        log.info("serving database: rollback on a lost connection (%s)", str(exc)[:80])
+
+
 @contextmanager
 def connect(settings: Settings):
-    conn = pymysql.connect(
-        host=settings.mysql_host, port=settings.mysql_port, user=settings.mysql_user,
-        password=settings.mysql_password, database=settings.mysql_database,
-        charset="utf8mb4", autocommit=False,
-    )
+    conn = open_connection(settings)
     try:
         yield conn
         conn.commit()
     except Exception:
-        conn.rollback()
+        quiet_rollback(conn)
         raise
     finally:
-        conn.close()
+        try:
+            conn.close()
+        except pymysql.err.Error:              # already closed by the failure above: the error on its way out is the one to show
+            pass
 
 
 def _clean(v):

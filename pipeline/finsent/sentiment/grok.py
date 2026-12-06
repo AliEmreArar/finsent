@@ -23,21 +23,29 @@ from datetime import date, timedelta
 import requests
 
 from .lexicon import LexiconAnalyzer
-from .llm import PATTERN_SYSTEM, SENTIMENT_SYSTEM
+from .llm import LANGUAGE_RULES, PATTERN_SYSTEM, SENTIMENT_SYSTEM
 from .schema import PATTERN_JSON_SCHEMA, SENTIMENT_JSON_SCHEMA, SentimentResult
 
 log = logging.getLogger(__name__)
 
 API_BASE = os.environ.get("XAI_BASE_URL", "https://api.x.ai/v1")
 
-SOCIAL_SYSTEM = """You are a market-sentiment analyst for Borsa Istanbul (BIST). Use the search \
-tools to find recent posts and news about the given stock and summarise what investors are \
-saying. Focus on the listed company (ticker and company name), ignore unrelated uses of the \
-same word, and discount obvious spam, bots and paid promotion ("VIP grup", "sinyal kanalı"). \
-Report in Turkish. score: -1 very bearish .. +1 very bullish. label: overall tone. \
-bullish_share / bearish_share: rough shares (0..1) of opinionated posts. themes: 2-6 short \
-topics. notable_posts: up to 5 representative, informative posts with their URL (skip \
-profanity, insults and pure hype). Do not give investment advice."""
+SOCIAL_SYSTEM = """Borsa İstanbul için piyasa duygusu analistisin. Arama araçlarıyla, verilen hisse hakkında verilen dönemde yazılmış
+gönderileri ve haberleri bul ve yatırımcıların ne konuştuğunu özetle. Yalnızca borsada işlem gören şirketle (hisse kodu ve
+şirket adı) ilgilen, aynı sözcüğün ilgisiz kullanımlarını at; açık reklamı, botları ve ücretli tanıtımı ("VIP grup",
+"sinyal kanalı") sayma.
+
+summary: Türkçe 3-4 tam cümle. Önce genel hava (ağırlık olumlu mu, olumsuz mu, konuşan az mı), sonra en çok konuşulan iki
+üç konu, biliniyorsa tarihleriyle. X'teki yorum kanıt değildir: "konuşuluyor", "öne sürülüyor" diye aktar, doğrulanmış bilgi
+gibi yazma. Kişi ve kurumlar hakkındaki suçlamaları yalnızca "iddia" sözcüğüyle aktar.
+score: -1 (çok olumsuz) ile +1 (çok olumlu) arası. label: genel ton. bullish_share / bearish_share: görüş bildiren gönderiler
+içinde yükseliş ve düşüş bekleyenlerin kabaca payı (0..1).
+themes: 2-6 kısa Türkçe konu başlığı, her biri birkaç kelime.
+notable_posts: en çok 5 temsil edici ve bilgi veren gönderi, bağlantısıyla (url); text alanına gönderinin ne dediğini tek
+Türkçe cümleyle yaz. Küfür, hakaret ve içi boş övgü içerenleri alma.
+Dönemde gönderi bulamadıysan post_volume "none" olsun ve summary bunu açıkça söylesin; eski gönderileri güncelmiş gibi aktarma.
+
+""" + LANGUAGE_RULES
 
 SOCIAL_JSON_SCHEMA = {
     "type": "object",
@@ -66,12 +74,20 @@ SOCIAL_JSON_SCHEMA = {
 }
 
 
-BRIEF_SYSTEM = """You are a Borsa Istanbul market strategist. Use web and X search to summarise \
-what moved the Turkish equity market (BIST 100) on the given day and what investors are \
-discussing: macro and policy news (CBRT/TCMB, inflation, FX), global drivers, sector moves and \
-the stocks in focus. Write in Turkish, factual and concise; cite nothing you did not find. \
-mood: overall risk appetite. stocks_in_focus: BIST tickers (without .IS) with a one-line reason. \
-Do not give investment advice."""
+BRIEF_SYSTEM = """Borsa İstanbul piyasa stratejistisin. Web ve X aramasıyla, verilen günde Türkiye hisse senedi piyasasını (BIST 100) neyin
+hareket ettirdiğini ve yatırımcıların ne konuştuğunu özetle: makro ve politika haberleri (TCMB, enflasyon, kur), küresel
+etkenler, sektör hareketleri ve öne çıkan hisseler. Yalnızca bulduğunu yaz; bulamadığın bir şeyi uydurma.
+
+summary: Türkçe 3-4 tam cümle. İlk cümle günün sonucudur (endeks ne yaptı, hangi seviyede kapandı); sonraki cümleler bunun
+nedenini ve yatırımcının bundan ne anlaması gerektiğini söyler.
+mood: genel risk iştahı.
+drivers: en çok 4 madde, her biri tek tam cümle: önce etken, sonra yatırımcı için ne anlama geldiği ("TCMB faizi sabit
+tuttu; bu, banka hisselerindeki faiz baskısının süreceği anlamına geliyor").
+sectors_in_focus: öne çıkan sektörlerin Türkçe adları.
+stocks_in_focus: BIST kodları (.IS olmadan) ve her biri için tek cümlelik Türkçe gerekçe (reason).
+risks: en çok 3 madde, her biri tek tam cümle.
+
+""" + LANGUAGE_RULES
 
 BRIEF_JSON_SCHEMA = {
     "type": "object",
@@ -131,12 +147,24 @@ class GrokClient:
         raise GrokError("xAI retries exhausted")
 
     def chat_json(self, model: str, system: str, user: str, schema: dict, name: str) -> tuple[dict, dict]:
-        data = self.post("/chat/completions", {
+        body = {
             "model": model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "response_format": {"type": "json_schema",
                                 "json_schema": {"name": name, "schema": schema, "strict": True}},
-        })
+        }
+        # A reasoning model at its own effort spent about two minutes on one interpretation; "low" gives the
+        # same text in about 12 s. FINSENT_LLM_EFFORT: low (default) | medium | high; anything else leaves it out.
+        effort = os.environ.get("FINSENT_LLM_EFFORT", "low").lower()
+        if effort in ("low", "medium", "high") and "non-reasoning" not in model:
+            body["reasoning_effort"] = effort
+        try:
+            data = self.post("/chat/completions", body)
+        except GrokError as e:
+            if "reasoning_effort" not in body or "HTTP 400" not in str(e):
+                raise
+            body.pop("reasoning_effort")        # a model that takes no effort setting: ask again without it
+            data = self.post("/chat/completions", body)
         choice = data["choices"][0]
         if choice.get("finish_reason") == "length":
             raise GrokError("structured output truncated")
@@ -192,10 +220,10 @@ class GrokAnalyzer:
 
     # --- disclosure sentiment ---------------------------------------------------------
     def analyze(self, text: str, symbol: str | None = None, subject: str | None = None) -> SentimentResult:
-        header = [f"Symbol: {symbol}"] if symbol else []
+        header = [f"Hisse: {symbol}"] if symbol else []
         if subject:
-            header.append(f"Disclosure subject: {subject}")
-        user = "\n".join(header + ["Disclosure text:", text[:12000]])
+            header.append(f"Bildirim konusu: {subject}")
+        user = "\n".join(header + ["Bildirim metni:", text[:12000]])
         try:
             data, _ = self.client.chat_json(self.model, SENTIMENT_SYSTEM, user,
                                             SENTIMENT_JSON_SCHEMA, "disclosure_sentiment")
@@ -218,9 +246,9 @@ class GrokAnalyzer:
                   "required": ["results"], "additionalProperties": False}
         payload = [{"id": str(it["id"]), "symbol": it.get("symbol"), "subject": it.get("subject"),
                     "text": it["text"][:3000]} for it in items]
-        user = ("Score every disclosure below independently with the rubric. Return exactly one result per id, "
-                "keeping the ids. Be brief: at most 2 key_points of a few words each and a rationale of at most "
-                "12 words.\n" + json.dumps(payload, ensure_ascii=False))
+        user = ("Aşağıdaki bildirimlerin her birini aynı ölçütle, birbirinden bağımsız puanla. Her id için tam bir sonuç "
+                "döndür ve id değerlerini aynen koru. Kısa tut: en çok 2 key_points (her biri birkaç kelime) ve rationale "
+                "olarak en çok 20 kelimelik tek tam cümle.\n" + json.dumps(payload, ensure_ascii=False))
         by_id: dict[str, SentimentResult] = {}
         try:
             data, _ = self.client.chat_json(self.model, SENTIMENT_SYSTEM, user, schema, "disclosure_sentiment_batch")

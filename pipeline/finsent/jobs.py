@@ -209,7 +209,8 @@ def live_kap(settings: Settings, day: date, run_id: str) -> dict:
     with mysql_sink.connect(settings) as conn:
         counts = _load_disclosures(conn, Lake(settings), settings, day, day)
     return {"new": k["new"], "fetched": k["fetched"], "bodies": k["bodies_downloaded"],
-            "scored": scored.get("scored", 0), "labels": scored.get("labels"), "loaded": counts.get("disclosures", 0)}
+            "scored": scored.get("scored", 0), "provider": scored.get("provider"), "labels": scored.get("labels"),
+            "loaded": counts.get("disclosures", 0)}
 
 
 def load_serving_db(settings: Settings, start: date, end: date, run_id: str,

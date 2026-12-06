@@ -26,6 +26,8 @@ class Settings:
     s3_bucket: str = field(default_factory=lambda: _env("FINSENT_S3_BUCKET", "finsent-lake"))
     s3_endpoint_url: str | None = field(default_factory=lambda: _env("AWS_ENDPOINT_URL"))
     aws_region: str = field(default_factory=lambda: _env("AWS_DEFAULT_REGION", "eu-central-1"))
+    # a folder instead of an object store (a host without S3): when set, the lake is this folder (storage.py)
+    lake_dir: str | None = field(default_factory=lambda: _env("FINSENT_LAKE_DIR"))
 
     # --- sources -----------------------------------------------------------
     market_source: str = field(default_factory=lambda: _env("FINSENT_MARKET_SOURCE", "auto"))
@@ -109,6 +111,13 @@ class Settings:
     mysql_user: str = field(default_factory=lambda: _env("MYSQL_USER", "finsent"))
     mysql_password: str = field(default_factory=lambda: _env("MYSQL_PASSWORD", "finsent"))
     mysql_database: str = field(default_factory=lambda: _env("MYSQL_DATABASE", "finsent"))
+    # A serving database reached over the internet (the always-on copy's, TiDB Cloud): TLS with the
+    # certificate and the host name checked. On when MYSQL_TLS=1 or a CA file is named; the CA file
+    # defaults to certifi's bundle. The session then keeps the app's clock (Istanbul) whatever the
+    # server's own is; MYSQL_TIME_ZONE names another offset, or sets one without TLS.
+    mysql_tls: bool = field(default_factory=lambda: (_env("MYSQL_TLS", "0") or "0").strip().lower() in ("1", "true", "yes", "on"))
+    mysql_ssl_ca: str | None = field(default_factory=lambda: _env("MYSQL_SSL_CA"))
+    mysql_time_zone: str | None = field(default_factory=lambda: _env("MYSQL_TIME_ZONE"))
 
     # --- data quality ----------------------------------------------------------
     dq_max_missing_ratio: float = field(

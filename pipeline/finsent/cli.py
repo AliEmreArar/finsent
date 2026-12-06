@@ -21,15 +21,17 @@ def _d(s: str) -> date:
     return date.fromisoformat(s)
 
 
-def reset_disclosures(settings, source: str) -> dict:
+def reset_disclosures(settings, source: str, allow_remote: bool = False) -> dict:
     """Remove disclosures (and everything derived from them) from MySQL and the lake.
 
     Market data, patterns and DQ history are kept. Delta tables are dropped
-    entirely; the lakehouse DAG rebuilds them from the raw zone.
+    entirely; the lakehouse DAG rebuilds them from the raw zone. A serving database that is
+    not this machine's own (the always-on copy's) is refused before connecting.
     """
     from . import mysql_sink
     from .storage import Lake
 
+    mysql_sink.require_local(settings, "reset-disclosures", allow_remote)
     out = {}
     with mysql_sink.connect(settings) as conn, conn.cursor() as cur:
         where = "" if source == "all" else " WHERE source = %s"
@@ -41,10 +43,7 @@ def reset_disclosures(settings, source: str) -> dict:
     lake = Lake(settings)
     keys = [k for p in ("raw/kap/", "curated/sentiment/", "delta/") for k in lake.list_keys(p)]
     keys.append("state/kap_dedup_index.json")
-    for i in range(0, len(keys), 1000):
-        lake.s3.delete_objects(Bucket=lake.bucket,
-                               Delete={"Objects": [{"Key": k} for k in keys[i:i + 1000]]})
-    out["lake_objects_deleted"] = len(keys)
+    out["lake_objects_deleted"] = lake.delete_keys(keys)
     return out
 
 
@@ -115,6 +114,8 @@ def main(argv: list[str] | None = None) -> None:
                         help="delete disclosure-derived data (lake + MySQL) so KAP can be re-ingested")
     rs.add_argument("--source", default="sample", help="sample (default) or all")
     rs.add_argument("--yes", action="store_true")
+    rs.add_argument("--allow-remote", action="store_true",
+                    help="the serving database is the always-on copy's (TLS, FINSENT_TARGET=cloud) and deleting there is meant")
 
     bk = sub.add_parser("backfill-kap", help="historical KAP disclosures (list data), newest first")
     bk.add_argument("--start", type=_d, required=True)
@@ -135,6 +136,8 @@ def main(argv: list[str] | None = None) -> None:
     sd.add_argument("--no-lake", action="store_true", help="skip rebuilding the S3 lake")
     sd.add_argument("--keep-downloads", action="store_true")
     sd.add_argument("--from-dir", type=Path, help="load a local export-snapshot folder (e.g. copied with scp) instead of a release")
+    sd.add_argument("--allow-remote", action="store_true",
+                    help="the serving database is the always-on copy's (TLS, FINSENT_TARGET=cloud) and emptying its tables is meant")
 
     sub.add_parser("jarvis-push", help="upload a compact snapshot to the Jarvis assistant (JARVIS_URL/JARVIS_TOKEN)")
     sub.add_parser("kap-topics", help="KAP event-type study (reaction and 20-day drift by topic) -> research_results")
@@ -181,11 +184,42 @@ def main(argv: list[str] | None = None) -> None:
     wl.add_argument("--full", action="store_true", help="rewrite every row instead of the new days")
     sub.add_parser("world-status", help="what the local store of the two markets holds")
 
+    lp = sub.add_parser("live-prices", help="the latest delayed quotes into market_live of the serving database (every few minutes on an always-on host)")
+    lp.add_argument("--market", default="all", choices=["all", "bist", "us", "crypto", "instrument"])
+    lp.add_argument("--dry-run", action="store_true", help="fetch and print, write nothing")
+    dp = sub.add_parser("daily-prices", help="finished daily bars straight into the serving database, adding only (an always-on host; never cloud-push)")
+    dp.add_argument("--market", default="all", choices=["all", "bist", "instrument", "crypto", "us"])
+    dp.add_argument("--no-mark", action="store_true", help="do not leave a new data version after adding a day (the copy keeps serving what it kept)")
+
+    kn = sub.add_parser("kap-now", help="today's KAP list -> what is new -> Grok score -> serving DB (every 15 minutes on an always-on host)")
+    kn.add_argument("--day", type=_d, help="another day than today")
+    kn.add_argument("--force", action="store_true", help="also when the data says the day is not a trading day")
+    kd = sub.add_parser("kap-day", help="a day's complete KAP pass (texts, scores, patterns, the last days loaded again); missed days before it as one list-only window")
+    kd.add_argument("--day", "--end", dest="day", type=_d, help="the day (default: today)")
+    kd.add_argument("--start", type=_d, help="fill every day from here up to the day before --day as one window, list data only")
+    kd.add_argument("--fill-days", type=int, help="how far back to look for sessions without a complete pass (default 7; 0: only the day itself)")
+    kd.add_argument("--no-texts", action="store_true", help="list data only for the day itself too (a day from the past)")
+    kd.add_argument("--no-mark", action="store_true", help="do not leave a new data version")
+    sn = sub.add_parser("social-now", help="what X says about the day's watchlist (FINSENT_SOCIAL_TOP_N stocks, one Grok search each)")
+    sn.add_argument("--day", type=_d)
+    sn.add_argument("--symbols", help="only these stocks, comma-separated, instead of the watchlist")
+    sn.add_argument("--force", action="store_true", help="also when the day has its rows already")
+    bn = sub.add_parser("brief-now", help="the day's market brief (one Grok call with web and X search)")
+    bn.add_argument("--day", type=_d)
+    bn.add_argument("--force", action="store_true", help="also when the session has its brief already")
+    hj = sub.add_parser("host", help="a job of the always-on host (scripts/server/finsent-job.sh), its status table, or a check of the target")
+    hj.add_argument("job", choices=["live-bist", "live-us", "live-crypto", "live-instrument", "daily-bist", "daily-world", "daily-instrument",
+                                    "kap-now", "evening", "morning", "bootstrap", "status", "check"])     # host.JOBS, and the two that only look
+    hj.add_argument("--reprime", action="store_true", help="bootstrap: write the lake's index and last month again from the serving database")
+    hj.add_argument("--json", action="store_true", help="status: the figures instead of the table")
+
     sub.add_parser("cloud-init", help="create the tables in the cloud database of the always-on copy (FINSENT_CLOUD_DB_* in .env)")
     cp = sub.add_parser("cloud-push", help="send what changed in the shared tables to the cloud database; safe to stop and run again")
     cp.add_argument("--since", help="only months from YYYY-MM on for now (the recent years first); a later push without it sends the rest")
     cp.add_argument("--tables", help="only these tables, comma-separated")
     cp.add_argument("--dry-run", action="store_true", help="say what would be sent, send nothing")
+    cp.add_argument("--allow-drop", action="store_true", help="also remove there the parts this database no longer holds (held back by default)")
+    cp.add_argument("--force", action="store_true", help="also replace the parts of which this database holds far fewer rows than were sent (held back by default)")
     sub.add_parser("cloud-status", help="what a push would send now and how much the cloud database holds")
     cw = sub.add_parser("cloud-warm", help="have the always-on copy prepare its heavy pages (done after every push; run it after a deploy)")
     cw.add_argument("--url", help="the copy's address; default: FINSENT_CLOUD_URL, else what the copy recorded in its database")
@@ -212,7 +246,8 @@ def main(argv: list[str] | None = None) -> None:
     fo.add_argument("--workers", type=int, default=3, help="processes side by side")
     fo.add_argument("--limit", type=int, help="at most this many files in this run")
     sub.add_parser("funds-custody", help="fetch the period-end custody snapshot of the held stocks that have none")
-    sub.add_parser("funds-load", help="(re)load the fund tables of the serving DB from the local store")
+    fl = sub.add_parser("funds-load", help="(re)load the fund tables of the serving DB from the local store")
+    fl.add_argument("--force", action="store_true", help="also when the local store would leave a table clearly smaller than it is (refused by default)")
     sub.add_parser("funds-status", help="what the local fund store holds")
 
     args = ap.parse_args(argv)
@@ -235,7 +270,7 @@ def main(argv: list[str] | None = None) -> None:
         elif args.cmd == "funds-custody":
             out = funds.fill_custody(settings)
         elif args.cmd == "funds-load":
-            out = funds.load_serving_db(settings)
+            out = funds.load_serving_db(settings, force=args.force)
         else:
             out = funds.status(settings)
         print(json.dumps(out, indent=2, default=str, ensure_ascii=False))
@@ -251,6 +286,58 @@ def main(argv: list[str] | None = None) -> None:
         else:
             out = world.status(settings)
         print(json.dumps(out, indent=2, default=str))
+        return
+
+    if args.cmd in ("kap-now", "kap-day", "social-now", "brief-now", "host"):
+        from . import host
+        try:
+            if args.cmd == "kap-now":
+                out = host.kap_now(settings, args.day, force=args.force)
+            elif args.cmd == "kap-day":
+                out = host.kap_day(settings, args.day, start=args.start, texts=not args.no_texts,
+                                   **({} if args.fill_days is None else {"fill_days": args.fill_days}))
+                if out.get("changed") and not args.no_mark:
+                    from .storage import Lake
+                    out["data_version"] = host.mark_now(settings, Lake(settings))
+            elif args.cmd == "social-now":
+                out = host.social_now(settings, args.day, symbols=args.symbols, force=args.force)
+            elif args.cmd == "brief-now":
+                out = host.brief_now(settings, args.day, force=args.force)
+            elif args.job == "status":
+                st = host.status(settings)
+                print(json.dumps(st, default=str, ensure_ascii=False) if args.json else host.status_text(st))
+                return
+            elif args.job == "check":           # can the target be reached, and what does it hold (dates only)
+                from . import mysql_sink
+                with mysql_sink.connect(settings) as conn:
+                    out = {"ok": True, **host.target_state(conn)}
+            elif args.job == "bootstrap":
+                out = host.bootstrap(settings, reprime=args.reprime)
+            else:
+                out = host.run_job(args.job, settings)
+        except Exception as exc:  # noqa: BLE001 - the scheduler reads the last line: a failure is one too
+            logging.getLogger("finsent.host").exception("%s failed", args.cmd if args.cmd != "host" else args.job)
+            print(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}, ensure_ascii=False))
+            raise SystemExit(1)
+        print(json.dumps(host.brief(out), default=str, ensure_ascii=False))         # one line: a log reads as one entry a run
+        if out.get("ok") is False or out.get("errors"):
+            raise SystemExit(2)
+        return
+
+    if args.cmd == "live-prices":
+        from . import live
+        out = live.run(settings, live.MARKETS if args.market == "all" else (args.market,), dry_run=args.dry_run)
+        print(json.dumps(out, default=str, ensure_ascii=False))         # one line: a cron log reads as one entry a run
+        if not out["ok"]:
+            raise SystemExit(2)
+        return
+
+    if args.cmd == "daily-prices":
+        from . import daily
+        out = daily.run(settings, daily.MARKETS if args.market == "all" else (args.market,), mark=not args.no_mark)
+        print(json.dumps(out, indent=2, default=str, ensure_ascii=False))
+        if not out["ok"]:
+            raise SystemExit(2)
         return
 
     if args.cmd.startswith("cloud-"):
@@ -275,10 +362,10 @@ def main(argv: list[str] | None = None) -> None:
                     raise SystemExit(str(exc))
             elif args.cmd == "cloud-push":
                 out = cloud.push(settings, tables=[t.strip() for t in args.tables.split(",")] if args.tables else None,
-                                 since=args.since, dry_run=args.dry_run)
+                                 since=args.since, dry_run=args.dry_run, allow_drop=args.allow_drop, force=args.force)
             else:
                 out = cloud.status(settings)
-        except cloud.NotConfigured as exc:
+        except (cloud.NotConfigured, cloud.Refused) as exc:
             raise SystemExit(str(exc))
         print(json.dumps(out, indent=2, default=str, ensure_ascii=False))
         return
@@ -290,7 +377,7 @@ def main(argv: list[str] | None = None) -> None:
         elif args.cmd == "takas-update":
             out = takas.update(settings, args.end) if args.no_serving else takas.run(settings, args.end)
         elif args.cmd == "takas-load":
-            out = takas.load_serving_db(settings)
+            out = takas.load_serving_db(settings, everything=True)
         else:
             out = takas.status(settings)
         print(json.dumps(out, indent=2, default=str))
@@ -305,7 +392,7 @@ def main(argv: list[str] | None = None) -> None:
         elif args.cmd == "akd-update":
             out = akd.update(settings, args.end) if args.no_serving else akd.run(settings, args.end)
         elif args.cmd == "akd-load":
-            out = akd.load_serving_db(settings)
+            out = akd.load_serving_db(settings, everything=True)
         else:
             out = akd.status(settings)
         print(json.dumps(out, indent=2, default=str))
@@ -345,9 +432,13 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.cmd == "seed":
         from .snapshot import seed
-        print(json.dumps(seed(settings, tag=args.tag, lake=not args.no_lake, keep_downloads=args.keep_downloads,
-                                         from_dir=args.from_dir),
-                         indent=2, default=str))
+        from .mysql_sink import NotLocal
+        try:
+            print(json.dumps(seed(settings, tag=args.tag, lake=not args.no_lake, keep_downloads=args.keep_downloads,
+                                             from_dir=args.from_dir, allow_remote=args.allow_remote),
+                             indent=2, default=str))
+        except NotLocal as exc:
+            raise SystemExit(f"finsent: {exc}")
         return
     if args.cmd == "rebuild-lake":
         from .lake_rebuild import rebuild
@@ -372,7 +463,11 @@ def main(argv: list[str] | None = None) -> None:
     elif args.cmd == "reset-disclosures":
         if not args.yes:
             raise SystemExit("refusing without --yes")
-        print(json.dumps(reset_disclosures(settings, args.source), indent=2))
+        from .mysql_sink import NotLocal
+        try:
+            print(json.dumps(reset_disclosures(settings, args.source, allow_remote=args.allow_remote), indent=2))
+        except NotLocal as exc:
+            raise SystemExit(f"finsent: {exc}")
     elif args.cmd == "analyze":
         print(get_analyzer(settings).analyze(args.text).model_dump_json(indent=2))
     elif args.cmd == "patterns":

@@ -1,0 +1,59 @@
+# FinSent: the scheduled jobs of the always-on host (see scripts/server/finsent-job.sh).
+# This is the template: scripts/server/install-cron.sh puts it into the user's crontab between two
+# marker lines, with @JOB@ replaced by the full path of finsent-job.sh. Change this file and run
+# the installer again; do not edit the installed copy.
+#
+# The host clock is Istanbul time (UTC+3 all year). Each job writes its own log and status
+# (~/finsent-data/logs, ~/finsent-data/status), so nothing is mailed. Jobs that ask the same
+# outside source wait for each other, and a job that is still running is not started twice.
+#
+# m      h      dom mon dow   command
+
+# --- latest delayed quotes (market_live; never changes the data version) -------------------------
+# Borsa İstanbul: 10:00-18:30 on weekdays (the last runs take the closing price)
+*/15     10-17  *   *   1-5   @JOB@ live-bist
+0,15,30  18     *   *   1-5   @JOB@ live-bist
+# New York: the hours its session can fall in, summer or winter time; the job itself leaves at
+# once when New York is not in session
+*/15     16-23  *   *   1-5   @JOB@ live-us
+0,15,30  0      *   *   2-6   @JOB@ live-us
+# crypto never closes
+*/15     *      *   *   *     @JOB@ live-crypto
+# metals and currencies trade nearly round the clock on weekdays; hourly at weekends (closed: one small request)
+*/15     *      *   *   1-5   @JOB@ live-instrument
+0        *      *   *   0,6   @JOB@ live-instrument
+
+# --- KAP disclosures during the session: 09:30-18:45 on weekdays ---------------------------------
+# (a new data version at most once an hour, and only when a disclosure arrived)
+30,45    9      *   *   1-5   @JOB@ kap-now
+*/15     10-18  *   *   1-5   @JOB@ kap-now
+# and after it: a fifth of a weekday's disclosures are published after 19:00, when the evening pass
+# has run. Three more looks at the day's list (one request each; only what is new is scored), so
+# that they are shown the same night. What comes after the last look is taken by the next
+# evening's pass, which asks the day before once more.
+45       20     *   *   1-5   @JOB@ kap-now
+15       22     *   *   1-5   @JOB@ kap-now
+45       23     *   *   1-5   @JOB@ kap-now
+
+# --- once a day -----------------------------------------------------------------------------------
+# the finished session's bars (a bar is stored 30 minutes after the close at the earliest), and the
+# index's own bar of the day with them
+50       18     *   *   1-5   @JOB@ daily-bist
+# the day's complete KAP pass, patterns, broker distribution, X, the brief; new data version; warm-up
+10       19     *   *   1-5   @JOB@ evening
+# a second try of the two the same evening, only when the first did not do its work (the host was
+# off, the database could not be reached, a time limit): otherwise it leaves at once, asking nobody.
+# Without it a failure on Friday would leave the day out of the copy until Monday evening.
+40       20     *   *   1-5   @JOB@ daily-bist --if-not-done
+30       21     *   *   1-5   @JOB@ evening --if-not-done
+# crypto (the UTC day ended at 03:00) and US bars of the day before; warm-up
+20       3      *   *   *     @JOB@ daily-world
+# metals and currencies of the day before. Not with the 03:20 run: the source counts a future's day
+# from midnight to midnight in New York (08:00 here in winter, 07:00 in summer) and a bar is taken
+# half an hour after its day ended, so at 03:20 yesterday's bar was never finished and every metal
+# and gram price was stored a day late. Tuesday to Saturday: Friday's bar is there on Saturday.
+# No warm-up of its own: the morning job below starts ten minutes later and asks for one.
+35       8      *   *   2-6   @JOB@ daily-instrument
+# custody of the previous session (published late in the evening), broker distribution once more;
+# when something was written: new data version; warm-up
+45       8      *   *   2-6   @JOB@ morning

@@ -118,6 +118,23 @@ def utc_day(seconds: int) -> str:
     return (EPOCH + timedelta(seconds=int(seconds))).date().isoformat()
 
 
+_ZONES: dict[str, object] = {}
+
+
+def _zone(name: str | None):
+    """The time zone an exchange names (``Europe/Istanbul``), or None when this machine has no
+    zone database or does not know the name (the caller then uses the offset the source gives)."""
+    if not name:
+        return None
+    if name not in _ZONES:
+        try:
+            from zoneinfo import ZoneInfo
+            _ZONES[name] = ZoneInfo(name)
+        except Exception:  # noqa: BLE001 - no tzdata here, or an unknown name
+            _ZONES[name] = None
+    return _ZONES[name]
+
+
 class RateLimited(RuntimeError):
     """The source said to slow down (HTTP 418 / 429). The run stops; the request is not retried."""
 
@@ -420,23 +437,33 @@ def parse_members(wikitext: str) -> list[dict]:
     return out
 
 
-def parse_chart(payload: dict, now: datetime) -> tuple[list[tuple], list[str]]:
+def parse_chart(payload: dict, now: datetime, settle_s: int = 0, open_session: bool = False) -> tuple[list[tuple], list[str]]:
     """A Yahoo chart reply -> ``(date, open, high, low, close, volume, dividend)`` rows and the
-    dates of the splits in the window. The session that is still open is left out."""
+    dates of the splits in the window. The session that is still open is left out: its bar is not
+    a day's bar yet. ``settle_s`` keeps a session open that long after its end (Borsa İstanbul's
+    closing auction prints ten minutes after the continuous session, and the source is a quarter
+    of an hour behind); ``open_session`` asks for the unfinished bar too (a rate as of now)."""
     res = ((payload.get("chart") or {}).get("result") or [None])[0]
     if not res or not res.get("timestamp"):
         return [], []
     meta = res.get("meta") or {}
     offset = int(meta.get("gmtoffset") or 0)
+    zone = _zone(meta.get("exchangeTimezoneName"))
 
     def day(ts) -> str:
+        # the exchange's own calendar day. Its offset today is only right for the half of the year
+        # with today's clock: a future's or a currency's bar is stamped at local midnight, and with
+        # the winter offset every summer bar would land on the evening before.
+        if zone is not None:
+            return (EPOCH + timedelta(seconds=int(ts))).astimezone(zone).date().isoformat()
         return utc_day(int(ts) + offset)
 
     events = res.get("events") or {}
     dividends = {day(v["date"]): float(v["amount"]) for v in (events.get("dividends") or {}).values()}
     splits = sorted(day(v["date"]) for v in (events.get("splits") or {}).values())
     regular = ((meta.get("currentTradingPeriod") or {}).get("regular")) or {}
-    open_now = bool(regular) and int(regular.get("start", 0)) <= now.timestamp() < int(regular.get("end", 0))
+    open_now = (not open_session and bool(regular)
+                and int(regular.get("start", 0)) <= now.timestamp() < int(regular.get("end", 0)) + settle_s)
     today = day(regular["start"]) if regular.get("start") else None
     q = res["indicators"]["quote"][0]
     rows = []
@@ -707,66 +734,126 @@ def serving_frame(settings: Settings, market: str, symbols: list[str], usd_try: 
     return df.replace([np.inf, -np.inf], np.nan)[MARKET_COLUMNS].reset_index(drop=True)
 
 
-def _bist_symbols(settings: Settings) -> set[str]:
-    """Codes already taken in the serving table by Borsa İstanbul stocks and instruments."""
+def serving_sources(conn) -> list[str]:
+    """The values ``source`` takes in ``market_daily``, one index lookup each (the way
+    backend/src/Markets.php does it: "SELECT DISTINCT source" reads four million index entries)."""
+    out: list[str] = []
+    with conn.cursor() as cur:
+        cur.execute("SELECT source FROM market_daily ORDER BY source LIMIT 1")
+        row = cur.fetchone()
+        while row and len(out) < 200:
+            out.append(str(row[0]))
+            cur.execute("SELECT source FROM market_daily WHERE source > %s ORDER BY source LIMIT 1", (out[-1],))
+            row = cur.fetchone()
+    return out
+
+
+def bist_sources(conn) -> list[str]:
+    """The sources whose rows are Borsa İstanbul stocks (Markets::BIST_ROWS): every one that is not another market's."""
+    return [s for s in serving_sources(conn) if s not in ("instrument", *MARKETS)]
+
+
+def _bist_symbols(settings: Settings, conn=None) -> set[str]:
+    """Codes already taken in the serving table by Borsa İstanbul stocks and instruments: from the
+    history files of this machine or, where they are not (a host that only keeps the two markets
+    up to date), from the serving database itself (``conn``: every symbol a BIST source ever had,
+    read from the (source, trade_date) index; a few seconds once a run)."""
     from . import market
     from .instruments import INSTRUMENTS
 
-    taken = set(INSTRUMENTS) | (market.list_symbols(settings) or set())
+    taken = set(INSTRUMENTS)
+    try:
+        taken |= market.list_symbols(settings) or set()
+        local = True
+    except sqlite3.Error:                      # no history file here
+        local = False
     upd = Path(settings.market_updates_path)
     if upd.exists():
-        with sqlite3.connect(f"file:{upd}?mode=ro", uri=True) as conn:
-            taken |= {r[0] for r in conn.execute("SELECT DISTINCT symbol FROM model_data")}
+        with sqlite3.connect(f"file:{upd}?mode=ro", uri=True) as db:
+            try:
+                taken |= {r[0] for r in db.execute("SELECT DISTINCT symbol FROM model_data")}
+            except sqlite3.Error:
+                pass
+    if not local:
+        if conn is None:
+            raise RuntimeError("the BIST history file is not on this machine and no serving database was given: "
+                               "the codes Borsa İstanbul already uses cannot be told")
+        with conn.cursor() as cur:
+            for source in bist_sources(conn):
+                cur.execute("SELECT DISTINCT symbol FROM market_daily WHERE source = %s", (source,))
+                taken |= {r[0] for r in cur.fetchall()}
     return taken
 
 
 def load_serving_db(settings: Settings, markets: tuple[str, ...] = MARKETS, rewrite: set[str] | None = None,
-                    full: bool = False) -> dict:
+                    full: bool = False, conn=None, prune: bool = True) -> dict:
     """Bring ``market_daily`` up to date for the two markets: new days for the symbols it has,
-    the whole history for a new symbol or one whose history was rewritten (a split)."""
+    the whole history for a new symbol or one whose history was rewritten (a split).
+
+    ``conn``: an open connection to write through (committed here after each market; the caller
+    closes it); without one the serving database of the settings is opened. ``prune`` false = add
+    and correct only, for a machine that is not the only writer of that database (``finsent
+    daily-prices``): a pair that left the most traded ones keeps its rows and goes on getting its
+    days, and a rewritten history is written over the old one instead of replacing it. Each
+    market's ``new_rows`` counts the rows of days the database did not have (0 = nothing a visitor
+    could see changed)."""
     from . import mysql_sink
 
     if not db_path(settings).exists():
         return {"skipped": "no local store"}
+    if conn is None:
+        with mysql_sink.connect(settings) as own:
+            return load_serving_db(settings, markets, rewrite, full, own, prune)
     out: dict = {}
-    taken = _bist_symbols(settings)
-    with mysql_sink.connect(settings) as conn:
-        out["widened"] = ensure_serving_schema(conn)
+    taken = _bist_symbols(settings, conn)
+    out["widened"] = ensure_serving_schema(conn)
+    with conn.cursor() as cur:
+        cur.execute("SELECT trade_date, close FROM market_daily WHERE symbol = 'USDTRY' ORDER BY trade_date")
+        fx = pd.Series({pd.Timestamp(d): float(c) for d, c in cur.fetchall()}, dtype="float64")
+        cur.execute("SHOW TABLES LIKE 'paper_trades'")
+        held = set()
+        if cur.fetchone():
+            cur.execute("SELECT DISTINCT symbol FROM paper_trades")
+            held = {r[0] for r in cur.fetchall()}
+    for market in markets:
         with conn.cursor() as cur:
-            cur.execute("SELECT trade_date, close FROM market_daily WHERE symbol = 'USDTRY' ORDER BY trade_date")
-            fx = pd.Series({pd.Timestamp(d): float(c) for d, c in cur.fetchall()}, dtype="float64")
-            cur.execute("SHOW TABLES LIKE 'paper_trades'")
-            held = set()
-            if cur.fetchone():
-                cur.execute("SELECT DISTINCT symbol FROM paper_trades")
-                held = {r[0] for r in cur.fetchall()}
-        for market in markets:
-            symbols = [s for s in serving_symbols(settings, market, held) if s not in taken]
-            clash = sorted(set(serving_symbols(settings, market, held)) & taken)
-            frame = serving_frame(settings, market, symbols, fx)
-            with conn.cursor() as cur:
-                cur.execute("SELECT symbol, MAX(trade_date) FROM market_daily WHERE source IN (%s, 'instrument') AND symbol IN "
-                            f"({','.join(['%s'] * len(symbols)) or 'NULL'}) GROUP BY symbol", [market, *symbols])
-                have = {s: d for s, d in cur.fetchall()}
-            if not full:
-                cut = frame["symbol"].map(lambda s: (have[s] - timedelta(days=3)) if s in have and s not in (rewrite or set()) else date.min)
-                frame = frame[frame["trade_date"] >= cut]
+            # what the database shows of this market now and each symbol's newest day: recent days of
+            # the (source, trade_date) index, not every row the market ever had
+            cur.execute("SELECT symbol, MAX(trade_date) FROM market_daily WHERE source = %s AND trade_date >= %s GROUP BY symbol",
+                        (market, date.today() - timedelta(days=30)))
+            have = dict(cur.fetchall())
+        shown = set(have)
+        wanted = serving_symbols(settings, market, held | (set() if prune else shown))
+        symbols = [s for s in wanted if s not in taken]
+        clash = sorted(set(wanted) & taken)
+        frame = serving_frame(settings, market, symbols, fx)
+        with conn.cursor() as cur:
+            for sym in symbols:                # not seen lately (new, long quiet, or the index: an instrument row): asked one by one
+                if sym not in have:
+                    cur.execute("SELECT MAX(trade_date) FROM market_daily WHERE symbol = %s AND source IN (%s, 'instrument')", (sym, market))
+                    newest = cur.fetchone()[0]
+                    if newest is not None:
+                        have[sym] = newest
+        if not full:
+            cut = frame["symbol"].map(lambda s: (have[s] - timedelta(days=3)) if s in have and s not in (rewrite or set()) else date.min)
+            frame = frame[frame["trade_date"] >= cut]
+        new_rows = int((frame["trade_date"] > frame["symbol"].map(lambda s: have.get(s, date.min))).sum()) if len(frame) else 0
+        stale: list[str] = []
+        if prune:
             with conn.cursor() as cur:
                 for sym in sorted((rewrite or set()) & set(symbols)):
                     cur.execute("DELETE FROM market_daily WHERE symbol = %s AND source IN (%s, 'instrument')", (sym, market))
                 # a pair that left the most traded ones is not shown any more (unless a paper portfolio holds it)
-                cur.execute("SELECT DISTINCT symbol FROM market_daily WHERE source = %s AND trade_date >= %s",
-                            (market, date.today() - timedelta(days=30)))
-                stale = sorted({r[0] for r in cur.fetchall()} - set(symbols))
+                stale = sorted(shown - set(symbols))
                 for sym in stale:
                     cur.execute("DELETE FROM market_daily WHERE symbol = %s AND source = %s", (sym, market))
-            n = mysql_sink.upsert(conn, "market_daily", frame, mysql_sink.MARKET_COLS, batch=5000)
-            info = assets(settings, market)
-            titles = info[info["symbol"].isin(symbols)][["symbol", "name"]].rename(columns={"name": "title"})
-            mysql_sink.upsert(conn, "companies", titles, ["symbol", "title"])
-            conn.commit()
-            out[market] = {"symbols": len(symbols), "rows": n, "removed": len(stale), "name_clash": clash,
-                           "last_bar": str(frame["trade_date"].max()) if len(frame) else None}
+        n = mysql_sink.upsert(conn, "market_daily", frame, mysql_sink.MARKET_COLS, batch=5000)
+        info = assets(settings, market)
+        titles = info[info["symbol"].isin(symbols)][["symbol", "name"]].rename(columns={"name": "title"})
+        mysql_sink.upsert(conn, "companies", titles, ["symbol", "title"])
+        conn.commit()
+        out[market] = {"symbols": len(symbols), "rows": n, "new_rows": new_rows, "removed": len(stale), "name_clash": clash,
+                       "last_bar": str(frame["trade_date"].max()) if len(frame) else None}
     log.info("world serving: %s", out)
     return out
 
