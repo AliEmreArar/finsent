@@ -680,7 +680,10 @@ final class AgentPlans
         }
         unset($o);
         if ($acc['model_basket'] || $acc['strategy_id'] !== null) {
-            $warnings[] = 'Bu portföy ' . ($acc['model_basket'] ? 'model sepetini' : 'kayıtlı bir stratejiyi') . ' izliyor; elle verilen emirler otomatik takiple karışır.';
+            // the basket is followed by the server every evening; a strategy's signals are applied by hand from the portfolio page
+            $warnings[] = $acc['model_basket']
+                ? 'Bu portföy model sepetini izliyor; elle verilen emirler otomatik takiple karışır.'
+                : 'Bu portföy kayıtlı bir stratejiye bağlı; elle verilen emirler o stratejinin sinyalleriyle karışır.';
         }
         [$day, $note] = self::priceNote($q, $market);
         return self::finish([
@@ -741,7 +744,9 @@ final class AgentPlans
             'warnings' => [$action === 'reset'
                 ? 'Bütün işlemler silinir, portföy başlangıç bakiyesine döner. Geri alınamaz.'
                 : 'Portföy ve bütün işlem geçmişi silinir. Geri alınamaz.'],
-            'notes' => $acc['model_basket'] || $acc['strategy_id'] !== null ? ['Bu portföy otomatik bir takibe bağlı; ' . ($action === 'reset' ? 'sıfırlansa da takip sürer.' : 'silinince takip de biter.')] : [],
+            'notes' => $acc['model_basket'] || $acc['strategy_id'] !== null
+                ? ['Bu portföy ' . ($acc['model_basket'] ? 'model sepetini otomatik izliyor' : 'kayıtlı bir stratejiye bağlı') . '; '
+                   . ($action === 'reset' ? 'sıfırlansa da bağ sürer' . ($acc['model_basket'] ? ' ve izleyen ilk akşam yeniden sepete getirilir.' : '.') : 'silinince bağ da biter.')] : [],
         ], 'propose_paper_change', $a);
     }
 

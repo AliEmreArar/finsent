@@ -20,7 +20,9 @@ use FinSent\Markets;
  * the S&P 500). No order ever leaves this application: nothing here talks to a broker or an exchange.
  *
  * A portfolio belongs to whoever opened it. The owner of the app reaches every portfolio by its
- * id, because the daily pipeline (strategy and model-basket followers) acts as the owner.
+ * id, because the daily pipeline (strategy and model-basket followers) acts as the owner. On the
+ * always-on copy the portfolios that follow the model basket are traded by the copy itself
+ * (Services\BasketFollow), through the same checks and the same fill as an order from the page.
  */
 final class PaperController
 {
@@ -66,6 +68,30 @@ final class PaperController
         // ... and to a person (sharing came later; the existing ones are the owner's)
         Auth::ownerColumn('paper_accounts');
         self::$ensured = true;
+    }
+
+    private static bool $followColumn = false;
+
+    /**
+     * `basket_signal`: the signal day of the model basket this portfolio was last brought to (NULL: none yet).
+     * Asked for only where it is written or read (the follower, linking, a reset), not on every page.
+     */
+    public static function ensureFollowColumn(): void
+    {
+        if (self::$followColumn) {
+            return;
+        }
+        self::ensureTables();
+        if (!Db::one("SHOW COLUMNS FROM paper_accounts LIKE 'basket_signal'")) {
+            try {
+                Db::exec('ALTER TABLE paper_accounts ADD COLUMN basket_signal DATE NULL');
+            } catch (\PDOException $e) {
+                if (!str_contains($e->getMessage(), 'Duplicate column')) {     // another request added it a moment ago
+                    throw $e;
+                }
+            }
+        }
+        self::$followColumn = true;
     }
 
     // ------------------------------------------------------------------ pure portfolio maths (tested)
@@ -174,14 +200,18 @@ final class PaperController
         return "$symbol dolar fiyatlı bir seri; TL'lik portföye alınamaz" . ($gram !== null ? " (TL karşılığı: gram fiyatlı $gram)" : '');
     }
 
-    /** @return array{price: float, source: string, as_of: string} */
-    public static function price(string $symbol): array
+    /**
+     * The price an order is filled at. `$live` null: as the request says (?live=0 asks for the stored close);
+     * false: the stored close, with no call outside (the basket follower trades at the close).
+     * @return array{price: float, source: string, as_of: string}
+     */
+    public static function price(string $symbol, ?bool $live = null): array
     {
         $last = Db::one('SELECT trade_date, close FROM market_daily WHERE symbol = ? ORDER BY trade_date DESC LIMIT 1', [$symbol]);
         if (!$last) {
             throw new HttpError(404, "$symbol için fiyat yok");
         }
-        if (Http::query('live', '1') !== '0') {
+        if ($live ?? (Http::query('live', '1') !== '0')) {
             try {
                 $q = MarketController::quote($symbol);
                 if (!empty($q['price']) && !empty($q['market_time']) && substr((string) $q['market_time'], 0, 10) >= (string) $last['trade_date']) {
@@ -278,8 +308,8 @@ final class PaperController
         return self::summary(self::account($id), true);
     }
 
-    /** @param array<string,mixed> $a @return array<string,mixed> */
-    private static function summary(array $a, bool $full): array
+    /** A portfolio row as the API shows it: cash, positions valued at the stored closes, totals. @param array<string,mixed> $a @return array<string,mixed> */
+    public static function summary(array $a, bool $full): array
     {
         $id = (int) $a['id'];
         $trades = self::trades($id);
@@ -307,7 +337,7 @@ final class PaperController
                 'created_at' => $a['created_at'], 'cash' => $st['cash'], 'value' => $value, 'pnl' => $value - (float) $a['initial_cash'],
                 'return' => $value / (float) $a['initial_cash'] - 1, 'realised' => $st['realised'], 'fees' => $st['fees'],
                 'positions' => $positions, 'trade_count' => count($trades), 'strategy_id' => $a['strategy_id'] !== null ? (int) $a['strategy_id'] : null,
-                'model_basket' => !empty($a['model_basket']),
+                'model_basket' => !empty($a['model_basket']), 'basket_signal' => isset($a['basket_signal']) ? (string) $a['basket_signal'] : null,
                 'last_trade_at' => $trades ? end($trades)['traded_at'] : null];
         if ($full) {
             $out['trades'] = array_reverse($trades);
@@ -379,6 +409,36 @@ final class PaperController
     {
         $a = self::account($id);
         $b = Http::body();
+        $o = self::orderOf($a, $b);
+        $px = self::price($o['symbol']);   // outside the transaction: may call Yahoo or Binance
+        if (!empty($b['preview'])) {
+            return self::fill($a, $o, $px, false) + ['preview' => true];
+        }
+        $pdo = Db::pdo();
+        // serialise orders per account so two simultaneous orders cannot both spend the same cash
+        $pdo->beginTransaction();
+        try {
+            Db::one('SELECT id FROM paper_accounts WHERE id = ? FOR UPDATE', [(int) $a['id']]);
+            $res = self::fill($a, $o, $px);
+            $pdo->commit();
+            return $res;
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * What an order asks for, checked against the portfolio it is for: a symbol of the portfolio's own
+     * market and currency, a side, an amount or a number of shares. No price and no balance yet.
+     * @param array<string,mixed> $a the portfolio's row
+     * @param array<string,mixed> $b {symbol, side, shares?|amount?, note?}
+     * @return array{symbol: string, side: string, shares: ?float, amount: ?float, note: ?string}
+     */
+    public static function orderOf(array $a, array $b): array
+    {
         $symbol = Http::symbol((string) ($b['symbol'] ?? ''));
         $side = (string) ($b['side'] ?? '');
         $shares = isset($b['shares']) && $b['shares'] !== '' && $b['shares'] !== null ? (float) $b['shares'] : null;
@@ -396,35 +456,34 @@ final class PaperController
         if ($side === 'buy' && ($why = self::wrongCurrency($symbol, $market)) !== null) {
             throw new HttpError(400, $why . '.');
         }
-        $fractional = Markets::info($market)['fractional'];
-        $px = self::price($symbol);   // outside the transaction: may call Yahoo or Binance
-        $preview = !empty($b['preview']);
-        $pdo = Db::pdo();
-        if (!$preview) {
-            // serialise orders per account so two simultaneous orders cannot both spend the same cash
-            $pdo->beginTransaction();
-            Db::one('SELECT id FROM paper_accounts WHERE id = ? FOR UPDATE', [(int) $a['id']]);
-        }
-        try {
-            $st = self::replay((float) $a['initial_cash'], self::trades((int) $a['id']));
-            $fill = self::sizeOrder($st, $symbol, $side, $px['price'], $shares, $amount, (float) $a['fee_bps'], $fractional);
-            $res = ['symbol' => $symbol, 'side' => $side, 'shares' => $fill['shares'], 'price' => $px['price'], 'price_source' => $px['source'],
-                    'as_of' => $px['as_of'], 'fee' => $fill['fee'], 'total' => $side === 'buy' ? $fill['gross'] + $fill['fee'] : $fill['gross'] - $fill['fee']];
-            if ($preview) {
-                return $res + ['preview' => true];
-            }
-            Db::exec('INSERT INTO paper_trades (account_id, symbol, side, shares, price, fee, price_source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                [(int) $a['id'], $symbol, $side, $fill['shares'], $px['price'], $fill['fee'], mb_substr($px['source'], 0, 16),
-                 isset($b['note']) ? mb_substr((string) $b['note'], 0, 250) : null]);
-            $res['id'] = (int) $pdo->lastInsertId();
-            $pdo->commit();
+        return ['symbol' => $symbol, 'side' => $side, 'shares' => $shares, 'amount' => $amount,
+                'note' => isset($b['note']) ? mb_substr((string) $b['note'], 0, 250) : null];
+    }
+
+    /**
+     * Fills one checked order at `$px` against the portfolio's trade log as it stands: sized by sizeOrder,
+     * written as one trade. The caller holds the transaction and the lock on the portfolio's row (the
+     * page's order, or the basket follower with all of a portfolio's orders in one). `$write` false
+     * only says what the fill would be.
+     * @param array<string,mixed> $a the portfolio's row
+     * @param array{symbol: string, side: string, shares: ?float, amount: ?float, note: ?string} $o from orderOf()
+     * @param array{price: float, source: string, as_of: string} $px from price()
+     * @return array<string,mixed>
+     */
+    public static function fill(array $a, array $o, array $px, bool $write = true): array
+    {
+        $fractional = Markets::info((string) ($a['market'] ?? 'bist'))['fractional'];
+        $st = self::replay((float) $a['initial_cash'], self::trades((int) $a['id']));
+        $fill = self::sizeOrder($st, $o['symbol'], $o['side'], $px['price'], $o['shares'], $o['amount'], (float) $a['fee_bps'], $fractional);
+        $res = ['symbol' => $o['symbol'], 'side' => $o['side'], 'shares' => $fill['shares'], 'price' => $px['price'], 'price_source' => $px['source'],
+                'as_of' => $px['as_of'], 'fee' => $fill['fee'], 'total' => $o['side'] === 'buy' ? $fill['gross'] + $fill['fee'] : $fill['gross'] - $fill['fee']];
+        if (!$write) {
             return $res;
-        } catch (\Throwable $e) {
-            if ($pdo->inTransaction()) {
-                $pdo->rollBack();
-            }
-            throw $e;
         }
+        Db::exec('INSERT INTO paper_trades (account_id, symbol, side, shares, price, fee, price_source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            [(int) $a['id'], $o['symbol'], $o['side'], $fill['shares'], $px['price'], $fill['fee'], mb_substr($px['source'], 0, 16), $o['note']]);
+        $res['id'] = (int) Db::pdo()->lastInsertId();
+        return $res;
     }
 
     /**
@@ -446,7 +505,9 @@ final class PaperController
         } elseif ($sid !== null) {
             self::ownStrategy($sid, (string) ($a['owner'] ?? ''));
         }
-        Db::exec('UPDATE paper_accounts SET strategy_id = ?, model_basket = ? WHERE id = ?', [$sid, $basket ? 1 : 0, (int) $a['id']]);
+        // a new link forgets which basket the portfolio was brought to: the follower's next run brings it to the one in force
+        self::ensureFollowColumn();
+        Db::exec('UPDATE paper_accounts SET strategy_id = ?, model_basket = ?, basket_signal = NULL WHERE id = ?', [$sid, $basket ? 1 : 0, (int) $a['id']]);
         return ['id' => (int) $a['id'], 'strategy_id' => $sid, 'model_basket' => $basket];
     }
 
@@ -465,8 +526,9 @@ final class PaperController
     public static function reset(string $id): array
     {
         $a = self::account($id);
+        self::ensureFollowColumn();
         Db::exec('DELETE FROM paper_trades WHERE account_id = ?', [(int) $a['id']]);
-        Db::exec('UPDATE paper_accounts SET created_at = CURRENT_TIMESTAMP WHERE id = ?', [(int) $a['id']]);
+        Db::exec('UPDATE paper_accounts SET created_at = CURRENT_TIMESTAMP, basket_signal = NULL WHERE id = ?', [(int) $a['id']]);
         return ['reset' => true];
     }
 }

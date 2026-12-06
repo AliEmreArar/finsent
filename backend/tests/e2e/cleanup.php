@@ -37,4 +37,11 @@ try {
 } catch (\PDOException) {
     // the tables do not exist yet on this database
 }
+// the job door's checks: the tokens the test planted (made for "selftest…", or over before they were written)
+try {
+    $n += Db::exec("DELETE FROM app_settings WHERE k = 'job_token' AND (v LIKE '%\"purpose\":\"selftest%'
+                       OR CAST(JSON_UNQUOTE(JSON_EXTRACT(v, '$.until')) AS SIGNED) < UNIX_TIMESTAMP())");
+} catch (\PDOException) {
+    // no settings table yet, or a row that is not a token
+}
 echo $n, "\n";

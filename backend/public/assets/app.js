@@ -332,21 +332,110 @@ function reactionText(d) {
   return `<div class="reaction">Sonraki ${h} endekse göre <b class="${dirCls(v)}">${arrow(v)} ${pct(v, 1)}</b></div>`;
 }
 const looksLikeCode = (t) => !t || (t.replace(/[^A-Za-zÇĞİÖŞÜçğıöşü]/g, '').length / t.length) < 0.55;
-function newsItem(d, showSym = true) {
+// A disclosure in a list: KAP's subject and summary line, the model's reading as chips, and under
+// them the model's short comment (what happened, why it may matter to the share): two lines, the
+// whole of it and the key points on a click. `fresh` marks a row that arrived after the page's kept
+// list (KapLive). The notice text itself is not in the database: the link opens it on KAP.
+function newsItem(d, showSym = true, fresh = false) {
   const title = looksLikeCode(d.summary) ? d.subject : d.summary;
   const sub = title === d.summary ? d.subject : '';
   const kp = (d.key_points || []).slice(0, 3);
-  return `<div class="news">
+  const cmt = KapMerge.comment(d), topic = d.event_type ? (EVENT[d.event_type] || 'Diğer') : '', cls = KapMerge.classText(d.disclosure_class);
+  return `<div class="news${fresh ? ' fresh' : ''}" data-id="${esc(d.disclosure_id || '')}">
     <div class="meta"><span class="sdot" style="background:${sentColor(d.label)}"></span>
       ${showSym ? symLink(d.symbol) : ''}<span>${fdate(d.published_at, true)}</span>${labelPill(d.label)}
-      ${d.event_type ? `<span class="pill">${esc(EVENT[d.event_type] || 'Diğer')}</span>` : ''}</div>
+      ${topic ? `<span class="pill">${esc(topic)}</span>` : ''}${cls && cls !== topic ? `<span class="pill kap-class" title="KAP'taki bildirim sınıfı">${esc(cls)}</span>` : ''}
+      ${fresh ? '<span class="new-mark" title="Sayfa açıldıktan sonra ya da son veri güncellemesinden sonra gelen bildirim">yeni</span>' : ''}</div>
     <div class="title">${esc(title)}</div>${sub ? `<div class="muted small" style="margin:-2px 0 4px">${esc(sub)}</div>` : ''}
-    ${d.body ? `<div class="body" onclick="this.classList.toggle('open')">${esc(d.body)}</div>` : ''}
+    ${cmt ? `<div class="cmt" title="Yapay zekânın bildirime yorumu; yatırım tavsiyesi değildir. Tamamı için tıklayın." onclick="this.closest('.news').classList.toggle('open')">${esc(cmt)}</div>` : ''}
     ${kp.length ? `<div class="why">${kp.map(esc).join(' · ')}</div>` : ''}
     ${reactionText(d)}
     ${d.url ? `<div class="note" style="margin-top:6px"><a href="${esc(d.url)}" target="_blank" rel="noopener" class="muted">KAP'ta aç ↗</a></div>` : ''}
   </div>`;
 }
+
+// ------------------------------------------------------------------ KAP as it arrives
+// Disclosures reach the database every few minutes and leave no data version, so the kept lists
+// (/api/disclosures, the home page's signals) stand still between two versions. A page that lists
+// disclosures follows them here: it asks /api/kap-live for what is newer than its list when it
+// opens, on the page's three-minute beat and when the tab comes back in sight (Live.every), and
+// the new rows are put into the list where they belong. Nothing else on the page is drawn again:
+// the scroll position and a row that was opened stay as they are. The times are KAP's own, echoed
+// by the server: the first question asks from the newest row of the kept list, the next ones from
+// a little before the newest disclosure the server named (KapMerge.since), and what comes twice is
+// dropped by its id. The merge itself is assets/kap-live.js (tested under node).
+const KapLive = (() => {
+  const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const row = (box, id) => [...box.children].find((el) => el.dataset && el.dataset.id === id) || null;
+  function place(f, box, m) {
+    // where scroll anchoring is not the browser's own doing, a reader who has scrolled down keeps the row they were reading in place
+    const own = !(window.CSS && CSS.supports && CSS.supports('overflow-anchor', 'auto'));
+    const inner = box.scrollHeight > box.clientHeight + 1 && getComputedStyle(box).overflowY !== 'visible';
+    const sc = inner ? box : document.scrollingElement, h0 = box.scrollHeight, top0 = sc.scrollTop;
+    const reading = inner ? top0 > 0 : box.getBoundingClientRect().top < 0;
+    [...box.children].forEach((el) => { if (el.classList.contains('empty') || el.classList.contains('skeleton')) el.remove(); });
+    m.dropped.forEach((id) => row(box, id)?.remove());
+    const added = new Set(m.added);
+    for (let i = m.items.length - 1; i >= 0; i--) {         // from the end: the row a new one goes before is already there
+      const d = m.items[i];
+      if (!added.has(d.disclosure_id) || row(box, d.disclosure_id)) continue;
+      const t = document.createElement('div');
+      t.innerHTML = newsItem(d, f.showSym, true);
+      let next = null;
+      for (let j = i + 1; j < m.items.length && !next; j++) next = row(box, m.items[j].disclosure_id);
+      box.insertBefore(t.firstElementChild, next);
+    }
+    for (const id of m.changed) {                           // a reading that arrived later (a model's after the word list's); a row the reader has open is left alone
+      const el = row(box, id), d = m.items.find((x) => x.disclosure_id === id);
+      if (el && d && !el.classList.contains('open')) el.outerHTML = newsItem(d, f.showSym, el.classList.contains('fresh'));
+    }
+    if (own && reading) sc.scrollTop = top0 + (box.scrollHeight - h0);
+  }
+  async function look(f) {
+    const gen = f.gen, p = new URLSearchParams({ limit: f.limit });
+    if (f.since) p.set('since', f.since);
+    if (f.symbol) p.set('symbol', f.symbol);
+    let a;
+    try { a = await api(`/kap-live?${p}`); } catch { return; }          // the next beat asks again
+    if (f.page !== Live.page || gen !== f.gen) return;                  // the user left, or the list was drawn again with other filters
+    const box = f.box ? f.box() : null;
+    if (f.box && !(box && box.isConnected)) return;
+    const m = KapMerge.merge(f.items, a.items || [], { cap: f.cap, fits: f.fits });
+    if (box && (m.added.length || m.changed.length || m.dropped.length)) place(f, box, m);
+    f.items = m.items;
+    m.added.forEach((id) => f.fresh.add(id));
+    m.dropped.forEach((id) => f.fresh.delete(id));
+    if (!f.looks++ && a.more && !f.fits) f.unsent = Math.max(0, (a.count || 0) - (a.items || []).length);     // more arrived than one answer carries
+    f.asOf = a.as_of || f.asOf;
+    f.since = KapMerge.since(a.as_of) || f.since;
+    f.at = Date.now();
+    try { f.onLook && f.onLook(f, m); } catch (e) { console.error(e); }
+  }
+  return {
+    // Follows a list. opt: box() the list's element (none: only the times are followed), items the
+    // kept rows it shows, symbol, fits(row) for a filtered list, cap, showSym, limit, onLook(feed, merge).
+    // `since`: the newest disclosure the kept answer knew of, for a list that does not show its newest rows on top.
+    follow(opt) {
+      const f = { symbol: '', showSym: true, cap: 0, limit: 50, fits: null, box: null, onLook: null, ...opt, page: Live.page, gen: 0, looks: 0, unsent: 0, at: 0, asOf: null, fresh: new Set() };
+      f.items = (opt.items || []).slice();
+      f.since = opt.since || KapMerge.newest(f.items);
+      Live.every(() => look(f));
+      look(f);
+      return {
+        feed: f,
+        // the list was drawn again (other filters): follow it from its own newest row
+        set(items, more = {}) { Object.assign(f, more, { items: (items || []).slice(), since: KapMerge.newest(items), gen: f.gen + 1, looks: 0, unsent: 0, fresh: new Set() }); look(f); },
+        // more kept rows were appended below (the next page of the list)
+        more(items) { const have = new Set(f.items.map((d) => d.disclosure_id)); f.items = f.items.concat((items || []).filter((d) => !have.has(d.disclosure_id))); },
+        has: (id) => f.items.some((d) => d.disclosure_id === id),
+      };
+    },
+    // "3 yeni bildirim" for a list's count line ('' when nothing arrived)
+    arrived: (f) => KapMerge.arrived(f.fresh.size + f.unsent, f.unsent ? f.fresh.size : 0),
+    // "Son bildirim: 14:32 · 2 dk önce kontrol edildi"
+    line: (f) => (f.at ? [f.asOf ? `Son bildirim: ${KapMerge.clock(f.asOf, today(), MONTHS)}` : '', KapMerge.checked(Date.now() - f.at)].filter(Boolean).join(' · ') : ''),
+  };
+})();
 
 // ------------------------------------------------------------------ page: market
 async function pageMarket(v) {
@@ -370,7 +459,7 @@ async function pageMarket(v) {
     </div>
     <div class="grid g-2" style="margin-top:16px">
       <div class="stack fill">
-        <div class="card reveal" style="animation-delay:.22s"><div class="card-head"><h2>X'te konuşulanlar</h2><span class="hint" id="social-src">Grok X araması</span></div><div id="social">${skel(220)}</div></div>
+        <div class="card reveal" style="animation-delay:.22s"><div class="card-head"><h2>X'te en çok konuşulanlar</h2><span class="hint" id="social-src">Grok X taraması</span></div><div id="social">${skel(220)}</div></div>
         <div class="card reveal" style="animation-delay:.26s"><div class="card-head"><h2>Haberler fiyatı nasıl etkiledi?</h2><span class="hint">KAP bildirimi sonrası, endekse göre</span></div><div id="impact">${skel(220)}</div></div>
       </div>
       <div class="card reveal follow" style="animation-delay:.3s"><div class="card-head"><h2>Öne çıkan KAP bildirimleri</h2><a href="#/bildirimler" class="hint">Tümü →</a></div><div id="news" class="fill-scroll">${skel(260)}</div></div>
@@ -391,7 +480,7 @@ async function pageMarket(v) {
   };
   api('/instruments').then((list) => { if (page === Live.page) { tiles = list; drawTiles(); } }).catch(() => { $('#instr').innerHTML = ''; });
   const [m, brief, social, es, ov] = await Promise.all([
-    Brand.summary(api('/market-summary')), api('/brief').catch(() => null), api('/social').catch(() => []), api('/event-study'), api('/overview')]);
+    Brand.summary(api('/market-summary')), api('/brief').catch(() => null), api('/social-trending').catch(() => null), api('/event-study'), api('/overview')]);
   if (page !== Live.page) return;                       // the user left while the answers were on their way
 
   Live.header('bist', m.as_of, m.as_of ? `Son işlem günü: ${fdate(m.as_of)}` : '');
@@ -478,13 +567,15 @@ async function pageMarket(v) {
     $('#brief').innerHTML = '<div class="empty">Günlük özet henüz oluşturulmadı. Akşam pipeline çalışınca dolacak.</div>';
   }
 
-  // social
-  $('#social').innerHTML = social.length ? `<div class="rows">${social.slice(0, 8).map((r) => `<a class="row" href="#/hisse/${esc(r.symbol)}">
-      <span class="sym">${esc(r.symbol)}</span>
-      <span style="flex:1;min-width:0"><span class="name" style="display:block">${esc((r.themes || []).slice(0, 2).join(' · ') || r.summary)}</span></span>
-      <span style="width:120px">${miniMeter(r.score)}</span></a>`).join('')}</div>` : '<div class="empty">Henüz X araması yok</div>';
-  // these are stored searches: say which day the newest one is from, so an old list is not read as today's talk
-  if (social.length) $('#social-src').textContent = `Grok X araması · ${fdate(social.map((r) => String(r.as_of)).sort().pop())}`;
+  // X: the stocks talked about most, as the host's last look ranked them (the list is kept apart from the
+  // data version: a tab that comes back into sight after the noon look asks for it again)
+  drawXList(social);
+  let xAsked = Date.now();
+  Live.every(() => {                                    // the page's three-minute beat; the list is asked for again every quarter of an hour
+    if (Date.now() - xAsked < X_AGAIN_MS) return;
+    xAsked = Date.now();
+    api('/social-trending').then((t) => { if (page === Live.page) drawXList(t); }).catch(() => {});
+  });
 
   // impact (event study in plain words)
   const by = Object.fromEntries((es.by_label || []).map((r) => [r.label, r]));
@@ -499,12 +590,11 @@ async function pageMarket(v) {
 
   // news
   $('#news').innerHTML = (ov.recent_signals || []).length ? ov.recent_signals.slice(0, 8).map((d) => newsItem(d)).join('') : '<div class="empty">Bildirim yok</div>';
-}
-function miniMeter(s) {
-  s = Math.max(-1, Math.min(1, Number(s) || 0));
-  const c = s > 0.15 ? css('--up') : s < -0.15 ? css('--down') : css('--neutral');
-  return `<div style="display:flex;align-items:center;gap:8px"><div class="meter" style="flex:1"><i style="left:${(s + 1) * 50}%;background:${c};width:9px;height:9px"></i></div>
-    <span class="num small" style="color:${c};width:36px;text-align:right">${s > 0 ? '+' : ''}${num(s, 2)}</span></div>`;
+  // the list is the clear readings of the last days, the strongest of a day first: a disclosure that arrives
+  // with a clear reading goes on top of it. Asked from the newest disclosure this answer knew of, not from
+  // the newest it lists (a day's weaker readings are not listed, and are not new)
+  KapLive.follow({ box: () => $('#news'), items: (ov.recent_signals || []).slice(0, 8), since: ov.disclosures?.last_at, cap: 8, limit: 100,
+    fits: (d) => KapMerge.fits(d, { strong: true }) });
 }
 
 // ------------------------------------------------------------------ page: stock
@@ -679,6 +769,13 @@ async function pageStock(v, sym) {
   }).join('') : '<div class="empty">Son 60 günde belirgin sinyal yok</div>';
   $('#kap-n').textContent = disc.total ? `${disc.total} bildirim` : '';
   $('#kap').innerHTML = disc.items.length ? disc.items.map((d) => newsItem(d, false)).join('') : '<div class="empty">Bu hisse için KAP bildirimi yok</div>';
+  if (page !== Live.page || MARKET !== 'bist') return;
+  KapLive.follow({ box: () => $('#kap'), items: disc.items, symbol: sym, showSym: false, cap: 40, onLook(f, m) {
+    const n = KapLive.arrived(f);
+    if ($('#kap-n') && n) $('#kap-n').textContent = `${disc.total + f.fresh.size + f.unsent} bildirim · ${f.fresh.size + f.unsent} yeni`;
+    // a strongly negative disclosure has just arrived: the badge above the chart is asked for again
+    if (m.added.some((id) => { const d = f.items.find((x) => x.disclosure_id === id); return d && d.label === 'negative' && Number(d.score) <= -0.7; })) loadNewsAlert(sym);
+  } });
 }
 
 
@@ -1053,7 +1150,7 @@ async function loadNewsAlert(sym) {
   box.innerHTML = `<div class="news-alert reveal">
     <span class="pill neg">Olumsuz KAP bildirimi</span>
     <div style="flex:1;min-width:0"><div class="t">${esc(top.subject || 'Bildirim')} <span class="muted small">· ${fdate(top.event_date)} · ${top.trading_days_ago} işlem günü önce${a.items.length > 1 ? ` · +${a.items.length - 1} bildirim daha` : ''}</span></div>
-      <div class="note">${esc((top.key_points || []).slice(0, 2).join(' · ') || top.summary || '')}</div>
+      <div class="note">${esc(KapMerge.comment(top) || (top.key_points || []).slice(0, 2).join(' · ') || top.summary || '')}</div>
       <div class="note" style="margin-top:4px">Geçmişte böyle güçlü olumsuz bildirimlerden sonra hisseler 20 işlem gününde BIST 100'ün ortalama
         <b class="down">${pct(st.excess_20d, 1)}</b> gerisinde kaldı (${num(st.n, 0)} olay, ${esc(st.period)}). Ortalama küçük ve dağınık bir etki; satış sinyali değil, risk notu.</div></div>
     ${/^https:\/\//.test(top.url || '') ? `<a class="btn" href="${esc(top.url)}" target="_blank" rel="noopener" style="padding:4px 10px;font-size:12px">KAP'ta aç</a>` : ''}</div>`;
@@ -1145,13 +1242,86 @@ function drawAnalogs(f) {
   });
 }
 
+// ------------------------------------------------------------------ X: what is talked about
+// The host looks at X twice a day (12:45 and in the evening): one Grok search ranks the Borsa İstanbul
+// stocks talked about most (GET /api/social-trending), and the first few get a detailed read
+// (GET /api/social/{symbol}). X search gives samples of posts, not counts: the page says "≈" and
+// "tarama", never a number of posts as a fact. When X was not asked the list is our own order
+// (turnover, moves, scored KAP news) and says so.
+const X_MOOD = { bullish: ['Yükseliş beklentisi', 'pos'], bearish: ['Düşüş beklentisi', 'neg'], mixed: ['Karışık', 'acc'], neutral: ['Nötr', ''] };
+const X_VOLUME = { high: 'çok konuşuluyor', medium: 'konuşuluyor', low: 'az konuşuluyor' };
+const X_SHOWN = 8;                  // rows of the home card before "tümünü göster"
+const X_AGAIN_MS = 15 * 60e3;       // an open market page asks for the list again this often (it changes twice a day)
+// whole days from one calendar day to another ("2026-12-04", "2026-12-06" -> 2); the days are the server's (Istanbul), not this clock's
+const xDays = (day, today) => Math.round((Date.parse(`${String(today).slice(0, 10)}T00:00:00Z`) - Date.parse(`${String(day).slice(0, 10)}T00:00:00Z`)) / 864e5);
+const xDay = (s) => { const [, m, d] = String(s).slice(0, 10).split('-').map(Number); return `${d} ${MONTHS[m - 1]}`; };      // "6 Ara"
+// the card's corner: where the order comes from and when the look was made
+function xListHint(t) {
+  if (!t || !t.rows || !t.rows.length) return 'Grok X taraması';
+  return `${t.source === 'x' ? 'Grok X taraması' : 'Kendi verimiz'} · ${ftime(t.fetched_at) || xDay(t.as_of)}`;
+}
+// the sentence over the list when it is not today's look at X; '' when it is
+function xListNote(t) {
+  if (!t || !t.rows || !t.rows.length) return '';
+  const old = xDays(t.as_of, t.today);
+  if (t.source !== 'x') {
+    return old <= 0 ? 'Bugün X taraması yapılmadı; liste işlem hacmi ve KAP haberlerine göre.'
+      : `X taraması yapılmadı; liste ${xDay(t.as_of)} günü hazırlandı, işlem hacmi ve KAP haberlerine göre.`;
+  }
+  if (old <= 0) return '';
+  return old === 1 ? `Bu liste dünkü taramadan (${xDay(t.as_of)}); bugün henüz tarama yapılmadı.`
+    : `Bu liste ${old} gün önceki taramadan (${xDay(t.as_of)}); o günden beri yeni tarama yapılmadı.`;
+}
+// "≈7 gönderi · çok konuşuluyor": what Grok saw of a stock in its samples; '' for a row of our own order
+const xSeen = (r) => [r.posts > 0 ? `≈${r.posts} gönderi` : '', X_VOLUME[r.volume] || ''].filter(Boolean).join(' · ');
+// the stock page: why this stock was looked at ("Bugün X'te en çok konuşulan 3. hisse"); '' when it is in no list of the last week
+function xPicked(tr, today) {
+  if (!tr || !(tr.rank > 0)) return '';
+  const old = xDays(tr.as_of, today);
+  const when = old <= 0 ? 'Bugün' : old === 1 ? 'Dün' : `${xDay(tr.as_of)} günü`;
+  return tr.source === 'x' ? `${when} X'te en çok konuşulan ${tr.rank}. hisse`
+    : `${when} öne çıkanlar listesinde ${tr.rank}. sırada (işlem hacmi ve KAP haberlerine göre; X taranmadı)`;
+}
+// when a stock's detailed read was made: "6 Ara 13:53" and, from two days on, how old it is
+function xReadWhen(r, today) {
+  const old = xDays(r.as_of, today), at = r.created_at && String(r.created_at).slice(0, 10) === String(r.as_of).slice(0, 10) ? ftime(r.created_at) : xDay(r.as_of);
+  return `Son okuma: ${at}${old >= 2 ? ` · ${old} gün önce` : ''}`;
+}
+function drawXList(t, all = false) {
+  const box = $('#social'), rows = (t && t.rows) || [];
+  $('#social-src').textContent = xListHint(t);
+  if (!rows.length) { box.innerHTML = '<div class="empty">Son 7 günde X taraması yapılmadı.</div>'; return; }
+  const note = xListNote(t), shown = all ? rows : rows.slice(0, X_SHOWN);
+  box.innerHTML = `${note ? `<p class="note x-note">${esc(note)}</p>` : ''}
+    <div class="x-list">${shown.map((r) => {
+    const mood = X_MOOD[r.mood], seen = xSeen(r);
+    return `<a class="x-row" href="#/hisse/${esc(r.symbol)}" title="${esc(cleanTitle(r.title) || r.symbol)}">
+      <span class="x-rank num">${r.rank}</span>
+      <span class="x-body"><span class="x-top"><span class="sym">${esc(r.symbol)}</span>${mood ? `<span class="pill ${mood[1]}">${mood[0]}</span>` : ''}
+        ${seen ? `<span class="x-seen muted small">${esc(seen)}</span>` : ''}</span>
+        <span class="x-why">${esc(r.reason || cleanTitle(r.title) || '')}</span></span></a>`;
+  }).join('')}</div>
+    ${rows.length > shown.length ? `<button class="btn x-more" type="button">Tümünü göster (${rows.length})</button>` : ''}
+    <p class="note x-foot">${t.source === 'x' ? 'Sıralama, Grok’un X aramasında gördüğü örnek gönderilere dayanır; kesin sayım değildir. ' : ''}Yatırım tavsiyesi değildir.</p>`;
+  const more = box.querySelector('.x-more');
+  if (more) more.onclick = () => drawXList(t, true);
+}
+let socListed = null, socToday = null;      // the stock page: where the stock stands in the last list, and the server's day
 function renderSocial(r) {
   const box = $('#soc');
-  if (!r) { box.innerHTML = '<div class="empty">Bu hisse için henüz X araması yapılmadı.</div>'; return; }
-  const old = Math.floor((Date.now() - new Date(`${String(r.as_of).slice(0, 10)}T00:00:00`).getTime()) / 864e5);      // days since the stored search
-  box.innerHTML = `<div style="display:flex;align-items:baseline;gap:10px;margin-bottom:10px">
+  const today = socToday || new Date().toLocaleDateString('sv-SE'), picked = xPicked(socListed, today);
+  const why = picked ? `<p class="x-picked"><span class="pill acc">${esc(picked)}</span>${socListed.fetched_at ? `<span class="muted small">tarama: ${esc(ftime(socListed.fetched_at))}</span>` : ''}</p>` : '';
+  if (!r) {
+    box.innerHTML = picked
+      ? `${why}${socListed.reason ? `<p style="margin:0 0 10px;color:var(--text-2)">${esc(socListed.reason)}</p>` : ''}
+         <p class="note" style="margin:0">Bu hisse için ayrıntılı X okuması yapılmadı; “Şimdi ara” ile yapılabilir.</p>`
+      : '<div class="empty">Bu hisse için henüz X araması yapılmadı.</div>';
+    return;
+  }
+  const old = xDays(r.as_of, today);                    // days since the stored search
+  box.innerHTML = `${why}<div style="display:flex;align-items:baseline;gap:10px;margin-bottom:10px;flex-wrap:wrap">
       <span class="big-label ${r.label === 'positive' ? 'up' : r.label === 'negative' ? 'down' : r.label === 'mixed' ? 'acc' : 'flat'}">${(LABEL[r.label] || ['–'])[0]}</span>
-      <span class="muted small">${fdate(r.as_of)}${old >= 2 ? ` · ${old} gün önce` : ''}${r.posts_fetched ? ` · ${r.posts_fetched} gönderi tarandı` : ''}</span></div>
+      <span class="muted small">${esc(xReadWhen(r, today))}${r.posts_fetched ? ` · ${r.posts_fetched} gönderi tarandı` : ''}</span></div>
     ${old >= 3 ? `<p class="note" style="margin:0 0 10px">Bu özet ${old} gün önceki aramadan kalma; bugün konuşulanlar için “Şimdi ara”ya bas.</p>` : ''}
     ${meter(r.score)}
     <div class="legend-row" style="margin:12px 0"><span><span class="sw" style="background:var(--up)"></span>Boğa %${num((r.bullish_share || 0) * 100, 0)}</span>
@@ -1161,12 +1331,13 @@ function renderSocial(r) {
     ${(r.notable_posts || []).slice(0, 3).map((p) => `<div class="post">${esc(p.text)} ${p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener">↗</a>` : ''}</div>`).join('')}`;
 }
 async function loadSocial(sym) {
-  try { const r = await api(`/social/${sym}`); renderSocial(r.history[0]); $('#soc-go').disabled = !r.grok; }
+  socListed = null; socToday = null;
+  try { const r = await api(`/social/${sym}`); socListed = r.trending || null; socToday = r.today || null; renderSocial(r.history[0]); $('#soc-go').disabled = !r.grok; }
   catch { renderSocial(null); }
 }
 async function runSocial(sym) {
   const b = $('#soc-go'); b.disabled = true; b.innerHTML = '<span class="spinner"></span> Grok arıyor…';
-  try { renderSocial(await api(`/social/${sym}`, { method: 'POST', body: '{}' })); }
+  try { const r = await api(`/social/${sym}`, { method: 'POST', body: '{}' }); renderSocial({ created_at: null, ...r }); }
   catch (e) { toast(e.message); }
   b.disabled = false; b.innerHTML = '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>Şimdi ara';
 }
@@ -1301,13 +1472,18 @@ function renderPairResearch(d) {
 // ------------------------------------------------------------------ page: KAP feed
 
 async function pageNews(v, tab) {
-  v.innerHTML = `<div class="page-head"><div><h1>KAP bildirimleri</h1><div class="sub">Bildirimler, Grok duygu analizi ve fiyata etkisi</div></div>
+  v.innerHTML = `<div class="page-head"><div><h1>KAP bildirimleri</h1><div class="sub">Bildirimler, Grok duygu analizi ve fiyata etkisi</div><div class="sub kap-live-line" id="n-live"></div></div>
       <div class="seg" id="n-tab"><button data-t="akis" class="${tab !== 'etki' ? 'on' : ''}">Akış</button><button data-t="etki" class="${tab === 'etki' ? 'on' : ''}">Etki analizi</button></div></div>
     <div id="n-body"></div>`;
   $$('#n-tab button').forEach((b) => b.onclick = () => { location.hash = `#/bildirimler/${b.dataset.t}`; });
   const body = $('#n-body');
-  if (tab === 'etki') return pageImpact(body);
-  return pageNewsFeed(body);
+  // when the newest disclosure is from, and when the page last asked: said on both tabs, and kept current between two looks
+  const page = Live.page;
+  let feed = null;
+  const says = (f) => { feed = f || feed; const el = $('#n-live'); if (el && feed) el.textContent = KapLive.line(feed); };
+  const tick = setInterval(() => { if (page !== Live.page) clearInterval(tick); else says(); }, 30e3);
+  if (tab === 'etki') { KapLive.follow({ limit: 1, onLook: says }); return pageImpact(body); }
+  return pageNewsFeed(body, says);
 }
 
 async function pageImpact(v) {
@@ -1380,27 +1556,39 @@ async function loadTopics() {
       İşlem maliyeti dahil değildir; yatırım tavsiyesi değildir.</p>`;
 }
 
-async function pageNewsFeed(v) {
+async function pageNewsFeed(v, says = () => {}) {
   v.innerHTML = `<div class="toolbar"><div class="seg" id="n-label"><button data-l="" class="on">Tümü</button><button data-l="positive">Olumlu</button>
       <button data-l="negative">Olumsuz</button><button data-l="neutral">Nötr</button></div>
       <input class="field" id="n-sym" placeholder="Sembol" style="width:110px"><input class="field" id="n-q" placeholder="Metinde ara" style="flex:1;min-width:160px">
       <span class="muted small" id="n-total"></span></div>
     <div class="card"><div id="n-list" class="news-cols">${skel(400)}</div><div style="text-align:center;margin-top:12px"><button class="btn" id="n-more">Daha fazla</button></div></div>`;
-  let offset = 0, label = '';
+  let offset = 0, label = '', live = null, total = 0, asked = 0;
+  const page = Live.page;
+  const count = (f) => { const n = f ? KapLive.arrived(f) : ''; if ($('#n-total')) $('#n-total').textContent = `${num(total, 0)} bildirim${n ? ` · ${n}` : ''}`; };
   const load = async (reset) => {
     if (reset) { offset = 0; $('#n-list').innerHTML = skel(400); }
     const p = new URLSearchParams({ limit: 25, offset });
-    if (label) p.set('label', label);
-    if ($('#n-sym').value.trim()) p.set('symbol', $('#n-sym').value.trim());
-    if ($('#n-q').value.trim()) p.set('q', $('#n-q').value.trim());
+    const want = { label, symbol: $('#n-sym').value.trim().toUpperCase(), q: $('#n-q').value.trim() }, turn = ++asked;
+    if (want.label) p.set('label', want.label);
+    if (want.symbol) p.set('symbol', want.symbol);
+    if (want.q) p.set('q', want.q);
     try {
       const r = await api(`/disclosures?${p}`);
-      const html = r.items.map((d) => newsItem(d)).join('');
+      if (page !== Live.page || turn !== asked) return;       // the user left, or asked for another list meanwhile
+      const items = reset || !live ? r.items : r.items.filter((d) => !live.has(d.disclosure_id));      // a row that arrived meanwhile is listed once
+      const html = items.map((d) => newsItem(d)).join('');
       if (reset) $('#n-list').innerHTML = html || '<div class="empty">Sonuç yok</div>'; else $('#n-list').insertAdjacentHTML('beforeend', html);
       offset += r.items.length;
-      $('#n-total').textContent = `${num(r.total, 0)} bildirim`;
+      total = r.total;
       $('#n-more').style.display = offset < r.total ? '' : 'none';
-    } catch (e) { $('#n-list').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+      // the rows that arrived after this kept list go on top of it, with the same filters
+      const filtered = want.label || want.q;
+      const how = { symbol: /^[A-Z0-9]{2,12}$/.test(want.symbol) ? want.symbol : '', limit: 100, fits: filtered || want.symbol ? (d) => KapMerge.fits(d, want) : null };
+      if (!reset) live.more(items);
+      else if (live) live.set(r.items, how);
+      else live = KapLive.follow({ box: () => $('#n-list'), items: r.items, ...how, onLook(f) { count(f); says(f); } });
+      count(live.feed);
+    } catch (e) { if (page === Live.page && turn === asked) $('#n-list').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
   };
   $$('#n-label button').forEach((b) => b.onclick = () => { $$('#n-label button').forEach((x) => x.classList.toggle('on', x === b)); label = b.dataset.l; load(true); });
   let t; ['#n-sym', '#n-q'].forEach((s) => $(s).oninput = () => { clearTimeout(t); t = setTimeout(() => load(true), 350); });
@@ -1475,12 +1663,70 @@ function pageAnalyze(v) {
 }
 
 // ------------------------------------------------------------------ page: system
+// ------------------------------------------------------------------ system: is the data current?
+// What the always-on host reported at its last hourly look (/api/host-status): every data set with its newest day and a
+// state, and for the owner the jobs behind them. The age of the report is the database's own count of minutes.
+const FRESH_STATE = { ok: ['güncel', 'pos'], waiting: ['bekleniyor', 'acc'], late: ['gecikmiş', 'neg'] };
+const JOB_RESULT = { ok: ['tamam', 'ok'], failed: ['hata', 'fail'], timeout: ['zaman aşımı', 'fail'], busy: ['meşgul', 'warn'], skipped: ['atlandı', 'warn'] };
+// a day, a time to the minute or a month, as the report writes them (2026-12-04, 2026-12-04 18:50, 2026-11)
+function freshWhen(s) {
+  const m = /^(\d{4})-(\d\d)(?:-(\d\d)(?:[ T](\d\d:\d\d))?)?/.exec(String(s || ''));
+  if (!m) return s ? esc(s) : 'veri yok';
+  if (!m[3]) return `${MONTHS[Number(m[2]) - 1]} ${m[1]}`;
+  return `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]}${m[4] ? ` ${m[4]}` : ''}`;
+}
+// "3 saattir", "2 gündür": how long the host has been silent
+function silentFor(min) {
+  const h = Math.floor(min / 60);
+  return h >= 48 ? `${Math.floor(h / 24)} gündür` : `${h} saattir`;
+}
+async function renderFreshness(box) {
+  let d;
+  try { d = await api('/host-status'); } catch (e) { box.innerHTML = `<div class="empty">Veri tazeliği okunamadı: ${esc(e.message)}</div>`; return; }
+  if (!box.isConnected) return;
+  const hint = document.getElementById('y-fresh-hint');
+  if (!d.available) {
+    box.innerHTML = '<div class="fresh-stale">Sunucu işleri henüz hiç haber vermedi: verinin güncel olup olmadığı bilinmiyor.</div>';
+    return;
+  }
+  const c = d.counts || {};
+  const at = String(d.checked_at || '');
+  if (hint) {
+    hint.textContent = `en son denetim: ${d.age_min >= 1440 ? `${freshWhen(at)}` : at.slice(11, 16)}`
+      + ` · ${c.ok || 0} güncel${c.waiting ? ` · ${c.waiting} bekleniyor` : ''}${c.late ? ` · ${c.late} gecikmiş` : ''}`;
+  }
+  const groups = [];
+  d.sets.forEach((x) => {
+    let g = groups.find((y) => y.name === (x.group || ''));
+    if (!g) groups.push(g = { name: x.group || '', rows: [] });
+    g.rows.push(x);
+  });
+  const row = (x) => {
+    const [label, cls] = FRESH_STATE[x.state] || [x.state, ''];
+    return `<div class="fresh-row"><span class="fn">${esc(x.name)}<div class="muted small">${esc(x.note || x.when || '')}</div></span>
+      <span class="fd">${freshWhen(x.newest)}</span><span class="pill ${cls}">${esc(label)}</span></div>`;
+  };
+  const jobs = (d.jobs || []).map((j) => {
+    const [label, cls] = j.start ? (JOB_RESULT[j.result] || [j.result || '', 'warn']) : ['hiç çalışmadı', 'warn'];
+    return `<tr><td>${esc(j.job)}</td><td class="num">${j.start ? freshWhen(j.start) : '–'}</td><td class="num">${j.start ? `${num(j.seconds || 0, 0)} sn` : ''}</td>
+      <td><span class="ci ${cls}">${cls === 'ok' ? '✓' : cls === 'fail' ? '✕' : '·'}</span> ${esc(label)}</td><td class="muted small">${esc(j.note || '')}</td></tr>`;
+  }).join('');
+  const w = d.writer;
+  box.innerHTML = `${d.stale ? `<div class="fresh-stale">Sunucu işleri ${silentFor(d.age_min)} haber vermiyor. Aşağıdaki durumlar ${freshWhen(at)} tarihli son denetime ait; veri o zamandan beri güncellenmemiş olabilir.</div>` : ''}
+    <div class="fresh-groups${d.stale ? ' old' : ''}">${groups.map((g) => `<div class="fresh-group"><h3>${esc(g.name)}</h3>${g.rows.map(row).join('')}</div>`).join('')}</div>
+    <p class="note" style="margin:6px 0 0">Durumlar iş günü takvimiyle hesaplanır: hafta sonu ve tatilde yeni gün beklenmez. “Bekleniyor”, günün işinin saatinin gelmiş ama henüz bitmemiş olduğunu söyler.</p>
+    ${d.jobs ? `<details class="analogs" style="margin-top:12px"><summary>Sunucu işleri <span class="muted small">· ${d.jobs.length} iş${d.host ? ` · sunucu: ${esc(d.host)}` : ''}${w && w.seen ? ` · son işaret ${freshWhen(w.seen)}` : ''}</span></summary>
+      <div class="tbl-wrap"><table class="tbl fresh-jobs"><thead><tr><th>İş</th><th>Son çalışma</th><th>Süre</th><th>Sonuç</th><th>Not</th></tr></thead><tbody>${jobs}</tbody></table></div></details>` : ''}`;
+}
+
 async function pageSystem(v) {
-  v.innerHTML = `<div class="page-head"><div><h1>Sistem</h1><div class="sub">Veri akışı, veri kalitesi ve model başarımı</div></div></div>
+  v.innerHTML = `<div class="page-head"><div><h1>Sistem</h1><div class="sub">Veri tazeliği, veri akışı, veri kalitesi ve model başarımı</div></div></div>
+    <div class="card fresh" style="margin-bottom:16px"><div class="card-head"><h2>Veri tazeliği</h2><span class="hint" id="y-fresh-hint"></span></div><div id="y-fresh">${skel(220)}</div></div>
     <div class="grid g-2"><div class="card"><div class="card-head"><h2>Model başarımı</h2><span class="hint">MLflow</span></div><div id="y-eval">${skel(200)}</div></div>
       <div class="card follow low"><div class="card-head"><h2>Son veri güncellemeleri</h2></div><div id="y-runs" class="fill-scroll">${skel(200)}</div></div></div>
     <div class="card" style="margin-top:16px"><div class="card-head"><h2>Veri kalitesi kontrolleri</h2><span class="hint">Hatalı veri yüklenmeden durdurulur</span></div><div id="y-dq">${skel(240)}</div></div>
     <div id="y-share"></div>`;
+  renderFreshness($('#y-fresh'));                       // on its own: the cards below do not wait for it, nor it for them
   const r = await api('/pipeline');
   const e = r.evaluation;
   if (e) {

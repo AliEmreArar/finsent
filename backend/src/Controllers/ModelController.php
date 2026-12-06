@@ -82,15 +82,22 @@ final class ModelController
         } catch (\PDOException) {
             $rows = [];   // table not created yet
         }
-        $latest = ['d' => \FinSent\Markets::lastDay('bist')];
+        $lastDay = \FinSent\Markets::lastDay('bist');
         $last = $rows ? end($rows) : null;
-        $inUniverse = $last !== null && $latest && (string) $last['trade_date'] >= date('Y-m-d', strtotime((string) $latest['d'] . ' -7 day'));
         $p = Db::one('SELECT payload FROM research_results WHERE rkey = ?', ['model_basket']);
         $pl = $p ? json_decode((string) $p['payload'], true) : null;
+        // In the universe = ranked when the model last ran (or within a week before it). Measured against the model's
+        // own day, not the last session: when the model itself is behind, the page names the rank's day and says it
+        // is dated (model.js, as the forecast card does) instead of the strip vanishing without a word.
+        $modelDay = isset($pl['as_of']) ? substr((string) $pl['as_of'], 0, 10) : null;
+        $ref = $modelDay !== null && ($lastDay === null || $modelDay < $lastDay) ? $modelDay : $lastDay;
+        $inUniverse = $last !== null && $ref !== null && (string) $last['trade_date'] >= date('Y-m-d', strtotime($ref . ' -7 day'));
         return [
             'symbol' => $symbol,
             'in_universe' => $inUniverse,
             'as_of' => $last['trade_date'] ?? null,
+            'last_day' => $lastDay,
+            'model_as_of' => $modelDay,
             'rank_pct' => $inUniverse ? (float) $last['rank_pct'] : null,
             'liq_rank' => $inUniverse && $last['liq_rank'] !== null ? (int) $last['liq_rank'] : null,
             'in_basket' => $pl ? in_array($symbol, array_column($pl['basket'] ?? [], 'symbol'), true) : false,

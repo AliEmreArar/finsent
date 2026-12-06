@@ -81,10 +81,13 @@ final class AnalysisController
             $d['key_points'] = json_decode((string) $d['key_points'], true);
         }
         unset($d);
+        // a read of the last week only: an older one is not what X says now, and the reading would pass it on as if it were
         $social = Db::one('SELECT as_of, label, ROUND(score, 2) AS score, summary, themes FROM social_sentiment
-                            WHERE symbol = ? ORDER BY as_of DESC LIMIT 1', [$symbol]);
+                            WHERE symbol = ? AND as_of >= ? ORDER BY as_of DESC LIMIT 1',
+            [$symbol, (new \DateTimeImmutable(\FinSent\Usage::today()))->modify('-' . SocialController::KEEP_DAYS . ' days')->format('Y-m-d')]);
         if ($social) {
             $social['themes'] = json_decode((string) $social['themes'], true);
+            $social = \FinSent\Services\GrokClient::stripMarkup($social);
         }
         $context = [
             'symbol' => $symbol,
@@ -137,6 +140,10 @@ final class AnalysisController
             return null;
         }
         $f = json_decode((string) $row['payload'], true);
+        // a forecast of a close more than a few sessions back is not today's view (the stock card does not show it either): the model is not given it
+        if (\FinSent\Services\AgentTools::forecastAge((string) ($f['as_of'] ?? ''), \FinSent\Markets::lastDay('bist'))['dated']) {
+            return null;
+        }
         return array_map(fn($h) => [
             'days' => $h['days'], 'p_up' => round($h['p_up'], 2),
             'p_up_model' => isset($h['p_up_model']) ? round($h['p_up_model'], 2) : null,

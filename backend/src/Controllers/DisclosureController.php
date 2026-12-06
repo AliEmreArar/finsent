@@ -10,9 +10,24 @@ use FinSent\HttpError;
 use FinSent\Sentiment;
 use FinSent\Services\NewsAlert;
 
+/**
+ * KAP disclosures as the app lists them. A row is what the serving database keeps of a notice:
+ * the link, KAP's subject and summary line, its class, and the model's reading (label, score,
+ * topic, key points, and a short comment in `rationale`: what happened and why it may matter to
+ * the share). The notice text is not read here: the pipeline keeps it in its own lake, and the
+ * `body` column is empty for every row written since December 2026.
+ */
 final class DisclosureController
 {
     private const LABELS = ['positive', 'negative', 'neutral'];
+    /** What a list row carries, the same in the kept list and in the rows that arrive after it (fresh()). */
+    private const ROW = 'd.disclosure_id, d.symbol, d.company_title, d.published_at, d.disclosure_class, d.subject,
+                    d.summary, d.url, d.source, s.label, s.score, s.confidence, s.event_type,
+                    s.key_points, s.rationale, s.provider, s.model, e.event_date, e.car_1d, e.car_3d, e.car_5d';
+    /** GET /api/kap-live: how far back of the newest disclosure a page may ask, and how many rows it gets at most. */
+    public const FRESH_DAYS = 3;
+    public const FRESH_ROWS = 100;
+    private const FRESH_DEFAULT_HOURS = 24;
 
     /** @return array<string,mixed> */
     public static function list(): array
@@ -43,9 +58,9 @@ final class DisclosureController
             $params[] = $to;
         }
         if ($q = Http::query('q')) {
-            $where[] = '(d.subject LIKE ? OR d.body LIKE ?)';
-            $params[] = "%$q%";
-            $params[] = "%$q%";
+            // the words of a notice the database holds: KAP's subject and summary line, and the model's comment
+            $where[] = '(d.subject LIKE ? OR d.summary LIKE ? OR s.rationale LIKE ?)';
+            array_push($params, "%$q%", "%$q%", "%$q%");
         }
         $sql = 'FROM disclosures d ' . Sentiment::join('d') . '
                 LEFT JOIN event_returns e ON e.disclosure_id = d.disclosure_id'
@@ -53,17 +68,80 @@ final class DisclosureController
         $limit = Http::intQuery('limit', 50, 1, 500);
         $offset = Http::intQuery('offset', 0, 0, 1_000_000);
         $total = (int) Db::one("SELECT COUNT(*) AS n $sql", $params)['n'];
+        $rows = Db::all('SELECT ' . self::ROW . " $sql ORDER BY d.published_at DESC LIMIT $limit OFFSET $offset", $params);
+        return ['total' => $total, 'limit' => $limit, 'offset' => $offset, 'items' => array_map([self::class, 'row'], $rows)];
+    }
+
+    /**
+     * GET /api/kap-live?since=YYYY-MM-DD HH:MM:SS[&symbol=XXXX][&limit=N]: the disclosures published
+     * after `since`, newest first, in the list's own row shape. The pipeline adds disclosures every
+     * few minutes without leaving a data version, so the kept lists stand still between two
+     * versions; a page that shows one asks here for what is newer than its kept answer and puts it
+     * on top (assets/app.js, KapLive). Never kept, and read by the time index alone.
+     *
+     * `as_of` is the newest publication time the database holds (the page's next `since`), `count`
+     * how many disclosures are newer than `since` in all, `more` whether the limit cut the rows.
+     * No clock is read: every time in the question and in the answer is one KAP stamped.
+     *
+     * @return array<string,mixed>
+     */
+    public static function fresh(): array
+    {
+        $symbol = ($s = Http::query('symbol')) !== null ? Http::symbol($s) : null;
+        $limit = Http::intQuery('limit', 50, 1, self::FRESH_ROWS);
+        $newest = Db::one('SELECT published_at FROM disclosures ORDER BY published_at DESC LIMIT 1');
+        $asOf = $newest !== null ? (string) $newest['published_at'] : null;
+        $since = self::since(Http::query('since'), $asOf);
+        if ($asOf === null || $since >= $asOf) {
+            return ['as_of' => $asOf, 'since' => $since, 'count' => 0, 'more' => false, 'items' => []];      // nothing newer: one index read, no join
+        }
+        $where = 'd.published_at > ?' . ($symbol !== null ? ' AND d.symbol = ?' : '');
+        $params = $symbol !== null ? [$since, $symbol] : [$since];
         $rows = Db::all(
-            "SELECT d.disclosure_id, d.symbol, d.company_title, d.published_at, d.disclosure_class, d.subject,
-                    d.summary, d.body, d.url, d.source, s.label, s.score, s.confidence, s.event_type,
-                    s.key_points, s.provider, s.model, e.event_date, e.car_1d, e.car_3d, e.car_5d
-             $sql ORDER BY d.published_at DESC LIMIT $limit OFFSET $offset",
+            'SELECT ' . self::ROW . ' FROM disclosures d ' . Sentiment::join('d') . '
+               LEFT JOIN event_returns e ON e.disclosure_id = d.disclosure_id
+              WHERE ' . $where . ' ORDER BY d.published_at DESC LIMIT ' . ($limit + 1),
             $params
         );
-        foreach ($rows as &$r) {
-            $r['key_points'] = $r['key_points'] !== null ? json_decode((string) $r['key_points'], true) : [];
+        $more = count($rows) > $limit;
+        $count = $more
+            ? (int) Db::one('SELECT COUNT(*) AS n FROM disclosures d WHERE ' . $where, $params)['n']         // a range of the time index, three days at most
+            : count($rows);
+        return ['as_of' => $asOf, 'since' => $since, 'count' => $count, 'more' => $more,
+                'items' => array_map([self::class, 'row'], array_slice($rows, 0, $limit))];
+    }
+
+    /**
+     * The time `fresh` reads from: what the page asked, held within FRESH_DAYS of the newest
+     * disclosure; a day before the newest when the page asked nothing a time can be read from.
+     * Pure: both times are 'YYYY-MM-DD HH:MM:SS' as the database writes them.
+     */
+    public static function since(?string $asked, ?string $asOf): string
+    {
+        $at = function (?string $t): ?\DateTimeImmutable {
+            if ($t === null || !preg_match('/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/', $t)) {
+                return null;
+            }
+            $t = str_replace('T', ' ', $t) . (strlen($t) === 16 ? ':00' : '');
+            $d = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $t);
+            return $d !== false && $d->format('Y-m-d H:i:s') === $t ? $d : null;       // 2026-02-31 is not a time
+        };
+        $newest = $at($asOf);
+        $want = $at($asked);
+        if ($newest === null) {
+            return ($want ?? new \DateTimeImmutable('2000-01-01 00:00:00'))->format('Y-m-d H:i:s');
         }
-        return ['total' => $total, 'limit' => $limit, 'offset' => $offset, 'items' => $rows];
+        $floor = $newest->modify('-' . self::FRESH_DAYS . ' days');
+        $want ??= $newest->modify('-' . self::FRESH_DEFAULT_HOURS . ' hours');
+        return max($want, $floor)->format('Y-m-d H:i:s');
+    }
+
+    /** A list row as it is sent: the key points as a list. @param array<string,mixed> $r @return array<string,mixed> */
+    public static function row(array $r): array
+    {
+        $points = isset($r['key_points']) ? json_decode((string) $r['key_points'], true) : [];
+        $r['key_points'] = is_array($points) ? array_values($points) : [];
+        return $r;
     }
 
     /** @return array<string,mixed> */
@@ -75,7 +153,8 @@ final class DisclosureController
     /** @return array<string,mixed> */
     public static function show(string $id): array
     {
-        $row = Db::one('SELECT * FROM disclosures WHERE disclosure_id = ?', [$id]);
+        $row = Db::one('SELECT disclosure_id, disclosure_index, symbol, company_title, published_at, disclosure_class, subject, summary,
+                               url, source FROM disclosures WHERE disclosure_id = ?', [$id]);
         if ($row === null) {
             throw new HttpError(404, 'disclosure not found');
         }

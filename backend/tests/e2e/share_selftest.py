@@ -37,6 +37,13 @@ On a copy that keeps answers between two pushes of data (the always-on copy; FIN
     key the owner's machine left in the database a moment before;
   * the copy leaves its own address there for that machine.
 
+The always-on host's job door (POST /api/jobs/basket-follow) is opened by a one-time token whose
+hash is in the database, and by nothing else: not by a session, not by a token that is over, made
+for something else or sent from another site's page; refused requests are counted and cut short.
+The test never opens it for real (the copy would trade this database's portfolios). What the host
+reports about the data's freshness (/api/host-status) is refused without a sign-in, and a guest
+gets the data sets of it only.
+
 It reaches no outside service: the copy gets no real API key and a model address nobody listens
 on, quotes are asked from the database only, and Cloudflare is never contacted (the certificate is
 planted, see mint.php). Rows it writes belong to …@selftest.example and are deleted at the end.
@@ -188,6 +195,47 @@ def run_copy(title: str, env: dict[str, str], checks) -> None:
 def access_checks() -> None:
     tokens = json.loads(docker("exec", NAME, "php", "/tmp/mint.php"))
     run_checks(tokens["ayse"], tokens["mehmet"], tokens["owner"], tokens["bad"])
+    host_checks(tokens["ayse"], tokens["owner"])
+
+
+def host_checks(ayse: str, owner: str) -> None:
+    """The always-on host's two addresses: its job door and its report on the data's freshness."""
+    def machine(*args: str) -> str:             # what the host does in the copy's database (cache.php)
+        return docker("exec", NAME, "php", "/tmp/cache.php", *args)
+
+    def door(key: str | None = None, token: str | None = None, headers: dict | None = None) -> tuple[int, object]:
+        return call("POST", "/api/jobs/basket-follow", token, {}, ({"X-FinSent-Job": key} if key else {}) | (headers or {}))
+
+    machine("nojob")
+    s, r = door()
+    check("job door: refused without a token, and without a word of why", s == 403 and r == {"error": "forbidden"}, (s, r))
+    s, r = door("ab" * 32)
+    check("job door: refused when the database holds no token", s == 403 and r == {"error": "forbidden"}, (s, r))
+    s, r = door(token=owner)
+    check("job door: a signed-in owner does not open it either", s == 403, (s, r))
+    late = machine("job", "basket-follow", "-60")
+    s, r = door(late)
+    check("job door: a token whose time has passed is refused", s == 403 and r == {"error": "forbidden"}, (s, r))
+    other = machine("job", "selftest", "300")
+    s, r = door(other)
+    check("job door: a token made for something else is refused, and is not used up by the try",
+          s == 403 and json.loads(machine("get", "job_token")) is not None, (s, r))
+    s, r = door(other, headers={"Origin": "https://evil.example"})
+    check("job door: refused from another site's page", s == 403 and r != {"error": "forbidden"}, (s, r))
+    s, _ = call("GET", "/api/jobs/basket-follow")
+    s2, _ = call("GET", "/api/jobs/basket-follow", ayse)
+    check("job door: it answers nothing else", (s, s2) == (401, 404), (s, s2))
+    codes = [door("cd" * 32)[0] for _ in range(6)]                      # five refusals so far from this address; the tenth is the last one looked at
+    check("job door: refused requests are counted, then the address is made to wait", codes == [403] * 5 + [429], codes)
+    machine("nojob")
+
+    s, _ = call("GET", "/api/host-status")
+    s2, guest = call("GET", "/api/host-status", ayse)
+    s3, boss = call("GET", "/api/host-status", owner)
+    check("data freshness: refused without a sign-in; a guest gets the data sets only, the owner the jobs and the machine too",
+          (s, s2, s3) == (401, 200, 200) and isinstance(guest, dict) and isinstance(boss, dict)
+          and not ({"jobs", "host", "writer", "target"} & set(guest)) and "sets" in guest and "stale" in guest
+          and (not boss.get("available") or {"jobs", "host"} <= set(boss)), (s, s2, s3, list(guest) if isinstance(guest, dict) else guest))
 
 
 def cache_checks() -> None:
@@ -348,7 +396,7 @@ def approval_checks() -> None:
     stranger, ayse, mehmet, boss, thief = Browser(), Browser(), Browser(), Browser(), Browser()
 
     # --- a stranger gets the door and nothing else
-    for path in ("/api/health", "/api/me", "/api/overview", "/api/paper", "/api/access", "/api/users", "/api/live", "/api/metals"):
+    for path in ("/api/health", "/api/me", "/api/overview", "/api/paper", "/api/access", "/api/users", "/api/live", "/api/metals", "/api/host-status"):
         s, _ = stranger.call("GET", path)
         check(f"stranger: GET {path} is refused", s == 401, s)
     s, _ = stranger.call("POST", "/api/agent/plan", {"tool": "propose_alerts", "args": {"alerts": [{"symbol": "THYAO", "kind": "rsi_above", "value": 70}]}})
@@ -518,7 +566,7 @@ def approval_checks() -> None:
 
 def run_checks(ayse: str, mehmet: str, owner: str, bad: dict[str, str]) -> None:
     # --- nothing without a valid token
-    for path in ("/api/health", "/api/me", "/api/overview", "/api/paper", "/api/takas", "/api/strategies", "/api/live", "/api/metals"):
+    for path in ("/api/health", "/api/me", "/api/overview", "/api/paper", "/api/takas", "/api/strategies", "/api/live", "/api/metals", "/api/host-status"):
         s, _ = call("GET", path)
         check(f"no token: GET {path} is refused", s == 401, s)
     s, _ = call("POST", "/api/agent", body={"message": "merhaba"})

@@ -9,6 +9,10 @@
 //   php cache.php nokey            the warm-up is over: its key is removed
 //   php cache.php rows             the addresses of the answers that are kept, as JSON
 //   php cache.php get <setting>    a value of app_settings, as JSON
+//   php cache.php job <purpose> <seconds>   a job token of the always-on host (FinSent\JobToken), good for that long
+//                                  (negative: already over); prints the token. Never a good one for a real job:
+//                                  with it the copy would trade every portfolio of this database that follows the basket
+//   php cache.php nojob            the job token is removed
 
 declare(strict_types=1);
 
@@ -16,6 +20,7 @@ require '/var/www/html/vendor/autoload.php';
 
 use FinSent\Cache;
 use FinSent\Db;
+use FinSent\JobToken;
 use FinSent\Settings;
 
 if (getenv('FINSENT_SELFTEST') !== '1') {
@@ -42,7 +47,19 @@ if ($cmd === 'version') {
     echo json_encode(array_column(Db::all('SELECT k FROM ' . Cache::TABLE . ' ORDER BY k'), 'k')), "\n";
 } elseif ($cmd === 'get') {
     echo json_encode(Settings::get($arg)), "\n";
+} elseif ($cmd === 'job') {
+    $seconds = (int) ($argv[3] ?? 300);
+    if (!str_starts_with($arg, 'selftest') && $seconds > 0) {
+        fwrite(STDERR, "refusing: the self-test never makes a token that opens a real job (it would trade this database's portfolios)\n");
+        exit(2);
+    }
+    $token = bin2hex(random_bytes(32));
+    $now = (int) Db::one('SELECT UNIX_TIMESTAMP() AS t')['t'];
+    Settings::set(JobToken::KEY, (string) json_encode(['hash' => hash('sha256', $token), 'purpose' => $arg, 'until' => $now + $seconds]));
+    echo $token, "\n";
+} elseif ($cmd === 'nojob') {
+    Db::exec('DELETE FROM app_settings WHERE k = ?', [JobToken::KEY]);
 } else {
-    fwrite(STDERR, "usage: cache.php version <name> | key <minutes> | nokey | rows | get <setting>\n");
+    fwrite(STDERR, "usage: cache.php version <name> | key <minutes> | nokey | rows | get <setting> | job <purpose> <seconds> | nojob\n");
     exit(2);
 }

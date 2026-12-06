@@ -14,6 +14,7 @@ use FinSent\Controllers\DisclosureController;
 use FinSent\Controllers\DrawingController;
 use FinSent\Controllers\FeedbackController;
 use FinSent\Controllers\FundController;
+use FinSent\Controllers\HostController;
 use FinSent\Controllers\InstrumentController;
 use FinSent\Controllers\LiveController;
 use FinSent\Controllers\MarketController;
@@ -39,6 +40,7 @@ final class Routes
         $router = new Router();
         $noSearch = fn(): bool => Http::query('q') === null;        // a free-text search has no end of answers to keep
         $router->get('/api/health', [OverviewController::class, 'health']);
+        $router->get('/api/host-status', [HostController::class, 'status']);                // what the always-on host reported an hour ago at most: it changes without a data version, and the owner gets more of it
         // the visitor's session, the people the app is shared with, and what they say about it
         $router->get('/api/me', [AccountController::class, 'me']);
         $router->get('/api/users', [AccountController::class, 'users']);
@@ -71,13 +73,15 @@ final class Routes
         $router->shared('/api/forecast/{symbol}', [MarketController::class, 'forecast']);
         // the social pulse is written by this copy itself when somebody asks for a fresh one
         $router->get('/api/social', [SocialController::class, 'latest']);
+        $router->get('/api/social-trending', [SocialController::class, 'trending']);        // the host's ranked list: it changes at noon without a data version
         $router->get('/api/social/{symbol}', [SocialController::class, 'show']);
         $router->post('/api/social/{symbol}', [SocialController::class, 'refresh']);
         $router->get('/api/brief', [SocialController::class, 'brief']);
         $router->shared('/api/disclosures', [DisclosureController::class, 'list'], $noSearch);
         $router->shared('/api/disclosures/{id}', [DisclosureController::class, 'show']);
         $router->shared('/api/sentiment/{symbol}/daily', [DisclosureController::class, 'dailySentiment']);
-        $router->shared('/api/news-alert/{symbol}', [DisclosureController::class, 'newsAlert']);
+        $router->get('/api/kap-live', [DisclosureController::class, 'fresh']);               // disclosures newer than a page's kept list: they arrive every few minutes, without a data version
+        $router->get('/api/news-alert/{symbol}', [DisclosureController::class, 'newsAlert']);   // not kept: a strongly negative disclosure raises the badge when it arrives
         $router->shared('/api/patterns', [PatternController::class, 'list']);
         $router->shared('/api/pair/{a}/{b}', [PairController::class, 'show']);
         $router->get('/api/drawings/{symbol}', [DrawingController::class, 'show']);

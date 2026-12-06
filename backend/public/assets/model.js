@@ -144,18 +144,22 @@
     return `<div class="grid g-2" style="margin-top:16px">${sens}${filt}</div>`;
   }
 
+  // when the followers are traded: on the always-on copy by the server's evening job, at home by the evening data flow
+  const followWhen = () => (window.finsentMe && window.finsentMe().shared ? 'iş günleri 20:15 dolayında' : 'bu kopyada akşamki veri akışı çalıştığında');
+
   function renderFollowers(d) {
     const box = $('#mb-follow');
     const links = (d.followers || []).map((f) => `<a class="pill acc" href="#/portfoy/${f.id}">${esc(f.name)} →</a>`).join('');
     box.innerHTML = `${links ? `<span class="muted small">Bu sepeti izleyen sanal portföy:</span>${links}` : ''}
       <button class="btn${links ? '' : ' primary'}" id="mb-new">Sepeti izleyen sanal portföy oluştur</button>
-      <span class="muted small" style="flex:1;min-width:220px">Sanal parayla çalışır: her yenilemede emirler akşamki veri akışında, sinyalden sonraki günün kapanış fiyatıyla otomatik verilir. Gerçek emir gönderilmez.</span>`;
+      <span class="muted small" style="flex:1;min-width:220px">Sanal parayla çalışır. Sepet her yenilendiğinde emirler, sinyalden sonraki ilk işlem gününün akşamında (${followWhen()}) o günün kapanış fiyatıyla otomatik verilir.
+        Sepeti sonradan izlemeye başlayan portföy, izleyen ilk akşam yürürlükteki sepete getirilir. Gerçek emir gönderilmez.</span>`;
     $('#mb-new').onclick = async () => {
       const cash = Number(prompt('Başlangıç sanal bakiyesi (₺)?', '100000'));
       if (!(cash >= 1000)) { if (cash) toast('En az 1.000 ₺'); return; }
       try {
         const { id } = await api('/paper', { method: 'POST', body: JSON.stringify({ name: 'Model sepeti', initial_cash: cash, fee_bps: 15, model_basket: true }) });
-        toast('Sanal portföy oluşturuldu; ilk emirler bir sonraki veri akışında verilecek');
+        toast(`Sanal portföy oluşturuldu; ilk emirler ${followWhen()} verilecek`);
         location.hash = `#/portfoy/${id}`;
       } catch (e) { toast(e.message); }
     };
@@ -169,10 +173,17 @@
     try { m = await api(`/model-score/${sym}`); } catch { return; }
     const here = decodeURIComponent(location.hash.split('/')[2] || '').toUpperCase();
     if (!m.in_universe || !box.isConnected || here !== sym) return;
+    // the rank is of a close, like the forecast under it: its day is named, and past a few sessions it is not shown as today's (app.js: fcAge)
+    const when = fcAge(m.as_of, m.last_day);
+    if (when.old) {
+      box.innerHTML = `<div class="fc-old"><b>Model sıralaması güncel değil.</b> Son sıralama ${fdate(when.asOf)} kapanışından hesaplandı; o günden beri ${when.age} iş günü geçti.
+        Eskimiş sırayı bugünün sırası gibi göstermiyoruz: yeni sıralama hesaplandığında burada görünür.</div>`;
+      return;
+    }
     const [word, cls] = quint(m.rank_pct);
     const q = m.quintiles ? m.quintiles[Math.min(4, Math.floor(m.rank_pct * 5))] : null;
     box.innerHTML = `<div class="fc-model">
-      <div><div class="note">Model sepeti sıralaması · en çok işlem gören ${m.universe} hisse içinde</div>
+      <div><div class="note">Model sepeti sıralaması · en çok işlem gören ${m.universe} hisse içinde · ${when.age ? `<b style="color:var(--accent-text)">${fdate(when.asOf)} kapanışı, ${when.age} iş günü önce</b>` : `${fdate(when.asOf)} kapanışı`}</div>
         <div style="margin-top:4px"><b class="num" style="font-size:18px">${num(m.rank_pct * 100, 0)}</b><span class="muted small"> / 100</span>
           <span class="pill ${cls}" style="margin-left:8px">${word}</span>${m.in_basket ? '<span class="pill acc" style="margin-left:6px">yürürlükteki sepette</span>' : ''}</div></div>
       <div style="flex:1;min-width:160px"><div class="range-bar"><i style="left:${m.rank_pct * 100}%"></i></div>

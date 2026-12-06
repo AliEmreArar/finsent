@@ -13,6 +13,7 @@ use FinSent\Auth;
 use FinSent\Brand;
 use FinSent\Cache;
 use FinSent\Controllers\AccessController;
+use FinSent\Controllers\JobController;
 use FinSent\Http;
 use FinSent\HttpError;
 use FinSent\Routes;
@@ -88,6 +89,22 @@ if ($path === '/api/warm' && $method === 'POST') {
         Http::json(['error' => 'internal error'], 500);
         return;
     }
+}
+
+// The always-on host, after it rebuilt the model basket: this copy trades the portfolios that follow
+// it. Nobody is signed in for this request either; what lets it through is a one-time token whose
+// hash that host wrote into the database a moment before (FinSent\JobToken). Anything else gets 403.
+if ($path === '/api/jobs/basket-follow' && $method === 'POST') {
+    try {
+        Auth::checkOrigin($method);
+        Http::json(JobController::basketFollow());
+    } catch (HttpError $e) {
+        Http::json(['error' => $e->getMessage()], $e->status);
+    } catch (\Throwable $e) {
+        error_log('[finsent] job: ' . $e);
+        Http::json(['error' => 'internal error'], 500);
+    }
+    return;
 }
 
 // Who is asking. At home nobody signs in; on a shared copy every request must come from someone

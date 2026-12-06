@@ -586,7 +586,7 @@ check('kept answers: which addresses are shared, and none of their handlers read
         eq(in_array($p, $patterns, true), true, $p);
     }
     // personal, read from outside at the time of asking, or written by the copy itself: never kept
-    $never = '#^/api/(health|me|users|feedback|access|giris|quote|live|social|brief|drawings|alerts|analyze|insights|strategies|paper|model-basket|model-score'
+    $never = '#^/api/(health|host-status|me|users|feedback|access|giris|quote|live|social|brief|drawings|alerts|analyze|insights|strategies|paper|model-basket|model-score|kap-live|news-alert'
            . '|strategy/(status|data|generate|fix|review)|funds/basket)(/|$)#';
     $seen = 0;
     foreach ($routes as $r) {
@@ -785,6 +785,230 @@ check('live prices: only a missing table is "no prices yet"; any other database 
     // a page asks this address every few minutes: it must not carry a CREATE TABLE, its own or the settings table's
     $src = (string) file_get_contents((string) (new \ReflectionClass($L))->getFileName());
     eq(preg_match('/CREATE\s+TABLE\s+IF|Settings::/', $src), 0);
+});
+
+check('a stored forecast is measured in weekdays against the last price day, and dated past five (the stock card\'s rule)', function () {
+    $age = fn(string $asOf, ?string $last) => \FinSent\Services\AgentTools::forecastAge($asOf, $last);
+    eq($age('2026-12-04', '2026-12-04'), ['age_weekdays' => 0, 'dated' => false]);
+    eq($age('2026-12-04', '2026-12-07'), ['age_weekdays' => 1, 'dated' => false]);      // Friday's forecast on Monday: one session
+    eq($age('2026-12-04', '2026-12-05'), ['age_weekdays' => 0, 'dated' => false]);      // a Saturday bar (an instrument) is no session
+    eq($age('2026-11-27', '2026-12-04'), ['age_weekdays' => 5, 'dated' => false]);      // a week: still shown, with its day
+    eq($age('2026-11-26', '2026-12-04'), ['age_weekdays' => 6, 'dated' => true]);
+    eq($age('2026-11-06', '2026-12-04'), ['age_weekdays' => 20, 'dated' => true]);
+    eq($age('2026-12-04', '2026-12-01'), ['age_weekdays' => 0, 'dated' => false]);      // a forecast ahead of the prices is not old
+    eq($age('2026-12-04', null), ['age_weekdays' => 0, 'dated' => false]);
+    eq($age('', '2026-12-04')['dated'], false);
+    // the same count as app.js weekdaysBetween (backend/tests/js): 2026-11-06 .. 2026-12-04 is four whole weeks
+    eq(\FinSent\Services\AgentTools::FORECAST_KEEP, 5);
+});
+
+check('X: the day\'s search budget refuses in Turkish, the page\'s share before the whole ceiling for a guest', function () {
+    $r = [\FinSent\SocialBudget::class, 'refusal'];
+    eq($r(0.0, 0.0, 3.0), null);
+    eq($r(1.2, 1.2, 3.0), null);                                              // 1.2 + 0.25 stays under the page's half
+    eq(str_contains((string) $r(1.3, 1.3, 3.0), 'payı doldu'), true);         // a guest: the page's half is used
+    eq($r(1.3, 1.3, 3.0, false), null);                                       // the owner is bound by the whole ceiling only
+    eq(str_contains((string) $r(2.8, 0.0, 3.0), 'bütçesi doldu'), true);      // the host spent it: nobody searches
+    eq(str_contains((string) $r(2.8, 0.0, 3.0, false), 'bütçesi doldu'), true);
+    eq($r(2.75, 0.0, 3.0, false), null);                                      // exactly the reserve is left
+    eq($r(0.0, 0.0, 0.0), 'X araması bugün kapalı.');
+    $e = new \PDOException('x');
+    $e->errorInfo = ['42S02', 1146, 'no table'];
+    eq(\FinSent\SocialBudget::missingTable($e), true);
+    eq(\FinSent\SocialBudget::missingTable(new \PDOException('gone')), false);
+});
+
+check('X: Grok\'s citation tags are taken out of stored texts, other text is left alone', function () {
+    $s = [\FinSent\Services\GrokClient::class, 'stripMarkup'];
+    $tag = '<grok type="render_inline_citation" citation_id="19" />';
+    eq($s("Tavan konuşuluyor. $tag $tag En çok proje gündemde. $tag"), 'Tavan konuşuluyor. En çok proje gündemde.');
+    eq($s(['a' => ["Tema $tag", 'x < y'], 'n' => 3, 'z' => null]), ['a' => ['Tema', 'x < y'], 'n' => 3, 'z' => null]);
+    eq($s('fiyat <10 TL'), 'fiyat <10 TL');
+});
+
+check('X: which list the page shows, and which links reach it', function () {
+    $S = \FinSent\Controllers\SocialController::class;
+    $row = fn(string $day, string $slot, string $source, int $rank) => ['as_of' => $day, 'slot' => $slot, 'source' => $source, 'rank_no' => $rank];
+    // newest look first: the evening's own order, then the noon list from X of the same day, then yesterday's
+    $rows = [$row('2026-12-07', 'evening', 'pool', 1), $row('2026-12-07', 'evening', 'pool', 2), $row('2026-12-07', 'noon', 'x', 1),
+             $row('2026-12-04', 'evening', 'x', 1)];
+    eq(array_column($S::pickList($rows), 'slot'), ['noon']);                  // a failed evening search does not hide what X said at noon
+    eq(count($S::pickList(array_slice($rows, 0, 2))), 2);                     // no list from X that day: our own order
+    eq($S::pickList([$rows[0], $rows[1], $rows[3]])[0]['source'], 'pool');    // an older day's list from X does not stand in
+    eq($S::pickList(array_slice($rows, 2))[0]['slot'], 'noon');
+    eq($S::pickList([]), []);
+    eq($S::links('["https://x.com/a/status/12", "javascript:alert(1)", "http://x.com/a/status/1", "https://twitter.com/b_c/status/9", "https://evil.example/x.com/a/status/2"]'),
+       ['https://x.com/a/status/12', 'https://twitter.com/b_c/status/9']);
+    eq($S::links(null), []);
+    eq($S::links('not json'), []);
+    $routes = array_column(\FinSent\Routes::build()->routes(), 'shared', 'pattern');
+    eq($routes['/api/social-trending'], false);                               // the noon look leaves no data version: never a kept answer
+});
+
+// ------------------------------------------------------------------ the job door of the always-on host, and the basket follower
+check('job token: only the token the database holds, for its purpose, inside its ten minutes', function () {
+    $J = \FinSent\JobToken::class;
+    $token = str_repeat('ab', 32);
+    $row = fn(array $over = []) => (string) json_encode($over + ['hash' => hash('sha256', $token), 'purpose' => 'basket-follow', 'until' => 1000300]);
+    $now = 1000000;
+    eq($J::matches($row(), $token, 'basket-follow', $now), true);
+    eq($J::matches($row(), $token, 'basket-follow', 1000300), true);                    // good up to its last second
+    eq($J::matches($row(), $token, 'basket-follow', 1000301), false);                   // expired
+    eq($J::matches($row(), str_repeat('cd', 32), 'basket-follow', $now), false);        // another token
+    eq($J::matches($row(), $token, 'warm', $now), false);                               // made for something else
+    eq($J::matches($row(['until' => $now + 3600]), $token, 'basket-follow', $now), false);      // an end further ahead than ten minutes is not a job token
+    eq($J::matches($row(['until' => $now + $J::MAX_SECONDS]), $token, 'basket-follow', $now), true);
+    eq($J::matches($row(['until' => '1000300']), $token, 'basket-follow', $now), false);        // the end is a number, not text
+    eq($J::matches($row(['hash' => $token]), $token, 'basket-follow', $now), false);    // the row holds the hash, never the token itself
+    eq($J::matches($row(['hash' => strtoupper(hash('sha256', $token))]), $token, 'basket-follow', $now), false);
+    foreach ([null, '', 'x', '[]', '{"hash":1}', hash('sha256', $token) . ':1000300'] as $stored) {
+        eq($J::matches($stored, $token, 'basket-follow', $now), false, var_export($stored, true));
+    }
+    foreach (['', 'ab', str_repeat('AB', 32), str_repeat('zz', 32), $token . 'ab'] as $bad) {
+        eq($J::matches((string) json_encode(['hash' => hash('sha256', $bad), 'purpose' => 'basket-follow', 'until' => 1000300]), $bad, 'basket-follow', $now), false, $bad);
+    }
+});
+
+check('job token: refused requests are counted by the hour, per address and for everyone', function () {
+    $J = \FinSent\JobToken::class;
+    $seen = [];
+    for ($i = 0; $i < 9; $i++) {
+        $seen = $J::tally($seen, 500, '10.0.0.1');
+    }
+    eq($J::tooMany($seen, 500, '10.0.0.1'), false);
+    $seen = $J::tally($seen, 500, '10.0.0.1');
+    eq([$seen['all'], $seen['ips']['10.0.0.1']], [10, 10]);
+    eq($J::tooMany($seen, 500, '10.0.0.1'), true);                                      // this address waits
+    eq($J::tooMany($seen, 500, '10.0.0.2'), false);                                     // another one does not
+    eq($J::tooMany($seen, 501, '10.0.0.1'), false);                                     // a new hour starts the count again
+    eq($J::tally($seen, 501, '10.0.0.1'), ['hour' => 501, 'all' => 1, 'ips' => ['10.0.0.1' => 1]]);
+    $many = ['hour' => 500, 'all' => 300, 'ips' => []];
+    eq($J::tooMany($many, 500, '10.9.9.9'), true);                                      // from everywhere: the door is closed for the hour
+    eq($J::tooMany([], 500, 'x'), false);
+});
+
+check('job door: answered before anybody is asked to sign in, by its token alone, and not a route', function () {
+    $index = (string) file_get_contents(dirname((string) (new \ReflectionClass(\FinSent\Router::class))->getFileName()) . '/../public/index.php');
+    $door = strpos($index, "'/api/jobs/basket-follow'");
+    eq($door !== false && $door < strpos($index, 'Auth::boot()'), true);                // before the sign-in check
+    eq(preg_match('#/api/jobs/basket-follow\' && \$method === \'POST\'\) \{\s+try \{\s+Auth::checkOrigin\(\$method\);\s+Http::json\(JobController::basketFollow\(\)\);#', $index), 1);
+    foreach (\FinSent\Routes::build()->routes() as $r) {
+        eq(str_starts_with($r['pattern'], '/api/jobs'), false, $r['pattern']);          // a session does not reach it through the router either
+    }
+    $m = new \ReflectionMethod(\FinSent\Controllers\JobController::class, 'basketFollow');
+    $body = implode('', array_slice(file((string) $m->getFileName()), $m->getStartLine() - 1, $m->getEndLine() - $m->getStartLine() + 1));
+    eq(preg_match('/JobToken::redeem\(.*\);\s+.*\s+return Auth::sealed\(/', $body), 1); // the token first; then the work, with the visitor's identity out of reach
+    $src = (string) file_get_contents((string) (new \ReflectionClass(\FinSent\Services\BasketFollow::class))->getFileName());
+    eq(preg_match('/\b(Auth|Usage)::/', $src), 0);
+    eq(preg_match('/INSERT INTO paper_trades/', $src), 0);                              // no second trading engine: fills are PaperController's
+    eq(substr_count($src, 'PaperController::fill(') === 1 && substr_count($src, 'PaperController::orderOf(') === 1, true);
+});
+
+check('basket follower: equal weights with a cash buffer, what left is sold, what grew is trimmed, limit locks are respected', function () {
+    $B = \FinSent\Services\BasketFollow::class;
+    $pos = fn(string $s, float $n, float $px) => ['symbol' => $s, 'shares' => $n, 'price' => $px, 'value' => $n * $px];
+    $basket = ['AAA', 'BBB', 'CCC', 'DDD'];
+    $prices = ['AAA' => 10.0, 'BBB' => 20.0, 'CCC' => 50.0, 'DDD' => 100.0];
+    $o = $B::plan(['value' => 100000.0, 'positions' => []], $basket, $prices);
+    eq([$o['sells'], array_column($o['buys'], 'symbol')], [[], $basket]);
+    foreach ($o['buys'] as $b) {
+        eq(abs($b['amount'] - 100000 * (1 - $B::CASH_BUFFER) / 4) < 0.01 && $b['reason'] === 'sepete girdi', true);
+    }
+    // 60k + 10k + 24k held, 6k cash
+    $o = $B::plan(['value' => 100000.0, 'positions' => [$pos('AAA', 6000, 10.0), $pos('ZZZ', 100, 100.0), $pos('BBB', 1200, 20.0)]], $basket, $prices);
+    $sells = array_column($o['sells'], null, 'symbol');
+    eq([$sells['ZZZ']['shares'], $sells['ZZZ']['reason']], [100.0, 'sepetten çıktı']);
+    eq([$sells['AAA']['shares'], $sells['AAA']['reason']], [(float) intdiv(60000 - 24875, 10), 'eşit ağırlığa indirme']);
+    eq(isset($sells['BBB']), false);                                                    // 24.0k against 24.9k: within a tenth, left alone
+    eq(array_column($o['buys'], 'symbol'), ['CCC', 'DDD']);
+    $o = $B::plan(['value' => 100000.0, 'positions' => [$pos('ZZZ', 100, 100.0)]], $basket, $prices, ['up' => ['AAA'], 'down' => ['ZZZ']]);
+    eq($o['sells'], []);                                                                // locked at its lower limit: cannot be sold
+    eq(in_array('AAA', array_column($o['buys'], 'symbol'), true), false);               // locked at its upper limit: cannot be bought
+    eq(array_column($o['skipped'], 'symbol'), ['ZZZ', 'AAA']);
+    // a portfolio that holds the basket already orders nothing: applying a signal twice changes nothing
+    $at = array_map(fn($s) => $pos($s, 24875 / $prices[$s], $prices[$s]), $basket);
+    eq($B::plan(['value' => 100000.0, 'positions' => $at], $basket, $prices), ['sells' => [], 'buys' => [], 'skipped' => []]);
+    // a member without a price is traded only when it is held; a share dearer than its slice of a small portfolio is not ordered
+    $o = $B::plan(['value' => 1000.0, 'positions' => []], $basket, ['AAA' => 10.0, 'BBB' => 20.0, 'CCC' => null, 'DDD' => 400.0]);
+    eq(array_column($o['buys'], 'symbol'), ['AAA', 'BBB']);
+    eq($B::tag('2026-11-26'), '[sinyal 2026-11-26]');
+});
+
+check('basket follower: nothing on the signal day itself, nor before the first tradable day\'s closes are in', function () {
+    $B = \FinSent\Services\BasketFollow::class;
+    $p = fn(array $sig) => ['signal' => $sig, 'basket' => [['symbol' => 'AAA']]];
+    eq($B::readiness($p(['date' => '2026-11-26', 'tradable_from' => '2026-11-27', 'pending' => false]), '2026-12-04'), 'ready');
+    eq($B::readiness($p(['date' => '2026-11-26', 'tradable_from' => '2026-11-27', 'pending' => false]), '2026-11-27'), 'ready');
+    eq($B::readiness($p(['date' => '2026-11-26', 'tradable_from' => '2026-11-27', 'pending' => false]), '2026-11-26'), 'pending');     // the day's bars did not arrive
+    eq($B::readiness($p(['date' => '2026-12-24', 'tradable_from' => null, 'pending' => true]), '2026-12-24'), 'pending');
+    eq($B::readiness($p(['date' => '2026-11-26', 'tradable_from' => '2026-11-27']), null), 'pending');
+    foreach ([null, [], ['signal' => ['date' => 'soon'], 'basket' => [1]], ['signal' => ['date' => '2026-11-26', 'tradable_from' => '2026-11-27'], 'basket' => []]] as $none) {
+        eq($B::readiness($none, '2026-12-04'), 'none');
+    }
+});
+
+check('data freshness: a guest gets the data sets alone; the jobs and the machine are the owner\'s; an old report says so', function () {
+    $H = \FinSent\Controllers\HostController::class;
+    $st = ['at' => '2026-12-04 22:05:00', 'host' => 'sunucu', 'target' => 'cloud', 'secret' => 'x',
+           'writer' => ['host' => 'sunucu', 'since' => '2026-12-01 08:00', 'seen' => '2026-12-04 22:05', 'extra' => 1],
+           'sets' => [['key' => 'bist', 'group' => 'Fiyatlar', 'name' => 'BIST günlük fiyatlar', 'newest' => '2026-12-04', 'state' => 'ok', 'when' => 'iş günleri', 'job' => 'daily-bist'],
+                      ['key' => 'takas', 'group' => 'Sahiplik', 'name' => 'Takas', 'newest' => null, 'state' => 'late', 'note' => 'veri yok', 'job' => 'morning', 'path' => '/home/x'],
+                      ['key' => 'x', 'name' => 'Bilinmeyen durum', 'state' => 'broken'], ['key' => 'y', 'state' => 'ok'], 'text',
+                      ['key' => 'gold', 'name' => ['an', 'array'], 'state' => 'ok'],
+                      ['key' => 'akd', 'name' => 'Aracı kurum dağılımı', 'newest' => ['2026'], 'state' => 'waiting']],
+           'jobs' => [['job' => 'daily-bist', 'start' => '2026-12-04 18:50', 'result' => 'ok', 'seconds' => '95', 'note' => 'yeni veri yazıldı', 'summary' => ['raw' => 1]], ['job' => 'evening'], 7]];
+    $guest = $H::shape($st, '2026-12-04 22:05:03', 12, false);
+    eq(array_keys($guest), ['available', 'checked_at', 'age_min', 'stale', 'stale_after_min', 'counts', 'sets']);
+    eq([$guest['available'], $guest['stale'], $guest['counts']], [true, false, ['ok' => 1, 'waiting' => 1, 'late' => 1]]);
+    eq(array_column($guest['sets'], 'key'), ['bist', 'takas', 'akd']);                  // a state this code does not know, or no name: left out
+    eq(array_keys($guest['sets'][0]), ['key', 'group', 'name', 'newest', 'state', 'when', 'note']);
+    eq([$guest['sets'][1]['newest'], $guest['sets'][1]['note'], $guest['sets'][2]['newest']], [null, 'veri yok', null]);
+    eq(preg_match('/sunucu|daily-bist|morning|secret|\/home/', (string) json_encode($guest)), 0);
+    $owner = $H::shape($st, '2026-12-04 22:05:03', 12, true);
+    eq([$owner['host'], $owner['target'], $owner['sets'][0]['job']], ['sunucu', 'cloud', 'daily-bist']);
+    eq($owner['writer'], ['host' => 'sunucu', 'since' => '2026-12-01 08:00', 'seen' => '2026-12-04 22:05']);
+    eq($owner['jobs'], [['job' => 'daily-bist', 'start' => '2026-12-04 18:50', 'result' => 'ok', 'seconds' => 95, 'note' => 'yeni veri yazıldı'],
+                        ['job' => 'evening', 'start' => null, 'result' => null, 'seconds' => null, 'note' => null]]);
+    eq(preg_match('/secret|raw|\/home/', (string) json_encode($owner)), 0);             // only the fields this code knows
+    // three hours without a report: said, whoever asks; no report at all: the same shape, empty
+    eq($H::shape($st, '2026-12-04 22:05:03', 179, false)['stale'], false);
+    eq($H::shape($st, '2026-12-04 22:05:03', 180, false)['stale'], true);
+    $none = $H::shape(null, null, null, true);
+    eq([$none['available'], $none['stale'], $none['sets'], isset($none['jobs'])], [false, true, [], false]);
+    $route = array_values(array_filter(\FinSent\Routes::build()->routes(), fn($r) => $r['pattern'] === '/api/host-status'));
+    eq([count($route), $route[0]['shared'] ?? null, $route[0]['method'] ?? null], [1, false, 'GET']);      // never kept: it changes every hour, and differs by who asks
+});
+
+check('KAP as it arrives: the time a page may ask from, the row it gets, and neither address is kept', function () {
+    $D = \FinSent\Controllers\DisclosureController::class;
+    $asOf = '2026-12-04 18:51:39';
+    eq($D::since('2026-12-04 18:31:39', $asOf), '2026-12-04 18:31:39');               // what the page asked
+    eq($D::since('2026-12-04T18:31', $asOf), '2026-12-04 18:31:00');                  // the same time written the other way
+    eq($D::since('2020-01-01 00:00:00', $asOf), '2026-12-01 18:51:39');               // no further back than three days of the newest disclosure
+    eq($D::since(null, $asOf), '2026-12-03 18:51:39');                                // nothing asked: the last day
+    foreach (['dün', '2026-12-04', '2026-02-31 10:00:00', "2026-12-04 10:00:00' OR 1=1", ''] as $bad) {
+        eq($D::since($bad, $asOf), '2026-12-03 18:51:39', $bad);                      // not a time: the same as nothing asked
+    }
+    eq($D::since('2027-01-01 00:00:00', $asOf), '2027-01-01 00:00:00');               // ahead of the newest: nothing is newer, nothing is read
+    eq($D::since(null, null), '2000-01-01 00:00:00');                                 // an empty table
+    eq($D::since('2026-12-04 10:00:00', null), '2026-12-04 10:00:00');
+    eq([$D::FRESH_DAYS, $D::FRESH_ROWS], [3, 100]);
+    // a row: the key points as a list, whatever the column holds; every other field as it was read
+    $row = ['disclosure_id' => 'kap:1', 'subject' => 'İhale', 'rationale' => 'Şirket ihaleyi kazandı.', 'key_points' => '["84,5 milyon TL ihale"]', 'label' => 'positive'];
+    eq($D::row($row), array_merge($row, ['key_points' => ['84,5 milyon TL ihale']]));
+    eq($D::row(['key_points' => null])['key_points'], []);
+    eq($D::row(['key_points' => 'bozuk'])['key_points'], []);
+    eq($D::row(['key_points' => '{"a":"x"}'])['key_points'], ['x']);
+    eq(array_key_exists('body', $D::row($row)), false);
+    // the list and the rows that arrive after it read the same columns, and none of them is the notice text
+    $src = (string) file_get_contents((string) (new \ReflectionClass($D))->getFileName());
+    eq(preg_match('/\b[ds]\.body\b|SELECT \* FROM disclosures\b/', $src), 0);
+    eq(substr_count($src, "'SELECT ' . self::ROW"), 2);
+    eq(preg_match('/s\.rationale/', $src), 1);
+    $routes = array_column(\FinSent\Routes::build()->routes(), null, 'pattern');
+    eq([$routes['/api/kap-live']['shared'], $routes['/api/kap-live']['method']], [false, 'GET']);      // new rows leave no data version: a kept answer would hide them
+    eq($routes['/api/news-alert/{symbol}']['shared'], false);
+    eq($routes['/api/disclosures']['shared'], true);                                   // the list itself stays kept
 });
 
 echo "\n$passed passed, $failed failed\n";

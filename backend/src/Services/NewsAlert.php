@@ -31,7 +31,7 @@ final class NewsAlert
                          [$symbol]);
         $from = $since['trade_date'] ?? date('Y-m-d', strtotime('-30 days'));
         $rows = Db::all(
-            'SELECT d.disclosure_id, d.published_at, d.subject, d.summary, d.url, s.score, s.event_type, s.key_points,
+            'SELECT d.disclosure_id, d.published_at, d.subject, d.summary, d.url, s.score, s.event_type, s.key_points, s.rationale,
                     COALESCE(e.event_date, DATE(d.published_at)) AS event_date
                FROM disclosures d ' . \FinSent\Sentiment::join('d', true) . ' LEFT JOIN event_returns e ON e.disclosure_id = d.disclosure_id
               WHERE d.symbol = ? AND s.label = "negative" AND s.provider <> "lexicon" AND s.score <= ?

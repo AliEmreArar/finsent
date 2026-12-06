@@ -36,7 +36,7 @@ final class OverviewController
         // strongest recent company news for listed stocks (newest first, strong scores before weak ones)
         $movers = Db::all(
             'SELECT d.disclosure_id, d.symbol, d.subject, d.summary, d.url, d.published_at, s.label, s.score,
-                    s.event_type, s.key_points, e.car_1d, e.car_3d
+                    s.event_type, s.key_points, s.rationale, e.car_1d, e.car_3d
                FROM disclosures d ' . Sentiment::join('d', true) . '
                LEFT JOIN event_returns e ON e.disclosure_id = d.disclosure_id
               WHERE s.label <> "neutral" AND ABS(s.score) >= 0.5

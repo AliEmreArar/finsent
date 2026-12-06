@@ -774,7 +774,7 @@ final class AgentTools
 
     private static function disclosures(string $symbol, int $days, bool $important): array
     {
-        $rows = Db::all('SELECT DATE(d.published_at) AS day, d.subject, d.summary, LEFT(d.body, 400) AS body, s.label, ROUND(s.score, 2) AS score,
+        $rows = Db::all('SELECT DATE(d.published_at) AS day, d.subject, d.summary, s.rationale AS comment, s.label, ROUND(s.score, 2) AS score,
                                 s.event_type, s.key_points, ROUND(e.car_1d * 100, 2) AS car_1d_pct, ROUND(e.car_3d * 100, 2) AS car_3d_pct
                            FROM disclosures d ' . \FinSent\Sentiment::join('d') . ' LEFT JOIN event_returns e ON e.disclosure_id = d.disclosure_id
                           WHERE d.symbol = ? AND d.published_at > DATE_SUB(NOW(), INTERVAL ? DAY)'
@@ -785,7 +785,7 @@ final class AgentTools
         }
         $alert = NewsAlert::forSymbol($symbol);
         return ['symbol' => $symbol, 'count' => count($rows), 'disclosures' => $rows,
-                'note' => 'car_*_pct = bildirimden sonraki 1 / 3 işlem gününde hissenin BIST 100\'e göre getirisi (yüzde)',
+                'note' => 'car_*_pct = bildirimden sonraki 1 / 3 işlem gününde hissenin BIST 100\'e göre getirisi (yüzde); comment = bildirimi okuyan modelin kısa yorumu (bildirimin tam metni burada tutulmaz, KAP sayfasındadır)',
                 'negative_news_alert' => $alert['active'] ? [
                     'disclosures' => array_map(fn($r) => ['day' => $r['event_date'], 'subject' => $r['subject'], 'score' => $r['score'],
                         'event_type' => $r['event_type'], 'trading_days_ago' => $r['trading_days_ago']], $alert['items']),
@@ -824,6 +824,32 @@ final class AgentTools
                 'by_label' => $byLabel, 'by_event_type' => $byType] + $extra;
     }
 
+    /** Business days a stored forecast is passed on as current (the stock card's rule, app.js: FC_KEEP). */
+    public const FORECAST_KEEP = 5;
+
+    /**
+     * How a stored forecast stands against the last price day, as the stock card reads it (app.js: fcAge): the
+     * weekdays from the close it was computed from to the last price day (holidays are not known here), and
+     * whether that is past FORECAST_KEEP. A dated forecast is not passed on as a forecast at all.
+     * @return array{age_weekdays: int, dated: bool}
+     */
+    public static function forecastAge(string $asOf, ?string $lastDay): array
+    {
+        $a = strtotime(substr($asOf, 0, 10) . ' 00:00:00 UTC');
+        $b = $lastDay === null ? false : strtotime(substr($lastDay, 0, 10) . ' 00:00:00 UTC');
+        if ($a === false || $b === false || $b <= $a) {
+            return ['age_weekdays' => 0, 'dated' => false];
+        }
+        $days = intdiv($b - $a, 86400);
+        $first = (int) gmdate('w', $a);
+        $n = intdiv($days, 7) * 5;
+        for ($i = 1; $i <= $days % 7; $i++) {       // the days after the forecast's own, up to the last price day
+            $dow = ($first + $i) % 7;
+            $n += $dow !== 0 && $dow !== 6 ? 1 : 0;
+        }
+        return ['age_weekdays' => $n, 'dated' => $n > self::FORECAST_KEEP];
+    }
+
     private static function forecast(string $symbol): array
     {
         $row = Db::one('SELECT payload FROM forecasts WHERE symbol = ? ORDER BY as_of DESC LIMIT 1', [$symbol]);
@@ -831,12 +857,26 @@ final class AgentTools
             return ['error' => 'no forecast for this symbol'];
         }
         $f = json_decode((string) $row['payload'], true);
-        if (($f['version'] ?? '') === 'gold-v1') {
+        $gold = ($f['version'] ?? '') === 'gold-v1';
+        // the day the forecast is measured against: a metal's own newest bar (by its key), the last session for a stock
+        $last = $gold ? (Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE symbol = ?', [$symbol])['d'] ?? null) : \FinSent\Markets::lastDay('bist');
+        $asOf = substr((string) ($f['as_of'] ?? ''), 0, 10);
+        $when = self::forecastAge($asOf, $last === null ? null : (string) $last);
+        $n = $when['age_weekdays'];
+        if ($when['dated']) {       // as the stock card does: an old forecast is named, its numbers are not given as today's
+            return ['symbol' => $symbol, 'as_of' => $asOf, 'last_price_day' => $last, 'age_weekdays' => $n, 'dated' => true,
+                    'note' => "Kayıtlı son tahmin $asOf kapanışından hesaplandı; o günden beri $n iş günü geçti ve fiyat değişti. Güncel tahmin yok: "
+                        . 'olasılık ya da aralık verme, tahminin güncel olmadığını ve hangi günden kaldığını söyle.'];
+        }
+        $stamp = ['as_of' => $asOf, 'last_price_day' => $last, 'age_weekdays' => $n,
+                  'freshness' => $n === 0 ? "güncel: son fiyat gününün ($asOf) kapanışından hesaplandı; aktarırken tarihini söyle"
+                      : "$asOf kapanışından hesaplandı, o günden beri $n iş günü geçti: tarihini söyle; ufuklar o kapanıştan sayılır, bugünden değil"];
+        if ($gold) {
             unset($f['disclaimer']);
-            return ['symbol' => $symbol] + $f + ['reliability_note' => 'Aralıklar kalibre edilmiştir (%90 bandı 2012-2026 ileriye dönük sınamada sonuçların yaklaşık %88-90\'ını kapsadı). '
+            return ['symbol' => $symbol] + $stamp + $f + ['reliability_note' => 'Aralıklar kalibre edilmiştir (%90 bandı 2012-2026 ileriye dönük sınamada sonuçların yaklaşık %88-90\'ını kapsadı). '
                 . 'Yön modellerinin isabeti yazı turadan farksızdır (AUC yaklaşık 0,50) ve hiçbir zamanlama kuralı al-tut\'u geçememiştir; bu yüzden yön söyleme, aralık ve oynaklık ver.'];
         }
-        return ['symbol' => $symbol, 'as_of' => $f['as_of'], 'horizons' => array_map(fn($h) => [
+        return ['symbol' => $symbol] + $stamp + ['horizons' => array_map(fn($h) => [
             'days' => $h['days'], 'p_up' => self::r($h['p_up'], 3), 'p_beat_index' => self::r($h['p_beat'] ?? null, 3),
             'rank_among_all_stocks_pct' => isset($h['rank_pct']) ? self::r($h['rank_pct'] * 100, 0) : null,
             'model_auc_abs' => self::r($h['model_auc'] ?? null, 3), 'model_auc_beat' => self::r($h['beat_auc'] ?? null, 3),
@@ -856,11 +896,16 @@ final class AgentTools
     {
         $r = Db::one('SELECT as_of, label, score, bullish_share, bearish_share, post_volume, summary, themes FROM social_sentiment
                        WHERE symbol = ? ORDER BY as_of DESC LIMIT 1', [$symbol]);
+        // where the stock stands in the host's list of what X talks about most (the last week), when it is in one
+        $listed = \FinSent\Controllers\SocialController::listed($symbol);
+        $list = $listed ? ['most_discussed_list' => ['day' => $listed['as_of'], 'rank' => $listed['rank'], 'reason' => $listed['reason'],
+            'order_from' => $listed['source'] === 'x' ? 'Grok\'un X araması (örnek gönderiler; kesin sayım değil)' : 'kendi verimiz (işlem hacmi, KAP); X taranmadı']] : [];
         if (!$r) {
-            return ['error' => 'bu hisse için kayıtlı X özeti yok; güncel gönderiler için x_search kullan'];
+            return ['error' => 'bu hisse için kayıtlı X özeti yok; güncel gönderiler için x_search kullan'] + $list;
         }
         $r['themes'] = json_decode((string) $r['themes'], true);
-        return $r + self::age((string) $r['as_of']);
+        $r = GrokClient::stripMarkup($r);              // rows stored before Grok's citation tags were taken out at the source
+        return $r + self::age((string) $r['as_of']) + $list;
     }
 
     /**
