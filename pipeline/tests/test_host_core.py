@@ -90,7 +90,8 @@ def test_every_module_job_is_a_job_with_a_line_in_the_wrapper_and_the_crontab():
 def test_the_crontab_holds_the_whole_schedule():
     cron = (SERVER / "crontab.txt").read_text(encoding="utf-8")
     lines = [re.split(r"\s+", line.strip()) for line in cron.splitlines() if line.strip() and not line.startswith("#")]
-    assert all(line[5] == "@JOB@" and line[6] in host.JOBS and line[7:] in ([], ["--if-not-done"]) for line in lines)
+    # bots-live is the live bots' daemon (host_live.py), started every minute; not a job of host.py (test_host_live.py)
+    assert all(line[5] == "@JOB@" and line[6] in (*host.JOBS, "bots-live") and line[7:] in ([], ["--if-not-done"]) for line in lines)
     at = lambda job, opt=(): [tuple(l[:5]) for l in lines if l[6] == job and tuple(l[7:]) == tuple(opt)]  # noqa: E731
     assert at("research") == [("58", "18", "*", "*", "1-5")] and at("research", ["--if-not-done"]) == [("50", "20", "*", "*", "1-5")]
     assert at("research-weekly") == [("30", "4", "*", "*", "6")] and at("gold") == [("40", "8", "*", "*", "2-6")]

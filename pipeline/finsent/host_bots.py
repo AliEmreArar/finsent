@@ -129,6 +129,18 @@ def sandbox() -> tuple[list[str] | None, str | None]:
     return (cmd, None) if ok else (None, "this machine does not allow a network namespace (unshare --user --net failed)")
 
 
+def contained(base: list[str] | None, why: str | None) -> tuple[list[str] | None, str | None]:
+    """The daily job's command inside the live workers' fences (host_live.live_command): an address-space cap, a low
+    priority and a mount namespace in which the machine's socket files (/run, /tmp, /home: the D-Bus session bus, ssh
+    agents, among them the deploy key's) are not there. A network namespace cuts TCP only, and Node's permission model
+    does not check net.connect({path}): without this, code that got out of its vm context could talk to them. Any part
+    the machine refuses means no strategy runs."""
+    from .host_live import worker_sandbox
+
+    cmd, why = worker_sandbox(base, why)
+    return (cmd[:-1] + ["--stdin"], None) if cmd else (None, why)
+
+
 # --------------------------------------------------------------------------- the copy
 def _mint(conn, purpose: str) -> tuple[str, str]:
     import secrets
@@ -193,7 +205,7 @@ def run(settings: Settings, now: datetime, post=cloud._post, wait=time.sleep, ru
     as_of, jobs = str(plan.get("as_of") or ""), plan["jobs"]
     if not jobs:
         return {"ok": True, "as_of": as_of, "bots": 0, "skipped": "no bot is due"}
-    command, why = sandbox()
+    command, why = contained(*sandbox())
     if command is None:
         return {"ok": False, "as_of": as_of, "bots": len(jobs), "error": why}
     results = []

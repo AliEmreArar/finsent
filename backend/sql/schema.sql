@@ -641,6 +641,17 @@ CREATE TABLE IF NOT EXISTS trade_bots (
     last_status    VARCHAR(400) NULL,
     last_run_at    TIMESTAMP    NULL,
     created_at     TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- live and AI bots (TradeBots::BOT_COLUMNS adds these to a table made before them); strategy_id is 0 for an AI bot
+    `mode`         VARCHAR(8)   NOT NULL DEFAULT 'daily',
+    bar_interval   VARCHAR(4)   NULL,
+    prompt         TEXT         NULL,
+    news           TINYINT      NOT NULL DEFAULT 0,
+    stop_loss_pct  DOUBLE       NULL,
+    max_trades_day INT          NOT NULL DEFAULT 100,
+    last_bar_at    DATETIME(3)  NULL,
+    last_targets   JSON         NULL,
+    last_trade_at  TIMESTAMP(3) NULL,
+    last_reason    VARCHAR(600) NULL,
     KEY idx_trade_bots_owner (owner),
     KEY idx_trade_bots_status (status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -662,6 +673,21 @@ CREATE TABLE IF NOT EXISTS bot_signals (
     result      JSON         NULL,
     created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE KEY uq_bot_signals (bot_id, as_of)
+) ENGINE=InnoDB;
+
+-- a live or AI bot's weights per closed candle (one row per bot and candle, written before anything is traded: a
+-- repeated request from the host finds it and does nothing)
+CREATE TABLE IF NOT EXISTS bot_ticks (
+    id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+    bot_id      BIGINT       NOT NULL,
+    bar_at      DATETIME(3)  NOT NULL,
+    targets     JSON         NOT NULL,
+    status      VARCHAR(10)  NOT NULL DEFAULT 'running',
+    reason      VARCHAR(600) NULL,
+    result      JSON         NULL,
+    created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_bot_ticks (bot_id, bar_at),
+    KEY idx_bot_ticks_bot (bot_id, id)
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS exchange_orders (

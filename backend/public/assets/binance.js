@@ -1,6 +1,7 @@
 // FinSent: the visitor's own Binance account (#/binance). Connect it with an API key (kept encrypted on the server,
 // never shown again), see the balances, place market orders by hand, and let saved Strategy Lab strategies trade it
-// (bots: the strategies run on the always-on host in a sandbox once a day, the server places the orders).
+// (bots: the strategies run on the always-on host in a sandbox, once a day or at every closed intraday candle, or Grok
+// decides from the person's own words; the server alone places the orders).
 'use strict';
 
 (function () {
@@ -49,7 +50,7 @@
         ${key ? `<div class="grid g-hero" style="margin-top:16px">
           <div class="card col" id="bn-bal"><div class="card-head"><h2>Bakiyeler</h2><button class="btn sm" id="bn-refresh">Yenile</button></div><div class="skeleton" style="height:120px"></div></div>
           <div class="card">${orderForm(net)}</div></div>
-          <div class="card" style="margin-top:16px">${botsCard(bots, o.limits, net)}</div>
+          <div class="card" style="margin-top:16px">${botsCard(bots, o.limits, net, o.engine)}</div>
           <div class="card" style="margin-top:16px"><div class="card-head"><h2>Son emirler</h2><span class="hint">${NETS[net]}</span></div>${ordersTable(orders, bots)}</div>` : ''}`;
       if (!key) { wireConnect(); return; }
       $('#bn-forget').onclick = async () => {
@@ -60,7 +61,7 @@
       $('#bn-refresh').onclick = balances;
       balances();
       wireOrder();
-      wireBots(bots);
+      wireBots(bots, o.limits, o.engine);
     }
 
     function connected(k) {
@@ -266,42 +267,109 @@
       };
     }
 
-    function botsCard(bots, limits, n) {
-      const status = { active: ['çalışıyor', 'pos'], paused: ['duraklatıldı', 'acc'] };
-      return `<div class="card-head"><h2>Strateji botları</h2><span class="hint">en çok ${limits.bots} bot · bot başına en çok ${limits.symbols} parite</span></div>
-        <p class="muted small" style="margin-top:0">Bir bot, Strateji Laboratuvarı'nda kaydettiğin bir kripto stratejisini her gün Türkiye saatiyle 03:50'de, kapanan günlük muma göre çalıştırır
-          ve kendi bütçesini stratejinin istediği dağılıma getirir: önce satar, sonra kalan parayla alır. Yalnızca kendi aldığı coinleri satar; senin önceden tuttuklarına dokunmaz.
-          Strateji kodu sunucuda ağ ve dosya erişimi olmayan kapalı bir ortamda çalışır.</p>
-        ${bots.length ? `<div class="bn-bots">${bots.map((b) => {
-          const st = status[b.status] || [b.status, ''];
-          const t = b.last_signal?.targets || {};
-          const pos = b.positions.map((p) => `${esc(p.symbol.replace(/USDT$/, ''))} ${qtyTxt(p.qty)}`).join(' · ');
-          return `<div class="bn-bot" data-id="${b.id}"><div class="bn-bot-h"><b>${esc(b.name)}</b> <span class="pill ${st[1]}">${st[0]}</span>
-              <span class="muted small">${b.symbols.map(esc).join(', ')}</span></div>
-            <div class="small">Bütçe ${usd(b.budget_usdt)} · botun nakdi ${usd(b.cash_usdt)} · tek emir en çok ${usd(b.max_order_usdt, 0)}</div>
-            <div class="small">${pos ? `Elindeki: ${pos}` : '<span class="muted">Henüz coin almadı.</span>'}</div>
-            ${b.last_signal ? `<div class="small muted">Son sinyal ${esc(b.last_signal.as_of)}: ${Object.keys(t).length ? Object.entries(t).map(([s, w]) => `${esc(s.replace(/USDT$/, ''))} %${num(w * 100, 0)}`).join(', ') : 'hepsi nakit'}</div>` : ''}
-            ${b.last_status ? `<div class="small muted">${esc(b.last_status)}</div>` : '<div class="small muted">İlk çalışma bu gece 03:50\'de.</div>'}
-            <div class="toolbar" style="margin:6px 0 0;gap:6px">${b.status === 'active' ? '<button class="btn sm" data-act="pause">Duraklat</button>' : '<button class="btn sm" data-act="resume">Sürdür</button>'}
-              <button class="btn sm" data-act="sell">Hepsini sat ve duraklat</button><button class="btn sm" data-act="delete">Sil</button></div></div>`;
-        }).join('')}</div>` : '<div class="empty" style="padding:14px">Henüz bot yok.</div>'}
-        <details class="bn-new" ${bots.length ? '' : 'open'}><summary>Yeni bot</summary>
-          <form id="bn-bot-form" class="bn-form" style="margin-top:10px">
-            <select class="field" name="strategy_id"><option value="">Strateji yükleniyor…</option></select>
-            <input class="field" name="budget_usdt" type="number" min="${limits.min_budget}" step="1" placeholder="Bütçe (USDT)">
-            <input class="field" name="max_order_usdt" type="number" min="5" step="1" placeholder="Tek emirde en çok (USDT)">
-            ${n === 'live' ? '<label class="small"><input type="checkbox" name="confirm_live"> Gerçek parayla işlem yapacağını ve kararların sana ait olduğunu biliyorum</label>' : ''}
-            <button class="btn primary" type="submit">Botu başlat</button></form>
-          <p class="muted small">Yalnızca kripto (USDT paritesi) işleyen ve günlük mumla çalışan stratejiler listelenir. Strateji yoksa
-            <a href="#/strateji">Strateji Laboratuvarı</a>'nda piyasayı kripto seçip bir strateji kaydet.</p></details>`;
+    // ------------------------------------------------------------------ bots
+    // Three kinds: a saved strategy once a day (the host's 03:50 run), the same strategy on intraday candles (the host's
+    // live engine runs it at every closed candle and the server trades when its weights change), and Grok deciding from
+    // the person's own words. The live engine reports itself once a minute (overview.engine).
+    const IV = { '1s': '1 sn', '1m': '1 dk', '3m': '3 dk', '5m': '5 dk', '15m': '15 dk', '30m': '30 dk', '1h': '1 saat', '4h': '4 saat' };
+    const MODE_TXT = { daily: 'Günlük', live: 'Canlı', ai: 'Grok' };
+    const TICK_TXT = { running: ['sürüyor', ''], done: ['işlem yapıldı', 'pos'], partial: ['kısmen', 'acc'], failed: ['olmadı', 'neg'],
+      unchanged: ['değişmedi', ''], stopped: ['zarar durdur', 'neg'] };
+    const AI_EXAMPLES = [
+      "Örnek 1: BTC, 4 saatlik mumlarda 50 mumluk ortalamanın üstündeyse ve RSI 70'in altındaysa bütçenin %60'ıyla al; ortalamanın altına inerse hepsini sat.",
+      'Örnek 2: ETH ile SOL arasında son 24 saatte daha güçlü olana ağırlık ver; ikisi de %3\'ten fazla düştüyse nakitte kal.',
+      'Örnek 3: Borsa saldırısı, yasak gibi çok olumsuz bir haber çıkarsa hepsini sat; yoksa BTC\'de %50 kal.',
+    ];
+    const isStopped = (b) => b.status === 'paused' && /^Zarar durdur/.test(b.last_status || '');
+    const weightsTxt = (t) => (t && Object.keys(t).length ? Object.entries(t).map(([s, w]) => `${esc(s.replace(/USDT$/, ''))} %${num(w * 100, 0)}`).join(', ') : 'hepsi nakit');
+    // A candle's time in the visitor's clock: hh:mm (with seconds on a 1-second bot), the day too when it is not today.
+    const barTime = (iso, sec) => {
+      const d = new Date(iso);
+      if (!iso || Number.isNaN(d.getTime())) return '–';
+      const t = d.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', ...(sec ? { second: '2-digit' } : {}) });
+      return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit' })} ${t}`;
+    };
+
+    function engineLine(e, bots) {
+      if (!e) return '';
+      const live = bots.filter((b) => b.mode && b.mode !== 'daily').length;
+      return e.alive
+        ? `<div class="bn-engine up small">● Canlı motor çalışıyor · son yoklama ${barTime(e.at)}${e.bots ? ` · ${e.bots} bot izleniyor` : ''}</div>`
+        : `<div class="bn-engine ${live ? 'down' : 'muted'} small">● Canlı motor şu an çalışmıyor: canlı botlar işlem yapmaz${live ? '' : ' (günlük botlar etkilenmez)'}.</div>`;
     }
 
-    async function wireBots(bots) {
+    // The stop-loss as the person set it (steps of 0.5, kept with two decimals): 7.5 must not show as 8.
+    const decimals = (v) => (Number.isInteger(Number(v)) ? 0 : Number.isInteger(Math.round(Number(v) * 1000) / 100) ? 1 : 2);
+
+    function botCard(b) {
+      const status = { active: ['çalışıyor', 'pos'], paused: ['duraklatıldı', 'acc'] };
+      const st = isStopped(b) ? ['zarar durdur', 'neg'] : (status[b.status] || [b.status, '']);
+      const mode = b.mode || 'daily', sec = b.interval === '1s';
+      const pos = b.positions.map((p) => `${esc(p.symbol.replace(/USDT$/, ''))} ${qtyTxt(p.qty)}`).join(' · ');
+      const limits = [b.stop_loss_pct ? `zarar durdur %${num(b.stop_loss_pct, decimals(b.stop_loss_pct))}` : '', mode !== 'daily' ? `günde en çok ${b.max_trades_day} emir` : ''].filter(Boolean).join(' · ');
+      const ticks = b.ticks || [];
+      return `<div class="bn-bot" data-id="${b.id}"><div class="bn-bot-h"><b>${esc(b.name)}</b> <span class="pill ${st[1]}">${st[0]}</span>
+          <span class="pill">${MODE_TXT[mode] || esc(mode)}${b.interval ? ` · ${IV[b.interval] || esc(b.interval)}` : ''}</span>
+          <span class="muted small">${b.symbols.map(esc).join(', ')}</span></div>
+        <div class="small">Bütçe ${usd(b.budget_usdt)} · botun nakdi ${usd(b.cash_usdt)} · tek emir en çok ${usd(b.max_order_usdt, 0)}${limits ? ` · ${limits}` : ''}</div>
+        <div class="small">${pos ? `Elindeki: ${pos}` : '<span class="muted">Henüz coin almadı.</span>'}</div>
+        ${mode === 'ai' && b.prompt ? `<details class="bn-prompt small"><summary>Strateji metni</summary><div class="wrap">${esc(b.prompt)}</div>${b.news ? '<div class="muted">Haberleri ve X\'i de takip ediyor.</div>' : ''}</details>` : ''}
+        ${b.last_signal ? `<div class="small muted">Son sinyal ${esc(b.last_signal.as_of)}: ${weightsTxt(b.last_signal.targets)}</div>` : ''}
+        ${mode !== 'daily' && b.last_bar_at ? `<div class="small muted">Son mum ${barTime(b.last_bar_at, sec)}</div>` : ''}
+        ${mode === 'ai' && b.last_reason ? `<div class="small bn-reason">Grok: ${esc(b.last_reason)}</div>` : ''}
+        ${b.last_status ? `<div class="small muted">${esc(b.last_status)}</div>`
+          : `<div class="small muted">${mode === 'daily' ? 'İlk çalışma bu gece 03:50\'de.' : 'İlk sinyal bir sonraki mum kapanınca.'}</div>`}
+        ${ticks.length ? `<details class="bn-ticks"><summary class="small">Son sinyaller (${ticks.length})</summary>
+          <table class="tbl flat small"><tr><th>Mum</th><th>Hedef</th><th>Durum</th><th></th></tr>
+          ${ticks.map((t) => {
+            const s = TICK_TXT[t.status] || [esc(t.status), ''];
+            const why = t.error || t.reason || '';
+            return `<tr><td class="num">${barTime(t.bar_at, sec)}</td><td>${t.status === 'failed' && !Object.keys(t.targets || {}).length ? '–' : weightsTxt(t.targets)}</td>
+              <td><span class="pill ${s[1]}">${s[0]}</span>${t.orders ? ` ${t.orders} emir` : ''}</td><td class="muted wrap">${esc(why.length > 160 ? `${why.slice(0, 159)}…` : why)}</td></tr>`;
+          }).join('')}</table></details>` : ''}
+        <div class="toolbar" style="margin:6px 0 0;gap:6px">${b.status === 'active' ? '<button class="btn sm" data-act="pause">Duraklat</button>' : '<button class="btn sm" data-act="resume">Sürdür</button>'}
+          <button class="btn sm" data-act="sell">Hepsini sat ve duraklat</button><button class="btn sm" data-act="delete">Sil</button></div></div>`;
+    }
+
+    function botsCard(bots, limits, n, engine) {
+      const ivs = (list) => list.map((i) => IV[i] || i).join(', ');
+      return `<div class="card-head"><h2>Botlar</h2><span class="hint">en çok ${limits.bots} bot (${limits.ai_bots ?? 2}'si Grok) · bot başına en çok ${limits.symbols} parite</span></div>
+        ${engineLine(engine, bots)}
+        <p class="muted small" style="margin-top:6px">Bir bot kendi bütçesini stratejinin istediği dağılıma getirir: önce satar, sonra kalan parayla alır. Yalnızca kendi aldığı coinleri satar;
+          senin önceden tuttuklarına dokunmaz. <b>Günlük</b> bot Strateji Laboratuvarı'ndaki stratejini her gün Türkiye saatiyle 03:50'de kapanan günlük muma göre çalıştırır.
+          <b>Canlı</b> bot aynı stratejiyi ${ivs(limits.live_intervals || Object.keys(IV))} mumlarla çalıştırır: her mum kapanınca strateji yeniden hesaplanır, hedef değişirse emir verilir.
+          <b>Grok</b> botu senin yazdığın stratejiye göre her mumda (${ivs(limits.ai_intervals || ['5m', '15m', '30m', '1h', '4h'])}) Grok'a karar verdirir.
+          Strateji kodu ve Grok sunucuda, anahtarlarına erişimi olmayan kapalı bir ortamda çalışır; emirleri yalnızca anahtarını şifreli tutan sunucu verir.</p>
+        ${bots.length ? `<div class="bn-bots">${bots.map(botCard).join('')}</div>` : '<div class="empty" style="padding:14px">Henüz bot yok.</div>'}
+        <details class="bn-new" ${bots.length ? '' : 'open'}><summary>Yeni bot</summary>
+          <div class="seg bn-mode" id="bn-mode" style="margin-top:10px"><button type="button" data-v="daily" class="on">Günlük strateji</button>
+            <button type="button" data-v="live">Canlı strateji (dakikalık / saniyelik)</button><button type="button" data-v="ai">Grok (yapay zekâ)</button></div>
+          <form id="bn-bot-form" class="bn-form" style="margin-top:10px" autocomplete="off">
+            <select class="field" name="strategy_id" data-m="daily live"><option value="">Strateji yükleniyor…</option></select>
+            <select class="field" name="interval" data-m="live ai"></select>
+            <textarea class="field bn-wide" name="prompt" data-m="ai" rows="5" maxlength="4000" placeholder="Stratejini yaz: ne zaman alsın, ne zaman satsın, bütçenin ne kadarını kullansın.&#10;&#10;${AI_EXAMPLES.map(esc).join('&#10;')}"></textarea>
+            <input class="field" name="bot_name" data-m="ai" maxlength="120" placeholder="Bot adı (isteğe bağlı)">
+            <div class="bn-wide" data-m="live ai"><div class="sym-input pick" id="bn-chips"><input id="bn-bsym" placeholder="Coin ekle (BTC, SOL…)" autocapitalize="characters"><div class="search-results" id="bn-bres"></div></div>
+              <div class="muted small" id="bn-chips-note"></div></div>
+            <label class="small" data-m="ai"><input type="checkbox" name="news"> Haberleri ve X'i de takip etsin
+              <span class="muted">(her kararda Grok ayrıca internette ve X'te arama yapar: karar daha yavaş gelir ve daha pahalıdır)</span></label>
+            <input class="field" name="budget_usdt" type="number" min="${limits.min_budget}" step="1" placeholder="Bütçe (USDT, en az ${limits.min_budget})">
+            <input class="field" name="max_order_usdt" type="number" min="5" step="1" placeholder="Tek emirde en çok (USDT)">
+            <input class="field" name="stop_loss_pct" type="number" min="1" max="90" step="0.5" placeholder="Zarar durdur % (isteğe bağlı)">
+            <input class="field" name="max_trades_day" type="number" min="1" max="1000" step="1" data-m="live ai" placeholder="Günde en çok emir (${limits.max_trades_day ?? 100})">
+            <div class="note bn-warn bn-wide" data-m="live ai" id="bn-fee"></div>
+            ${n === 'live' ? '<label class="small"><input type="checkbox" name="confirm_live"> Gerçek parayla işlem yapacağını ve kararların sana ait olduğunu biliyorum</label>' : ''}
+            <button class="btn primary" type="submit">Botu başlat</button></form>
+          <p class="muted small" id="bn-new-help"></p></details>`;
+    }
+
+    async function wireBots(bots, limits, engine) {
       $$('.bn-bot [data-act]').forEach((b) => (b.onclick = async () => {
         const id = b.closest('.bn-bot').dataset.id, act = b.dataset.act;
         const bot = bots.find((x) => String(x.id) === id);
         let body = {};
         if (act === 'sell' && !confirm(`${net === 'live' ? 'GERÇEK HESAPTA ' : ''}"${bot.name}" botunun aldığı bütün coinler piyasa fiyatından satılacak ve bot duraklayacak. Onaylıyor musun?`)) return;
+        if (act === 'resume' && isStopped(bot) && !confirm(`"${bot.name}" zarar durdur ile durmuştu. Sürdürürsen zarar durdur sınırı botun şu anki nakdine göre yeniden hesaplanır. Sürdürülsün mü?`)) return;
         if (act === 'delete') {
           if (!confirm(`"${bot.name}" botu silinsin mi?`)) return;
           if (bot.positions.length) {
@@ -321,23 +389,110 @@
       }));
       const f = $('#bn-bot-form');
       if (!f) return;
-      try {
-        const list = (await api('/strategies')).strategies || [];
-        const ok = list.filter((s) => (s.config?.symbols || []).some((x) => /^[A-Z0-9]{2,15}USDT$/.test(String(x))) && (s.config?.timeframe || '1d') === '1d');
-        f.strategy_id.innerHTML = ok.length ? `<option value="">Strateji seç</option>${ok.map((s) => `<option value="${s.id}">${esc(s.name)} · ${esc((s.config.symbols || []).slice(0, 4).join(', '))}${(s.config.symbols || []).length > 4 ? '…' : ''}</option>`).join('')}`
+      let mode = 'daily', strategies = null, chips = [];
+      const maxChips = () => (mode === 'ai' ? limits.ai_symbols || 5 : limits.symbols || 10);
+      const cryptoOf = (s) => (s.config?.symbols || []).map(String).filter((x) => /^[A-Z0-9]{2,15}USDT$/.test(x));
+
+      const drawChips = () => {
+        const box = $('#bn-chips'), input = $('#bn-bsym');
+        $$('.pill', box).forEach((x) => x.remove());
+        chips.forEach((s) => {
+          const p = document.createElement('span');
+          p.className = 'pill';
+          p.innerHTML = `${esc(s.replace(/USDT$/, ''))}<button type="button" class="pill-x" title="Çıkar">×</button>`;
+          p.querySelector('button').onclick = () => { chips = chips.filter((x) => x !== s); drawChips(); };
+          box.insertBefore(p, input);
+        });
+        $('#bn-chips-note').textContent = `${chips.length}/${maxChips()} parite${mode === 'live' ? ' · stratejinin paritelerinden gelir, değiştirebilirsin' : ''}`;
+      };
+      const addChip = (v) => {
+        const base = baseOf(v);
+        if (!base) return false;
+        if (!hasPair(base)) { toast(`Bu ağda ${base}USDT paritesi yok`); return false; }
+        const sym = `${base}USDT`;
+        if (!chips.includes(sym)) {
+          if (chips.length >= maxChips()) { toast(`Bu bot en çok ${maxChips()} parite işler`); return false; }
+          chips.push(sym);
+        }
+        drawChips();
+        return true;
+      };
+      const bsym = $('#bn-bsym');
+      if (window.symbolPicker) {
+        window.symbolPicker(bsym, $('#bn-bres'), pickRows, (s) => { addChip(s); bsym.value = ''; }, 8,
+          () => pickRows().filter((r) => r.weight >= 1e12).sort((x, y) => y.weight - x.weight).slice(0, 8));
+      }
+      bsym.addEventListener('keydown', (e) => {        // a coin typed in full and Enter, when the list offered nothing
+        if ((e.key === 'Enter' || e.key === ',') && !e.defaultPrevented && bsym.value.trim()) {
+          e.preventDefault();
+          if (addChip(bsym.value)) bsym.value = '';
+        }
+      });
+
+      const fillStrategies = () => {
+        if (!strategies) return;
+        const ok = strategies.filter((s) => cryptoOf(s).length && (mode !== 'daily' || (s.config?.timeframe || '1d') === '1d'));
+        const was = f.strategy_id.value;
+        f.strategy_id.innerHTML = ok.length ? `<option value="">Strateji seç</option>${ok.map((s) => `<option value="${s.id}">${esc(s.name)} · ${esc(cryptoOf(s).slice(0, 4).join(', '))}${cryptoOf(s).length > 4 ? '…' : ''}</option>`).join('')}`
           : '<option value="">Kayıtlı kripto stratejin yok</option>';
+        if (ok.some((s) => String(s.id) === was)) f.strategy_id.value = was;
+      };
+      const setMode = (m) => {
+        mode = m;
+        $$('#bn-mode button').forEach((x) => x.classList.toggle('on', x.dataset.v === m));
+        $$('[data-m]', f).forEach((x) => { x.hidden = !x.dataset.m.split(' ').includes(m); });
+        const list = m === 'ai' ? limits.ai_intervals || ['5m', '15m', '30m', '1h', '4h'] : limits.live_intervals || Object.keys(IV);
+        const was = f.interval.value;
+        f.interval.innerHTML = list.map((i) => `<option value="${i}">${IV[i] || i} mum</option>`).join('');
+        f.interval.value = list.includes(was) ? was : (m === 'ai' ? '15m' : '1m');
+        if (chips.length > maxChips()) chips = chips.slice(0, maxChips());
+        fillStrategies();
+        drawChips();
+        $('#bn-fee').innerHTML = m === 'ai'
+          ? 'Her alım ve satımda Binance yaklaşık <b>%0,1 komisyon</b> alır. <b>Yapay zekânın kararları yanlış olabilir</b>: Grok yanılabilir, haberi yanlış yorumlayabilir. Önce deneme ağında dene; küçük bir bütçe ve zarar durdur kullan. Grok botu günde en çok 300 karar verir. Yatırım tavsiyesi değildir.'
+          : 'Her alım ve satımda Binance yaklaşık <b>%0,1 komisyon</b> alır. Saniyelik ve dakikalık stratejiler çok sık işlem yaparsa <b>kazancın tamamı komisyona gidebilir</b>. Önce Strateji Laboratuvarı\'nda aynı mum süresiyle ve komisyonla geriye dönük dene, sonra deneme ağında çalıştır. Yatırım tavsiyesi değildir.';
+        $('#bn-new-help').innerHTML = m === 'ai'
+          ? 'Grok, seçtiğin mum süresinde her mum kapanınca son fiyatlara, göstergelere, botun nakdine ve elindekilere bakıp hedef dağılımı söyler; hedef değişirse emir verilir.'
+          : `Yalnızca kripto (USDT paritesi) işleyen stratejiler listelenir${m === 'daily' ? ' (günlük botta yalnızca günlük mumla çalışanlar)' : ''}. Strateji yoksa
+            <a href="#/strateji">Strateji Laboratuvarı</a>'nda piyasayı kripto seçip bir strateji kaydet.`;
+      };
+      $$('#bn-mode button').forEach((x) => (x.onclick = () => setMode(x.dataset.v)));
+      f.strategy_id.onchange = () => {                  // a live bot starts with the strategy's own coins
+        const s = (strategies || []).find((x) => String(x.id) === f.strategy_id.value);
+        if (s && mode === 'live') { chips = cryptoOf(s).slice(0, maxChips()); drawChips(); }
+      };
+      setMode('daily');
+      try {
+        strategies = (await api('/strategies')).strategies || [];
+        fillStrategies();
       } catch { f.strategy_id.innerHTML = '<option value="">Stratejiler okunamadı</option>'; }
+
       f.onsubmit = async (e) => {
         e.preventDefault();
+        if (bsym.value.trim()) { if (addChip(bsym.value)) bsym.value = ''; else return; }
         const budget = Number(f.budget_usdt.value), max = Number(f.max_order_usdt.value) || budget;
-        if (!f.strategy_id.value) { toast('Bir strateji seç'); return; }
-        if (!confirm(`${net === 'live' ? 'GERÇEK HESAPTA ' : 'Deneme ağında '}${num(budget, 0)} USDT bütçeli bir bot başlayacak. Her gece 03:50'de stratejin çalışıp emir verecek. Onaylıyor musun?`)) return;
+        const opt = (el) => (el.value.trim() === '' ? null : Number(el.value));
+        if (mode !== 'ai' && !f.strategy_id.value) { toast('Bir strateji seç'); return; }
+        if (mode !== 'daily' && !chips.length) { toast('En az bir coin ekle'); return; }
+        if (mode === 'ai' && f.prompt.value.trim().length < 20) { toast('Stratejini en az birkaç cümleyle yaz'); return; }
+        if (!(budget >= limits.min_budget)) { toast(`Bütçe en az ${limits.min_budget} USDT olmalı`); return; }
+        const iv = IV[f.interval.value] || f.interval.value;
+        const what = mode === 'daily' ? 'Her gece 03:50\'de stratejin çalışıp emir verecek.'
+          : mode === 'live' ? `Stratejin her mum kapanınca (${iv}) çalışacak, hedef değişince emir verecek (her emirde Binance komisyonu ödenir).`
+            : `Grok her mum kapanınca (${iv}) senin stratejine göre karar verecek, hedef değişince emir verilecek. Yapay zekânın kararları yanlış olabilir.`;
+        if (!confirm(`${net === 'live' ? 'GERÇEK HESAPTA ' : 'Deneme ağında '}${num(budget, 0)} USDT bütçeli bir bot başlayacak. ${what} Onaylıyor musun?`)) return;
+        const body = { network: net, mode, budget_usdt: budget, max_order_usdt: max, stop_loss_pct: opt(f.stop_loss_pct), confirm_live: !!f.confirm_live?.checked };
+        if (mode !== 'ai') body.strategy_id = Number(f.strategy_id.value);
+        if (mode !== 'daily') Object.assign(body, { interval: f.interval.value, symbols: chips, max_trades_day: opt(f.max_trades_day) });
+        if (mode === 'ai') Object.assign(body, { prompt: f.prompt.value, news: f.news.checked, name: f.bot_name.value.trim() });
+        const btn = f.querySelector('button[type=submit]');
+        btn.disabled = true;
         try {
-          await api('/exchange/bots', { method: 'POST', body: JSON.stringify({ network: net, strategy_id: Number(f.strategy_id.value), budget_usdt: budget,
-            max_order_usdt: max, confirm_live: !!f.confirm_live?.checked }) });
-          toast('Bot başladı: ilk çalışma bu gece 03:50\'de');
+          await api('/exchange/bots', { method: 'POST', body: JSON.stringify(body) });
+          toast(mode === 'daily' ? 'Bot başladı: ilk çalışma bu gece 03:50\'de'
+            : `Bot başladı: ilk sinyal bir sonraki mum kapanınca${engine?.alive ? '' : ' (canlı motor şu an çalışmıyor)'}`);
           render();
-        } catch (err) { toast(err.message); }
+        } catch (err) { toast(err.message); btn.disabled = false; }
       };
     }
 

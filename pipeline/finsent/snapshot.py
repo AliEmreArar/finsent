@@ -54,7 +54,8 @@ TABLES = ["companies", "market_daily", "disclosures", "disclosure_sentiment", "e
 PERSONAL = {"alerts", "drawings", "paper_accounts", "paper_trades", "strategies", "feedback", "app_users", "llm_usage",
             "access_people", "access_requests", "access_sessions", "app_settings",   # who was let in, their sessions, the invite code
             "user_memory", "agent_history",                                         # what the assistant keeps of each person
-            "exchange_keys", "trade_bots", "bot_positions", "bot_signals", "exchange_orders"}   # their Binance keys (encrypted), bots and orders
+            "exchange_keys", "trade_bots", "bot_positions", "bot_signals", "bot_ticks",   # their Binance keys (encrypted), bots,
+            "exchange_orders"}                                                      # the live bots' bar-by-bar decisions and orders
 CHUNK = 200_000
 DATA_REPO = os.environ.get("FINSENT_DATA_REPO", "AliEmreArar/finsent")
 

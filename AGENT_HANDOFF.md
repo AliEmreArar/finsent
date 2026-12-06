@@ -1216,3 +1216,72 @@ uygulamada memory mantığı olsun, sohbette de memory yok, her kullanıcının 
 - Yapılacak: kullanıcı Render'a `FINSENT_VAULT_KEY` ekleyecek (en az 32 karakter rastgele metin, sonradan değiştirilmez).
   Gerçek bir testnet anahtarıyla uçtan uca deneme henüz yapılmadı (anahtar kullanıcıda).
 
+
+## 34. Canlı Binance botları (1 sn – 4 saat) ve Grok botları (2026-12-06, kullanıcı isteği)
+
+İstek: "binance api ile anlık alım satım yapıp benim stratejimi uygulayan bir şey istiyorum, günlük değil dakikalık olur
+saniyelik olur … grok api ile binance api üzerinden verdiğim stratejiye göre alım satım yapmasını sağla."
+
+**Bölünme (§32'deki gibi):** anahtarlar yalnızca Render'da (Vault), strateji kodu hiçbir zaman Render'da çalışmaz.
+- **Bu sunucu:** `finsent bots-live` daemon'u (pipeline/finsent/host_live.py). Cron her dakika `finsent-job.sh bots-live`
+  çağırır; wrapper'da `DAEMON=1`, zaman sınırı yok, flock ile tek kopya. Yalnızca cloud hedefinde çalışır.
+  `~/finsent-data/bots-live.off` dosyası varsa başlamaz, çalışan da bir dakika içinde çıkar.
+  - Binance'in AÇIK kline akışlarını dinler: canlı ağ için data-stream.binance.vision, testnet için
+    stream.testnet.binance.vision; her ağ kendi fiyatıyla. Isınma ve boşluk doldurma REST klines ile yapılır.
+    Akış kapanmış her mumda (k.x) botu değerlendirir.
+  - **Kod botları:** bot başına kalıcı bir `runner.js --serve` işçisi. Protokol: satır başına bir JSON; her istek taze
+    bir null-prototype vm bağlamında çalışır, timeframe '1d''ye zorlanır, cevap `{id, ok, targets, asOf, signals}`.
+  - **Grok botları** (pipeline/finsent/ai_trader.py): kullanıcının düz metin stratejisi, son ~120 mum + göstergeler,
+    botun nakdi/pozisyonları ve son 5 kararı verilir. Cevap katı JSON şemasıyla alınır; yalnızca botun coinleri,
+    0..1 arası, toplamı ≤ 1.
+    - En sık 5 dakikada bir; bot başına günlük `FINSENT_AI_BOT_DAILY_CALLS` (300) çağrı,
+      `status/ai-bot-calls.json` içinde sayılır.
+    - "Haberler" açıksa web_search + x_search kullanılır, saatte en çok bir kez.
+  - Ağırlık değişince Render'a sonuç gönderir (eşik 0,005; fiyat kayması için `signals == 0` iken 0,02).
+    - Uçuşta istek varken yeni ağırlık bekleyenin yerini alır; zarar-durdur bekleyenin yerini almaz.
+    - 0/502/503/504 gelirse tekrar dener; 401/403/429 gelirse iki kapı 10 → 60 dk kapanır.
+  - Plan dakikada bir sorulur; bu ücretsiz Render'ı uyanık tutar.
+  - Heartbeat dakikada bir app_settings `bots_live`'a yazılır; durunca `stopped`, boştayken `off` bayrağı taşır.
+    app_settings `bots_live_off = '1'` daemon'u boşta bekletir.
+- **Render** (TradeBots::livePlan / liveRun, kapılar `/api/jobs/live-plan`, `/api/jobs/live-run`, JobToken amaçları aynı adla):
+  - Daha yeni bir mum gelmeli. Ticaretten ÖNCE `bot_ticks`'e (bot, bar_at) satırı yazılır; benzersiz anahtar aynı mumda
+    ikinci işlemi engeller.
+  - Ağırlık aynıysa Binance'e hiç gidilmez.
+  - Bot başına kira (lease: `last_trade_at` 180 sn ileri alınır): aynı anda iki rebalance olmaz, iki rebalance
+    arasında en az 3 sn bulunur. Sayfadaki "sat" da aynı kirayı alır (409).
+  - Günlük işlem sınırı (`max_trades_day`) rebalance içinde emir emir sayılır; sınıra gelince bot duraklatılır.
+  - Zarar-durdur Render'ın kendi fiyatlarıyla doğrulanır (`liveAction`). Doğrulanmayan istek hiçbir şey yapmaz,
+    mumu da harcamaz. Doğrulanınca her şey satılır ve bot duraklatılır.
+  - Yeni kolonlar guarded ALTER ile eklenir: `trade_bots.mode` (daily | live | ai), `bar_interval`, `prompt`, `news`,
+    `stop_loss_pct`, `max_trades_day`, `last_bar_at`, `last_targets`, `last_trade_at`, `last_reason`. Tablo işareti ve
+    kural önbelleği Render'ın temp klasöründe tutulur (mod_php her istekte sıfırlanır).
+  - Sınırlar: kişi başı 5 bot, bunların en çok 2'si Grok botu.
+    - Canlı ve Grok botlarında semboller o ağda fiyatı olan her USDT paritesi olabilir; kod botunda en çok 10,
+      Grok botunda en çok 5.
+    - Aralıklar: kod botu 1s, 1m, 3m, 5m, 15m, 30m, 1h, 4h; Grok botu 5m – 4h.
+- **Kapalı alan (önemli):** `unshare --net` yalnızca TCP'yi ve abstract soketleri keser. Node'un izin modeli
+  `net.connect({path})`'i denetlemez; bu sunucuda `/run/user/1000/bus` ve deploy anahtarının ssh-agent soketi
+  `~/.ssh/finsent-agent.sock` var. Bu yüzden işçi şöyle başlatılır:
+  1. `prlimit --as=1GiB` ve `nice -n 15` altında,
+  2. `unshare --user --map-root-user --net --mount` + `_CONTAIN` (/run, /tmp, /var/tmp, /dev/shm, /home, /root,
+     /mnt, /media, /srv boş tmpfs; node, runner ve motor `/run/finsent-sandbox` altına bind edilir),
+  3. iç içe `unshare --user` ile uid 65534'e düşerek başlar.
+  Herhangi bir adım reddedilirse kod botu çalışmaz. Günlük yol da (host_bots.contained) aynı çitleri kullanır.
+  İşçi sayısı en çok `FINSENT_LIVE_MAX_WORKERS` (20). Testler gerçek kapalı alanda ağ yokluğunu, soket dosyalarının
+  ENOENT verdiğini ve 400 MB'lık ArrayBuffer'ın RangeError ile reddedildiğini doğrular.
+- **Laboratuvar:** stratejinin bütün sembolleri kripto USDT paritesiyse 1 sn, 1, 3, 5, 15, 30 dk, 1 saat ve 4 saatlik
+  mumlar sunulur.
+  - Mumlar tarayıcıdan data-api.binance.vision klines'tan alınır (CORS *, geriye doğru sayfalanır, sembol başına 5000
+    mum + ısınma).
+  - Motor ISO zamanlı mumlarla çalışır; günlük sonuçlar değişmedi. 30 günden kısa gün içi koşularda cagr null olur,
+    toplam getiri kullanılır.
+- **Sayfa:** Binance → Yeni bot: "Günlük strateji / Canlı strateji / Grok".
+  - Formda bütçe, emir başı sınır, zarar-durdur %, günlük işlem sınırı ve komisyon uyarısı var.
+  - Bot kartında son mum, Grok'un son gerekçesi ve son 10 tick görünür; üstte motor durumu yazar.
+- **Denetim:** `finsent bots-live --once-plan` (yalnızca sayımlar), `~/finsent-data/logs/bots-live.log`,
+  `pgrep -af "runner.js --serve"`.
+- **Uçtan uca doğrulanan** (yerel dev MySQL + localhost:8080, anahtarsız): testnet akışı → kapanan 1m mum → kapalı
+  alandaki işçi → live-run → bot_ticks → vault hatasıyla temiz başarısızlık; tek gerçek Grok çağrısı şemaya uydu.
+  **Doğrulanmayan:** gerçek bir Binance dolumu ve zarar-durdur satışı (gerçek anahtar ve vault yalnızca Render'da).
+- **Açık kalanlar:** Grok çağrılarının maliyeti ölçülmedi (5 coinle çağrı başına yaklaşık 16 bin karakter girdi).
+  Günlük `runOne` kira almıyor; sayfadaki sat düğmesi 03:50 koşusuyla yarışabilir (eskiden de böyleydi).

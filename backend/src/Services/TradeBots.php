@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace FinSent\Services;
 
+use FinSent\Config;
 use FinSent\Controllers\StrategyController;
 use FinSent\Db;
 use FinSent\Vault;
@@ -24,17 +25,68 @@ use FinSent\Vault;
  * or its largest order (`max_order_usdt`). Each day's weights are kept once per bot (`bot_signals`, one row per day): a
  * second request for the same day finds the row and does nothing, and a day whose run was interrupted stays "running"
  * and is never retried by itself.
+ *
+ * Three kinds of bot (`trade_bots.mode`):
+ *  - 'daily': the above, once a day (jobs() / runAll()); nothing of the two kinds below reaches that path.
+ *  - 'live': the same saved strategy on intraday bars (1s .. 4h, `bar_interval`). The host keeps a daemon running
+ *    ("bots-live") that streams Binance's public candles, runs each bot's strategy in its own sandboxed worker when a
+ *    bar of the bot's interval closes, and posts the weights to /api/jobs/live-run only when they change.
+ *  - 'ai': no strategy code; the person writes a strategy in plain words (`prompt`) and the host asks Grok, at each bar
+ *    (5m .. 4h), for the weights. Grok runs on the host, with the host's key; this copy only checks and trades.
+ * For both, the daemon asks /api/jobs/live-plan once a minute for the bots it should run (livePlan()); liveRun() takes
+ * one result at a time. Its rules are the safety net, whatever the host sends: only a bar newer than the last one the
+ * bot traded, one `bot_ticks` row per bot and bar written before anything is traded (a repeated request finds it and
+ * does nothing), one rebalance of a bot at a time and at least MIN_SPACING_MS after the last one ended (a lease on
+ * `last_trade_at`, also taken by the page's "sell all"), at most `max_trades_day` orders a day, counted order by
+ * order (then the bot pauses), and the stop-loss checked with this copy's own prices before every rebalance. A stop
+ * the host sends is confirmed with those prices or nothing is traded; its weights are never traded.
  */
 final class TradeBots
 {
     public const MAX_BOTS = 5;
     public const MAX_SYMBOLS = 10;
     public const MIN_BUDGET = 20.0;
+    public const MAX_AI_BOTS = 2;
+    public const MAX_AI_SYMBOLS = 5;
+    public const MODES = ['daily', 'live', 'ai'];
+    /** Candle lengths a live strategy bot may run on (Binance's kline names). */
+    public const LIVE_INTERVALS = ['1s', '1m', '3m', '5m', '15m', '30m', '1h', '4h'];
+    /** An AI bot's: every decision is a paid Grok call, and a model is no faster trader than its slowest answer. */
+    public const AI_INTERVALS = ['5m', '15m', '30m', '1h', '4h'];
+    public const DEFAULT_MAX_TRADES = 100;
+    public const MIN_SPACING_MS = 3000;
+    /** How long a rebalance may hold its bot at most (lease()): longer than the slowest one (some eight Binance calls of up to 20 s). */
+    public const LEASE_S = 180;
+    /** Columns added to trade_bots after the first deployment: added where missing (ensureTables). */
+    private const BOT_COLUMNS = [
+        'mode'           => "VARCHAR(8) NOT NULL DEFAULT 'daily'",
+        'bar_interval'   => 'VARCHAR(4) NULL',
+        'prompt'         => 'TEXT NULL',
+        'news'           => 'TINYINT NOT NULL DEFAULT 0',
+        'stop_loss_pct'  => 'DOUBLE NULL',
+        'max_trades_day' => 'INT NOT NULL DEFAULT 100',
+        'last_bar_at'    => 'DATETIME(3) NULL',
+        'last_targets'   => 'JSON NULL',
+        'last_trade_at'  => 'TIMESTAMP(3) NULL',
+        'last_reason'    => 'VARCHAR(600) NULL',
+    ];
     private static bool $ensured = false;
 
+    /**
+     * The tables and columns of the bots, made where missing. Under Apache (Render runs php:8.3-apache) PHP forgets its
+     * static variables after every request, and a live bot's requests come every few seconds, each of them otherwise
+     * paying the information_schema query and seven CREATE TABLE IF NOT EXISTS round trips to the cloud database.
+     * So once they have been made, a marker file in this server's temporary folder says so, named after the database
+     * and this file's version: a new deploy (a new container) or a code change makes them again, once.
+     */
     public static function ensureTables(): void
     {
         if (self::$ensured) {
+            return;
+        }
+        $mark = self::schemaMark();
+        if (is_file($mark)) {
+            self::$ensured = true;
             return;
         }
         $owner = "owner VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL";
@@ -104,7 +156,58 @@ final class TradeBots
             KEY idx_exchange_orders_owner (owner, id),
             KEY idx_exchange_orders_bot (bot_id, id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        Db::exec("CREATE TABLE IF NOT EXISTS bot_ticks (
+            id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+            bot_id      BIGINT       NOT NULL,
+            bar_at      DATETIME(3)  NOT NULL,
+            targets     JSON         NOT NULL,
+            status      VARCHAR(10)  NOT NULL DEFAULT 'running',
+            reason      VARCHAR(600) NULL,
+            result      JSON         NULL,
+            created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uq_bot_ticks (bot_id, bar_at),
+            KEY idx_bot_ticks_bot (bot_id, id)
+        ) ENGINE=InnoDB");
+        self::ensureColumns();
         self::$ensured = true;
+        @touch($mark);
+    }
+
+    private static function schemaMark(): string
+    {
+        $db = Config::get('MYSQL_HOST', '') . '|' . Config::get('MYSQL_PORT', '') . '|' . Config::get('MYSQL_DATABASE', '');
+        return sys_get_temp_dir() . '/finsent_schema_bots_' . substr(md5($db . '|' . filemtime(__FILE__) . '|' . filesize(__FILE__)), 0, 16);
+    }
+
+    /**
+     * The columns of the live and AI bots, on a trade_bots table made before they existed: CREATE TABLE IF NOT EXISTS
+     * does not touch a table that is there, so each missing column is added by itself (information_schema is asked only
+     * when ensureTables has no marker). Two processes may add the same column at the same moment: the loser's
+     * "duplicate column" is fine.
+     */
+    private static function ensureColumns(): void
+    {
+        $have = array_map(fn($r) => strtolower((string) $r['c']),
+            Db::all("SELECT COLUMN_NAME AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'trade_bots'"));
+        foreach (self::missingColumns($have) as $col => $def) {
+            try {
+                Db::exec("ALTER TABLE trade_bots ADD COLUMN `$col` $def");
+            } catch (\PDOException $e) {
+                if (!str_contains($e->getMessage(), 'Duplicate column') && !str_contains($e->getMessage(), '1060')) {
+                    throw $e;
+                }
+            }
+        }
+    }
+
+    /**
+     * The new columns a trade_bots table with these columns lacks (pure; tested).
+     * @param list<string> $have lower-case column names
+     * @return array<string,string> name => definition
+     */
+    public static function missingColumns(array $have): array
+    {
+        return array_filter(self::BOT_COLUMNS, fn($col) => !in_array($col, $have, true), ARRAY_FILTER_USE_KEY);
     }
 
     // ------------------------------------------------------------------ keys
@@ -270,7 +373,7 @@ final class TradeBots
         $day = self::signalDay();
         $from = (new \DateTimeImmutable($day))->modify('-365 days')->format('Y-m-d');
         $bots = Db::all("SELECT b.id, b.symbols, s.code, s.config FROM trade_bots b JOIN strategies s ON s.id = b.strategy_id AND s.owner = b.owner
-                          WHERE b.status = 'active' AND (b.last_as_of IS NULL OR b.last_as_of < ?) ORDER BY b.id", [$day]);
+                          WHERE b.status = 'active' AND b.`mode` = 'daily' AND (b.last_as_of IS NULL OR b.last_as_of < ?) ORDER BY b.id", [$day]);
         $jobs = [];
         foreach ($bots as $b) {
             $cfg = json_decode((string) $b['config'], true) ?: [];
@@ -330,7 +433,7 @@ final class TradeBots
     public static function runOne(int $botId, string $day, array $r): array
     {
         $bot = Db::one("SELECT b.*, k.owner AS key_owner, k.network, k.key_enc, k.secret_enc FROM trade_bots b JOIN exchange_keys k ON k.id = b.key_id
-                         WHERE b.id = ? AND b.status = 'active'", [$botId]);
+                         WHERE b.id = ? AND b.status = 'active' AND b.`mode` = 'daily'", [$botId]);
         if (!$bot || $bot['key_owner'] !== $bot['owner']) {
             return ['status' => 'skipped'];
         }
@@ -371,41 +474,482 @@ final class TradeBots
         return ['status' => $res['orders'] ? ($failed && !$done ? 'failed' : 'traded') : 'unchanged', 'orders' => $done];
     }
 
+    // ------------------------------------------------------------------ live and AI bots: pure pieces (tested)
+    /** Whether a bot of this mode may run on this candle length. */
+    public static function intervalAllowed(string $mode, ?string $interval): bool
+    {
+        return match ($mode) {
+            'daily' => $interval === null || $interval === '1d',
+            'live' => in_array($interval, self::LIVE_INTERVALS, true),
+            'ai' => in_array($interval, self::AI_INTERVALS, true),
+            default => false,
+        };
+    }
+
+    /**
+     * Two sets of weights are the same when every coin's weight differs by less than a tenth of a percent (a missing
+     * coin weighs 0): a smaller change could not move an order past plan()'s band anyway.
+     * @param array<string,float> $a
+     * @param array<string,float> $b
+     */
+    public static function targetsEqual(array $a, array $b, float $eps = 0.001): bool
+    {
+        foreach (array_unique([...array_keys($a), ...array_keys($b)]) as $k) {
+            if (abs((float) ($a[$k] ?? 0) - (float) ($b[$k] ?? 0)) >= $eps) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Whether a bot's value has fallen past its stop-loss: below its budget less pct percent (no pct: never). */
+    public static function stopHit(float $value, float $budget, ?float $pct): bool
+    {
+        if ($pct === null || $pct <= 0 || $budget <= 0) {
+            return false;
+        }
+        return $value < $budget * (1 - $pct / 100);
+    }
+
+    /** A bot's value with these prices: its cash and its coins (a coin without a price counts 0). @param array<string,float> $held @param array<string,float> $prices */
+    public static function valueOf(float $cash, array $held, array $prices): float
+    {
+        $v = $cash;
+        foreach ($held as $sym => $q) {
+            $v += $q * (float) ($prices[$sym] ?? 0);
+        }
+        return $v;
+    }
+
+    /**
+     * An AI bot's strategy text as it is kept: control characters out (new lines and tabs stay), at most two empty lines
+     * in a row, trimmed; null when it is shorter than 20 or longer than 4000 letters.
+     */
+    public static function cleanPrompt(mixed $text): ?string
+    {
+        if (!is_string($text)) {
+            return null;
+        }
+        $t = str_replace(["\r\n", "\r"], "\n", $text);
+        $t = (string) preg_replace('/[^\P{C}\n\t]/u', '', $t);
+        $t = trim((string) preg_replace("/\n{3,}/", "\n\n", $t));
+        $n = mb_strlen($t);
+        return $n >= 20 && $n <= 4000 ? $t : null;
+    }
+
+    /**
+     * A candle's open time as the host sends it ("2026-12-06T10:15:00Z", milliseconds allowed) in the database's form
+     * ("2026-12-06 10:15:00.000", UTC), or null when it is not such a time or lies more than two minutes ahead of $now
+     * (one far ahead would hold back every later candle of the bot).
+     */
+    public static function parseBarAt(mixed $s, ?int $now = null): ?string
+    {
+        if (!is_string($s) || !preg_match('/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z$/', $s, $m)) {
+            return null;
+        }
+        $t = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', "$m[1] $m[2]", new \DateTimeZone('UTC'));
+        if (!$t || $t->format('Y-m-d H:i:s') !== "$m[1] $m[2]" || $t->getTimestamp() > ($now ?? time()) + 120) {
+            return null;
+        }
+        return "$m[1] $m[2]." . str_pad($m[3] ?? '0', 3, '0');
+    }
+
+    /** A stored candle time (DATETIME(3), UTC) in the host's form: "2026-12-06T10:15:00Z" (milliseconds only when there are any). */
+    public static function isoOf(?string $db): ?string
+    {
+        if ($db === null || !preg_match('/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})(?:\.(\d+))?$/', $db, $m)) {
+            return null;
+        }
+        $ms = substr(str_pad($m[3] ?? '', 3, '0'), 0, 3);
+        return "$m[1]T$m[2]" . ($ms !== '000' ? ".$ms" : '') . 'Z';
+    }
+
+    /** A stored time in the form parseBarAt() gives, so that the two compare as text. */
+    private static function dbTime(?string $db): ?string
+    {
+        $iso = self::isoOf($db);
+        return $iso === null ? null : self::parseBarAt($iso, PHP_INT_MAX - 200);
+    }
+
+    /** The lab's engine settings for a live bot: the bars are already the bot's candles, so the engine takes them as they are. */
+    public static function liveConfig(array $cfg): array
+    {
+        return ['startDate' => null, 'timeframe' => '1d'] + self::engineConfig($cfg, '');
+    }
+
+    /** @return array<string,float>|null the weights kept as JSON, or null when there are none (unknown) */
+    private static function decodeTargets(mixed $json): ?array
+    {
+        if ($json === null || $json === '') {
+            return null;
+        }
+        $t = json_decode((string) $json, true);
+        return is_array($t) ? array_map('floatval', $t) : null;
+    }
+
+    // ------------------------------------------------------------------ live and AI bots: the host's two requests
+    /**
+     * POST /api/jobs/live-plan: the live and AI bots the host's daemon should run now, with what it needs to decide
+     * (strategy code or the person's words, the bot's money and coins, its last weights). Nothing of the keys, the
+     * account or its owner. Asked once a minute: it also keeps a free Render service awake.
+     *
+     * `last_targets` is this copy's truth: null after a sell, a resume or a failed trade, meaning "send the weights of
+     * the next bar whatever they are".
+     * @return array<string,mixed>
+     */
+    public static function livePlan(): array
+    {
+        self::ensureTables();
+        StrategyController::ensureTable();
+        $rows = Db::all("SELECT b.id, b.`mode`, b.bar_interval, b.symbols, b.strategy_id, b.prompt, b.news, b.budget_usdt, b.cash_usdt, b.max_order_usdt,
+                                b.last_targets, b.last_bar_at, b.stop_loss_pct, b.last_status, k.network, s.code, s.config
+                           FROM trade_bots b JOIN exchange_keys k ON k.id = b.key_id AND k.owner = b.owner
+                           LEFT JOIN strategies s ON s.id = b.strategy_id AND s.owner = b.owner
+                          WHERE b.status = 'active' AND b.`mode` IN ('live', 'ai') ORDER BY b.id LIMIT 500");
+        $ids = array_map(fn($b) => (int) $b['id'], $rows);
+        $pos = [];
+        if ($ids) {
+            foreach (Db::all('SELECT bot_id, symbol, qty FROM bot_positions WHERE bot_id IN (' . implode(',', $ids) . ')') as $p) {
+                $pos[(int) $p['bot_id']][(string) $p['symbol']] = (float) $p['qty'];
+            }
+        }
+        $bots = [];
+        foreach ($rows as $b) {
+            $id = (int) $b['id'];
+            $mode = (string) $b['mode'];
+            $interval = (string) $b['bar_interval'];
+            if (!self::intervalAllowed($mode, $interval)) {
+                continue;
+            }
+            $code = null;
+            $params = $config = null;
+            if ($mode === 'live') {
+                if ($b['code'] === null) {                  // the strategy was deleted from the lab: the bot has nothing to run
+                    $why = 'Botun stratejisi silinmiş; bot çalışmıyor. Botu sil ya da stratejiyi yeniden kaydedip yeni bot aç.';
+                    if ($b['last_status'] !== $why) {
+                        self::note($id, $why);
+                    }
+                    continue;
+                }
+                $cfg = json_decode((string) $b['config'], true) ?: [];
+                $code = (string) $b['code'];
+                $params = ($cfg['params'] ?? null) ?: new \stdClass();
+                $config = self::liveConfig($cfg);
+            }
+            $last = self::decodeTargets($b['last_targets']);
+            $bots[] = ['bot' => $id, 'mode' => $mode, 'network' => (string) $b['network'], 'interval' => $interval,
+                       'symbols' => array_values(array_filter(explode(',', (string) $b['symbols']))),
+                       'code' => $code, 'params' => $params, 'config' => $config,
+                       'prompt' => $mode === 'ai' ? (string) $b['prompt'] : null, 'news' => $mode === 'ai' && (int) $b['news'] === 1,
+                       'budget' => (float) $b['budget_usdt'], 'cash' => (float) $b['cash_usdt'], 'positions' => ($pos[$id] ?? []) ?: new \stdClass(),
+                       'max_order' => (float) $b['max_order_usdt'], 'last_targets' => $last === null ? null : ($last ?: new \stdClass()),
+                       'last_bar_at' => self::isoOf($b['last_bar_at']), 'stop_loss_pct' => $b['stop_loss_pct'] !== null ? (float) $b['stop_loss_pct'] : null];
+        }
+        return ['server_time' => gmdate('Y-m-d\TH:i:s\Z'), 'bots' => $bots];
+    }
+
+    /**
+     * POST /api/jobs/live-run {results: [{bot, bar_at, ok, targets | error, reason?, stop?}]}: each result is checked and
+     * its bot brought to the weights (normally one result per request: the host posts as soon as a bar closes).
+     * @return array{status:string, results:list<array<string,mixed>>}
+     */
+    public static function liveRun(array $body): array
+    {
+        self::ensureTables();
+        $out = [];
+        foreach (array_slice(is_array($body['results'] ?? null) ? $body['results'] : [], 0, 50) as $r) {
+            if (!is_array($r) || !is_numeric($r['bot'] ?? null)) {
+                continue;
+            }
+            try {
+                $res = self::liveOne((int) $r['bot'], $r);
+            } catch (\Throwable $e) {
+                error_log('[finsent] live bot ' . (int) $r['bot'] . ': ' . $e->getMessage());
+                $res = ['status' => 'failed', 'orders' => 0, 'error' => 'internal error'];
+            }
+            $out[] = ['bot' => (int) $r['bot']] + $res;
+        }
+        return ['status' => 'done', 'results' => $out];
+    }
+
+    /** @return array{status:string, orders:int, error?:string} */
+    private static function liveOne(int $botId, array $r): array
+    {
+        $bot = Db::one("SELECT b.*, k.owner AS key_owner, k.network, k.key_enc, k.secret_enc FROM trade_bots b JOIN exchange_keys k ON k.id = b.key_id
+                         WHERE b.id = ? AND b.status = 'active' AND b.`mode` IN ('live', 'ai')", [$botId]);
+        if (!$bot || $bot['key_owner'] !== $bot['owner']) {
+            return ['status' => 'skipped', 'orders' => 0, 'error' => 'bot is not active'];
+        }
+        $bar = self::parseBarAt($r['bar_at'] ?? null);
+        if ($bar === null) {
+            return ['status' => 'skipped', 'orders' => 0, 'error' => 'bad bar_at'];
+        }
+        $lastBar = self::dbTime($bot['last_bar_at']);
+        if ($lastBar !== null && $bar <= $lastBar) {
+            return ['status' => 'skipped', 'orders' => 0, 'error' => 'not newer than the last bar'];
+        }
+        $symbols = array_values(array_filter(explode(',', (string) $bot['symbols'])));
+        $reason = isset($r['reason']) && is_string($r['reason']) ? mb_substr(trim((string) preg_replace('/[^\P{C}\n]/u', '', $r['reason'])), 0, 600) : null;
+        $reason = $reason === '' ? null : $reason;
+        $who = $bot['mode'] === 'ai' ? 'Grok' : 'Strateji';
+        if (empty($r['ok'])) {
+            return self::liveFailed($botId, $bar, $reason, "$who çalışmadı: " . mb_substr((string) ($r['error'] ?? 'bilinmeyen hata'), 0, 300));
+        }
+        $targets = self::cleanTargets($r['targets'] ?? null, $symbols);
+        if ($targets === null) {
+            return self::liveFailed($botId, $bar, $reason, ($bot['mode'] === 'ai' ? "Grok'un" : 'Stratejinin') . ' hedefleri geçersiz geldi; işlem yapılmadı.');
+        }
+        $pct = $bot['stop_loss_pct'] !== null ? (float) $bot['stop_loss_pct'] : null;
+        $stop = !empty($r['stop']) && $pct !== null;
+        if ($stop) {
+            // A stop result sells everything or nothing. It skips the "unchanged" check and the day's count below, so
+            // whatever weights came with it must never be traded under its cover.
+            $targets = [];
+        }
+        $last = self::decodeTargets($bot['last_targets']);
+        if (!$stop && $last !== null && self::targetsEqual($targets, $last)) {
+            if (!self::tick($botId, $bar, $targets, 'unchanged', $reason)) {
+                return ['status' => 'skipped', 'orders' => 0, 'error' => 'bar already handled'];
+            }
+            self::markBar($botId, $bar, $reason);
+            return ['status' => 'unchanged', 'orders' => 0];
+        }
+        $max = max(1, (int) ($bot['max_trades_day'] ?? self::DEFAULT_MAX_TRADES));
+        $left = null;                                       // a stop-loss sale goes through whatever the day's count says
+        if (!$stop) {
+            $today = self::ordersToday($botId);
+            if ($today >= $max) {
+                self::pauseForCap($botId, $max);
+                return ['status' => 'skipped', 'orders' => 0, 'error' => 'daily trade limit reached; bot paused'];
+            }
+            $left = $max - $today;
+        }
+        // The lease: of two requests for this bot only one gets it, and it holds it until its rebalance has ENDED (not
+        // just started): a request the host sent again after its own time-out, perhaps with a newer bar, would
+        // otherwise rebalance from the same cash and coins while the first is still placing orders, and the bot
+        // would buy the same difference twice with the person's other money. "Too soon" makes the host ask again.
+        if (!self::lease($botId, true)) {
+            return ['status' => 'skipped', 'orders' => 0, 'error' => 'too soon after the last trade'];
+        }
+        try {
+            return self::liveTrade($bot, $bar, $targets, $reason, $stop, $pct, $max, $left);
+        } finally {
+            self::release($botId);
+        }
+    }
+
+    /**
+     * What a live result leads to once this copy has read its own prices (pure; tested): 'stop' (sell everything and
+     * pause), 'trade' (to the weights), or 'skip': a stop the host asked for that these prices do not confirm. The
+     * host values a bot from a plan up to a minute old (or older while the plan request fails), so right after a trade
+     * it may count coins the bot has already sold; a stop it sends is a request to look, never an order to sell.
+     */
+    public static function liveAction(bool $stopAsked, bool $stopHit): string
+    {
+        return $stopHit ? 'stop' : ($stopAsked ? 'skip' : 'trade');
+    }
+
+    /** Orders this bot placed (or had refused) since the start of the UTC day: what max_trades_day counts. */
+    private static function ordersToday(int $botId): int
+    {
+        return (int) Db::one('SELECT COUNT(*) AS n FROM exchange_orders WHERE bot_id = ? AND UNIX_TIMESTAMP(created_at) >= ?',
+            [$botId, intdiv(time(), 86400) * 86400])['n'];
+    }
+
+    private static function pauseForCap(int $botId, int $max): void
+    {
+        Db::exec("UPDATE trade_bots SET status = 'paused' WHERE id = ?", [$botId]);
+        self::note($botId, "Günlük işlem sınırına ($max emir) ulaşıldı; bot duraklatıldı. Yarın (UTC gün başından sonra) 'Sürdür' ile yeniden "
+            . 'başlatabilirsin; bugün sürdürürsen ilk işlemde yine durur. Sınırı yükseltmek için yeni bot aç.');
+    }
+
+    /**
+     * Takes the bot for one rebalance (the lease): last_trade_at is moved LEASE_S ahead, and set back to "now" by
+     * release() when the rebalance ends, so a second request finds it taken until then. A request whose process dies
+     * half way holds the bot no longer than LEASE_S. $live: the bot must still be active, and the last rebalance
+     * must have ended at least MIN_SPACING_MS ago; the page's "sell all" (not live) only waits for a rebalance under way.
+     */
+    public static function lease(int $botId, bool $live): bool
+    {
+        $since = $live ? 'CURRENT_TIMESTAMP(3) - INTERVAL ' . (self::MIN_SPACING_MS / 1000) . ' SECOND' : 'CURRENT_TIMESTAMP(3)';
+        return Db::exec('UPDATE trade_bots SET last_trade_at = CURRENT_TIMESTAMP(3) + INTERVAL ' . self::LEASE_S . ' SECOND WHERE id = ?'
+            . ($live ? " AND status = 'active'" : '') . " AND (last_trade_at IS NULL OR last_trade_at <= $since)", [$botId]) === 1;
+    }
+
+    public static function release(int $botId): void
+    {
+        Db::exec('UPDATE trade_bots SET last_trade_at = CURRENT_TIMESTAMP(3) WHERE id = ?', [$botId]);
+    }
+
+    /**
+     * One live result, under the bot's lease: this copy's prices first (the stop-loss is judged with them), then the
+     * bar's row, then the orders.
+     * @param array<string,float> $targets
+     * @return array{status:string, orders:int, error?:string}
+     */
+    private static function liveTrade(array $bot, string $bar, array $targets, ?string $reason, bool $stop, ?float $pct, int $max, ?int $left): array
+    {
+        $botId = (int) $bot['id'];
+        $symbols = array_values(array_filter(explode(',', (string) $bot['symbols'])));
+        $tickId = 0;
+        try {
+            $client = self::client(['owner' => $bot['owner'], 'network' => $bot['network'], 'key_enc' => $bot['key_enc'], 'secret_enc' => $bot['secret_enc']]);
+            $held = self::held($botId);
+            $prices = $client->prices(array_values(array_unique([...$symbols, ...array_keys($held)])));
+            $value = self::valueOf((float) Db::one('SELECT cash_usdt FROM trade_bots WHERE id = ?', [$botId])['cash_usdt'], $held, $prices);
+            $action = self::liveAction($stop, self::stopHit($value, (float) $bot['budget_usdt'], $pct));
+            if ($action === 'skip') {
+                // Nothing traded, no row for the bar, the bar not marked: the strategy's own result for this bar
+                // (a stop is sent with the open time of the bar still forming) is taken when it comes. The host
+                // looks again after its resend time.
+                return ['status' => 'skipped', 'orders' => 0, 'error' => 'stop not confirmed'];
+            }
+            $tickId = self::tick($botId, $bar, $targets, 'running', $reason);
+            if (!$tickId) {
+                return ['status' => 'skipped', 'orders' => 0, 'error' => 'bar already handled'];
+            }
+            self::markBar($botId, $bar, $reason);
+            if ($action === 'stop') {
+                $res = self::rebalance($bot, [], "t{$tickId}", $client, $prices);
+                $failed = count(array_filter($res['orders'], fn($o) => !$o['ok']));
+                Db::exec("UPDATE trade_bots SET status = 'paused', last_targets = ? WHERE id = ?", [$failed ? null : '{}', $botId]);
+                self::endTick($tickId, 'stopped', $res);
+                self::note($botId, 'Zarar durdur: botun değeri ' . number_format($value, 2, ',', '.') . ' USDT, sınır '
+                    . number_format((float) $bot['budget_usdt'] * (1 - $pct / 100), 2, ',', '.') . ' USDT. Coinler satıldı, bot duraklatıldı'
+                    . ($failed ? " ($failed satış olmadı: elle kontrol et)." : '.'));
+                return ['status' => 'stopped', 'orders' => count($res['orders']) - $failed];
+            }
+            $res = self::rebalance($bot, $targets, "t{$tickId}", $client, $prices, $left);
+        } catch (\Throwable $e) {
+            $msg = $e instanceof BinanceError ? $e->getMessage() : 'Beklenmeyen hata: ' . mb_substr($e->getMessage(), 0, 200);
+            if ($stop && !$tickId) {                        // a stop that could not even be checked: asked again by the host
+                return ['status' => 'failed', 'orders' => 0, 'error' => mb_substr($msg, 0, 300)];
+            }
+            if ($tickId) {
+                self::endTick($tickId, 'failed', ['error' => $msg]);
+            } elseif (self::tick($botId, $bar, [], 'failed', $reason, ['error' => $msg])) {
+                self::markBar($botId, $bar, $reason);
+            }
+            Db::exec('UPDATE trade_bots SET last_targets = NULL WHERE id = ?', [$botId]);
+            self::note($botId, $msg);
+            return ['status' => 'failed', 'orders' => 0, 'error' => mb_substr($msg, 0, 300)];
+        }
+        $failed = count(array_filter($res['orders'], fn($o) => !$o['ok']));
+        $done = count($res['orders']) - $failed;
+        $capped = !empty($res['capped']);
+        // the weights count as applied unless every order failed, or the day's count cut the rebalance short: then
+        // they are forgotten, and the next bar's weights go again whatever they are
+        Db::exec('UPDATE trade_bots SET last_targets = ? WHERE id = ?', [($failed && !$done) || $capped ? null : json_encode($targets ?: new \stdClass()), $botId]);
+        self::endTick($tickId, $failed ? ($done ? 'partial' : 'failed') : 'done', $res);
+        $firstError = (string) (current(array_filter($res['orders'], fn($o) => !$o['ok'])) ?: ['error' => ''])['error'];
+        if ($capped) {
+            self::pauseForCap($botId, $max);
+        } else {
+            self::note($botId, $res['orders'] ? "Son sinyal: $done emir verildi" . ($failed ? ", $failed emir olmadı: $firstError" : '.')
+                : 'Son sinyal: hedefe zaten yakın, emir gerekmedi.');
+        }
+        return $failed && !$done ? ['status' => 'failed', 'orders' => 0, 'error' => mb_substr($firstError, 0, 300)]
+            : ['status' => $done ? 'traded' : 'unchanged', 'orders' => $done];
+    }
+
+    /** A result that could not be traded (the strategy failed, or its weights were not acceptable): kept and shown. */
+    private static function liveFailed(int $botId, string $bar, ?string $reason, string $msg): array
+    {
+        if (!self::tick($botId, $bar, [], 'failed', $reason, ['error' => $msg])) {
+            return ['status' => 'skipped', 'orders' => 0, 'error' => 'bar already handled'];
+        }
+        self::markBar($botId, $bar, $reason);
+        self::note($botId, $msg);
+        return ['status' => 'failed', 'orders' => 0, 'error' => mb_substr($msg, 0, 300)];
+    }
+
+    /**
+     * The bot's row of this bar, written before anything is traded; 0 when there is one already (the bar was handled:
+     * a repeated request stops here).
+     * @param array<string,float> $targets
+     */
+    private static function tick(int $botId, string $bar, array $targets, string $status, ?string $reason, ?array $result = null): int
+    {
+        try {
+            Db::exec('INSERT INTO bot_ticks (bot_id, bar_at, targets, status, reason, result) VALUES (?, ?, ?, ?, ?, ?)',
+                [$botId, $bar, json_encode($targets ?: new \stdClass()), $status, $reason,
+                 $result !== null ? json_encode($result, JSON_UNESCAPED_UNICODE) : null]);
+        } catch (\PDOException $e) {
+            if (str_contains($e->getMessage(), 'Duplicate') || $e->getCode() === '23000') {
+                return 0;
+            }
+            throw $e;
+        }
+        return (int) Db::pdo()->lastInsertId();
+    }
+
+    private static function endTick(int $tickId, string $status, array $result): void
+    {
+        Db::exec('UPDATE bot_ticks SET status = ?, result = ? WHERE id = ?', [$status, json_encode($result, JSON_UNESCAPED_UNICODE), $tickId]);
+    }
+
+    /** The bar is the bot's last one (a later request for it, or an older one, is skipped); an AI bot's reason is kept with it. */
+    private static function markBar(int $botId, string $bar, ?string $reason): void
+    {
+        Db::exec('UPDATE trade_bots SET last_bar_at = ?, last_reason = COALESCE(?, last_reason) WHERE id = ?', [$bar, $reason, $botId]);
+    }
+
     /**
      * Brings one bot to its weights on Binance: sells, then buys with what the sells left. Also used for "sell all"
      * (empty weights) from the page.
+     *
+     * Binance calls are counted (one IP for every bot of this copy, and a live bot may trade every few seconds): the
+     * trading rules are kept for ten minutes in a file of this server's temporary folder (rulesFor: PHP forgets its
+     * static variables after every request under Apache), prices the caller has just read are used for the sells,
+     * and when the sells placed nothing the buys plan from the same account, prices and cash (nothing changed in
+     * between that the app did). The permissions of a live key are still asked every time.
+     *
+     * Between the sells and the buys the bot's status is read again: a bot paused meanwhile (the page's pause or
+     * "sell all") buys nothing. $maxOrders is what is left of the bot's daily count: no order is placed past it
+     * (sells come first, and a stop-loss sale passes null), and 'capped' says the rebalance was cut short.
      * @param array<string,mixed> $bot a trade_bots row joined with its key (network, key_enc, secret_enc)
      * @param array<string,float> $targets
-     * @return array{orders: list<array<string,mixed>>}
+     * @param array<string,float>|null $prices fresh prices of every symbol involved, or null to read them here
+     * @return array{orders: list<array<string,mixed>>, capped?: bool}
      */
-    public static function rebalance(array $bot, array $targets, string $tag): array
+    public static function rebalance(array $bot, array $targets, string $tag, ?Binance $client = null, ?array $prices = null, ?int $maxOrders = null): array
     {
         $botId = (int) $bot['id'];
-        $client = self::client(['owner' => $bot['owner'], 'network' => $bot['network'], 'key_enc' => $bot['key_enc'], 'secret_enc' => $bot['secret_enc']]);
+        $client ??= self::client(['owner' => $bot['owner'], 'network' => $bot['network'], 'key_enc' => $bot['key_enc'], 'secret_enc' => $bot['secret_enc']]);
         if ($bot['network'] === 'live') {                   // the permissions are asked again each time: they can be changed on Binance's side
             $why = self::refuseKey($client->restrictions());
             if ($why !== '') {
                 throw new BinanceError($why, 0, 0);
             }
         }
-        $held = [];
-        foreach (Db::all('SELECT symbol, qty FROM bot_positions WHERE bot_id = ?', [$botId]) as $p) {
-            $held[(string) $p['symbol']] = (float) $p['qty'];
-        }
+        $held = self::held($botId);
         $symbols = array_values(array_unique([...array_keys($targets), ...array_keys($held)]));
         if (!$symbols) {
             return ['orders' => []];
         }
-        $rules = $client->rules($symbols);
+        $rules = self::rulesFor($client, (string) $bot['network'], $symbols);
         $orders = [];
+        $free = null;
+        $cash = 0.0;
+        if ($prices !== null && array_diff($symbols, array_keys($prices))) {
+            $prices = null;                                 // not every symbol: read them all again
+        }
         foreach (['sell', 'buy'] as $side) {
-            $prices = $client->prices($symbols);
-            $free = [];
-            foreach ($client->account()['balances'] ?? [] as $b) {
-                $free[(string) $b['asset']] = (float) $b['free'];
+            if ($side === 'buy' && $targets && (string) (Db::one('SELECT status FROM trade_bots WHERE id = ?', [$botId])['status'] ?? '') !== 'active') {
+                break;                                      // paused (or sold out from the page) while the sells ran
             }
-            $cash = (float) Db::one('SELECT cash_usdt FROM trade_bots WHERE id = ?', [$botId])['cash_usdt'];
+            if ($free === null || count($orders) > 0) {     // first pass, or the sells changed the account
+                $prices = ($side === 'sell' ? $prices : null) ?? $client->prices($symbols);
+                $free = [];
+                foreach ($client->account()['balances'] ?? [] as $b) {
+                    $free[(string) $b['asset']] = (float) $b['free'];
+                }
+                $cash = (float) Db::one('SELECT cash_usdt FROM trade_bots WHERE id = ?', [$botId])['cash_usdt'];
+            }
             foreach (self::plan($side, $targets, $held, $cash, $prices, $rules, $free, (float) $bot['max_order_usdt']) as $i => $o) {
+                if ($maxOrders !== null && count($orders) >= $maxOrders) {
+                    return ['orders' => $orders, 'capped' => true];
+                }
                 $res = self::place($client, $bot, $o, "fs{$tag}{$side[0]}{$i}");
                 $orders[] = $res;
                 if ($res['ok']) {
@@ -414,6 +958,55 @@ final class TradeBots
             }
         }
         return ['orders' => $orders];
+    }
+
+    /** @return array<string,float> what the bot holds, by symbol */
+    private static function held(int $botId): array
+    {
+        $held = [];
+        foreach (Db::all('SELECT symbol, qty FROM bot_positions WHERE bot_id = ?', [$botId]) as $p) {
+            $held[(string) $p['symbol']] = (float) $p['qty'];
+        }
+        return $held;
+    }
+
+    /**
+     * Binance's trading rules of some symbols, kept for ten minutes in a file per network in this server's temporary
+     * folder (they change seldom; a wrong step only gets an order refused, which is recorded like any refusal). A
+     * static variable would not do: Apache's PHP forgets it after every request, and exchangeInfo weighs 20 of the
+     * IP's Binance budget, asked on every live rebalance. Two requests writing at once: the last one wins, both whole
+     * (written to a file of its own, then renamed).
+     * @param list<string> $symbols
+     * @return array<string,array<string,mixed>>
+     */
+    private static function rulesFor(Binance $client, string $network, array $symbols): array
+    {
+        $now = time();
+        $file = sys_get_temp_dir() . '/finsent_bn_rules_' . preg_replace('/[^a-z]/', '', $network) . '.json';
+        $kept = json_decode((string) @file_get_contents($file), true);
+        $kept = is_array($kept) ? $kept : [];
+        $out = [];
+        $missing = [];
+        foreach ($symbols as $sym) {
+            $hit = $kept[$sym] ?? null;
+            if (is_array($hit) && is_array($hit[0] ?? null) && (int) ($hit[1] ?? 0) > $now) {
+                $out[$sym] = $hit[0];
+            } else {
+                $missing[] = $sym;
+            }
+        }
+        if ($missing) {
+            foreach ($client->rules($missing) as $sym => $r) {
+                $kept[$sym] = [$r, $now + 600];
+                $out[$sym] = $r;
+            }
+            $kept = array_filter($kept, fn($h) => is_array($h) && (int) ($h[1] ?? 0) > $now);
+            $tmp = $file . '.' . getmypid() . '.tmp';
+            if (@file_put_contents($tmp, (string) json_encode($kept)) !== false) {
+                @rename($tmp, $file);
+            }
+        }
+        return $out;
     }
 
     /**

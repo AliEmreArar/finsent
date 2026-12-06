@@ -892,11 +892,11 @@ check('job door: answered before anybody is asked to sign in, by its token alone
     $door = strpos($index, "'/api/jobs/basket-follow'");
     eq($door !== false && $door < strpos($index, 'Auth::boot()'), true);                // before the sign-in check
     // each job's address, and nothing else, reaches its method of JobController
-    eq(preg_match("#\\\$jobs = \\['/api/jobs/basket-follow' => 'basketFollow', '/api/jobs/bots-plan' => 'botsPlan', '/api/jobs/bots-run' => 'botsRun'\\];\\s+if \\(isset\\(\\\$jobs\\[\\\$path\\]\\) && \\\$method === 'POST'\\) \\{\\s+try \\{\\s+Auth::checkOrigin\\(\\\$method\\);\\s+Http::json\\(JobController::\\{\\\$jobs\\[\\\$path\\]\\}\\(\\)\\);#", $index), 1);
+    eq(preg_match("#\\\$jobs = \\['/api/jobs/basket-follow' => 'basketFollow', '/api/jobs/bots-plan' => 'botsPlan', '/api/jobs/bots-run' => 'botsRun',\\s+'/api/jobs/live-plan' => 'livePlan', '/api/jobs/live-run' => 'liveRun'\\];\\s+if \\(isset\\(\\\$jobs\\[\\\$path\\]\\) && \\\$method === 'POST'\\) \\{\\s+try \\{\\s+Auth::checkOrigin\\(\\\$method\\);\\s+Http::json\\(JobController::\\{\\\$jobs\\[\\\$path\\]\\}\\(\\)\\);#", $index), 1);
     foreach (\FinSent\Routes::build()->routes() as $r) {
         eq(str_starts_with($r['pattern'], '/api/jobs'), false, $r['pattern']);          // a session does not reach it through the router either
     }
-    foreach (['basketFollow' => 'basket-follow', 'botsPlan' => 'bots-plan', 'botsRun' => 'bots-run'] as $fn => $purpose) {
+    foreach (['basketFollow' => 'basket-follow', 'botsPlan' => 'bots-plan', 'botsRun' => 'bots-run', 'livePlan' => 'live-plan', 'liveRun' => 'live-run'] as $fn => $purpose) {
         $m = new \ReflectionMethod(\FinSent\Controllers\JobController::class, $fn);
         $body = implode('', array_slice(file((string) $m->getFileName()), $m->getStartLine() - 1, $m->getEndLine() - $m->getStartLine() + 1));
         eq(preg_match("/^\\s*JobToken::redeem\\('$purpose',/m", $body), 1, $fn);        // the token, for this job only, before anything else
@@ -1137,6 +1137,128 @@ check('bots: keys that may not be kept, weights, and the orders that bring a bot
     $routes = array_column(\FinSent\Routes::build()->routes(), null, 'pattern');
     eq($routes['/api/exchange']['shared'], false);
     eq(isset($routes['/api/jobs/bots-run']), false);                                  // answered before the router, with its token
+});
+
+check('live and AI bots: intervals, weights, stop-loss, prompts, candle times, columns', function (): void {
+    $T = \FinSent\Services\TradeBots::class;
+    // candle lengths: a strategy down to one second, Grok from five minutes; a daily bot only on days
+    foreach (['1s', '1m', '3m', '5m', '15m', '30m', '1h', '4h'] as $i) {
+        eq($T::intervalAllowed('live', $i), true, $i);
+    }
+    eq([$T::intervalAllowed('live', '1d'), $T::intervalAllowed('live', '2m'), $T::intervalAllowed('live', null)], [false, false, false]);
+    eq([$T::intervalAllowed('ai', '5m'), $T::intervalAllowed('ai', '4h'), $T::intervalAllowed('ai', '1m'), $T::intervalAllowed('ai', '1s')], [true, true, false, false]);
+    eq([$T::intervalAllowed('daily', null), $T::intervalAllowed('daily', '1m'), $T::intervalAllowed('x', '1m')], [true, false, false]);
+    // the same weights, within a tenth of a percent; a missing coin weighs 0
+    eq($T::targetsEqual(['BTCUSDT' => 0.5], ['BTCUSDT' => 0.5004]), true);
+    eq($T::targetsEqual(['BTCUSDT' => 0.5], ['BTCUSDT' => 0.502]), false);
+    eq($T::targetsEqual(['BTCUSDT' => 0.5], ['BTCUSDT' => 0.5, 'ETHUSDT' => 0.0]), true);
+    eq($T::targetsEqual([], ['ETHUSDT' => 0.2]), false);
+    eq($T::targetsEqual([], []), true);
+    // the stop-loss: below the budget less its percent; none set, none hit
+    eq($T::stopHit(89.9, 100, 10), true);
+    eq($T::stopHit(90.0, 100, 10), false);
+    eq($T::stopHit(10, 100, null), false);
+    eq($T::stopHit(10, 100, 0), false);
+    eq(round($T::valueOf(40, ['BTCUSDT' => 0.001, 'XUSDT' => 5], ['BTCUSDT' => 50000.0]), 6), 90.0);   // a coin without a price counts 0
+    // the strategy text of an AI bot
+    eq($T::cleanPrompt("  RSI 30'un altına inince al,\r\n\r\n\r\n\r\n70'in üstünde sat.\x07  "), "RSI 30'un altına inince al,\n\n70'in üstünde sat.");
+    eq($T::cleanPrompt('kısa'), null);
+    eq($T::cleanPrompt(str_repeat('a', 4001)), null);
+    eq($T::cleanPrompt(str_repeat('ş', 4000)) !== null, true);                          // letters, not bytes
+    eq($T::cleanPrompt(['x']), null);
+    // candle open times: the host's ISO form, the database's form and back
+    $now = strtotime('2026-12-06 10:20:00 UTC');
+    eq($T::parseBarAt('2026-12-06T10:15:00Z', $now), '2026-12-06 10:15:00.000');
+    eq($T::parseBarAt('2026-12-06T10:15:00.5Z', $now), '2026-12-06 10:15:00.500');
+    eq($T::parseBarAt('2026-12-06T10:22:00Z', $now), '2026-12-06 10:22:00.000');       // two minutes of clock difference
+    eq($T::parseBarAt('2026-12-06T10:30:00Z', $now), null);                            // too far ahead: it would hold back every later bar
+    foreach (['2026-12-06 10:15:00', '2026-12-06T10:15:00+03:00', '2026-13-06T10:15:00Z', '2026-02-30T10:15:00Z', 1765016100, null] as $bad) {
+        eq($T::parseBarAt($bad, $now), null, var_export($bad, true));
+    }
+    eq($T::isoOf('2026-12-06 10:15:00.000'), '2026-12-06T10:15:00Z');
+    eq($T::isoOf('2026-12-06 10:15:00.250'), '2026-12-06T10:15:00.250Z');
+    eq($T::isoOf('2026-12-06 10:15:00'), '2026-12-06T10:15:00Z');
+    eq($T::isoOf(null), null);
+    // text order is time order in the database's form (what liveRun compares with the bot's last bar)
+    eq($T::parseBarAt('2026-12-06T10:15:01Z', $now) > $T::parseBarAt('2026-12-06T10:15:00.999Z', $now), true);
+    // the engine takes a live bot's bars as they are
+    $c = $T::liveConfig(['timeframe' => '1w', 'commissionBps' => 7]);
+    eq([$c['timeframe'], $c['startDate'], $c['commissionBps']], ['1d', null, 7.0]);
+    // a table made before the live bots gets only its missing columns
+    eq(array_keys($T::missingColumns(['id', 'mode', 'bar_interval', 'prompt', 'news', 'stop_loss_pct', 'max_trades_day', 'last_bar_at', 'last_targets'])), ['last_trade_at', 'last_reason']);
+    eq(count($T::missingColumns([])), 10);
+    // the daily path never takes a live or AI bot
+    $src = (string) file_get_contents((string) (new \ReflectionClass($T))->getFileName());
+    eq(substr_count($src, "b.`mode` = 'daily'"), 2);
+    // a stop the host asks for is confirmed with this copy's prices or nothing is traded; a stop these prices see is
+    // taken whatever the host sent
+    eq([$T::liveAction(true, false), $T::liveAction(true, true), $T::liveAction(false, true), $T::liveAction(false, false)],
+       ['skip', 'stop', 'stop', 'trade']);
+    eq(str_contains($src, "if (\$action === 'skip') {"), true);
+    eq(strpos($src, "if (\$action === 'skip') {") < strpos($src, "\$tickId = self::tick(\$botId, \$bar, \$targets, 'running', \$reason);"), true);   // before the bar is taken
+    eq(str_contains($src, "if (\$stop) {\n            // A stop result sells everything or nothing."), true);
+    // one rebalance of a bot at a time: the lease lasts until release(), also around the page's "sell all"
+    eq(str_contains($src, "return self::liveTrade(\$bot, \$bar, \$targets, \$reason, \$stop, \$pct, \$max, \$left);\n        } finally {\n            self::release(\$botId);"), true);
+    $xsrc = (string) file_get_contents((string) (new \ReflectionClass(\FinSent\Controllers\ExchangeController::class))->getFileName());
+    eq(str_contains($xsrc, "if (!TradeBots::lease((int) \$bot['id'], false)) {"), true);
+    // the day's count is checked order by order inside a rebalance, not only before it
+    eq(str_contains($src, "if (\$maxOrders !== null && count(\$orders) >= \$maxOrders) {"), true);
+});
+
+check('live and AI bots: the new-bot form is checked before anything is kept', function (): void {
+    $X = \FinSent\Controllers\ExchangeController::class;
+    eq($X::pairs(' btc, ETHUSDT;btc 1000pepe x-y'), ['BTCUSDT', 'ETHUSDT', '1000PEPEUSDT']);
+    eq($X::pairs(['sol', 5, 'SOLUSDT']), ['SOLUSDT']);
+    eq($X::pairs(null), []);
+    eq($X::pairs(['BTCUSDT', 'THYAO', 'ethusdt'], false), ['BTCUSDT', 'ETHUSDT']);
+    eq($X::missingPairs(['BTCUSDT', 'FOOUSDT'], ['BTC', 'ETH']), ['FOOUSDT']);
+    $strat = ['id' => 7, 'name' => 'RSI', 'config' => json_encode(['symbols' => ['BTCUSDT', 'ETHUSDT', 'THYAO'], 'timeframe' => '1d'])];
+    $base = ['budget_usdt' => 100, 'max_order_usdt' => 50];
+    // daily: as before
+    $d = $X::botInput($base, $strat, 0, 0);
+    eq([$d['mode'], $d['interval'], $d['symbols'], $d['max_trades_day'], $d['stop_loss_pct']], ['daily', null, ['BTCUSDT', 'ETHUSDT'], 100, null]);
+    throwsHttp(fn() => $X::botInput($base, ['config' => json_encode(['symbols' => ['BTCUSDT'], 'timeframe' => '1w'])] + $strat, 0, 0), 400);
+    throwsHttp(fn() => $X::botInput($base, null, 0, 0), 404);
+    throwsHttp(fn() => $X::botInput($base, $strat, 5, 0), 400);                         // five bots in all
+    throwsHttp(fn() => $X::botInput($base + ['mode' => 'weekly'], $strat, 0, 0), 400);
+    // live: the strategy's coins unless others are given; one of the intervals
+    $l = $X::botInput($base + ['mode' => 'live', 'interval' => '1m', 'stop_loss_pct' => '15', 'max_trades_day' => 300], $strat, 0, 0);
+    eq([$l['mode'], $l['interval'], $l['symbols'], $l['stop_loss_pct'], $l['max_trades_day'], $l['name']], ['live', '1m', ['BTCUSDT', 'ETHUSDT'], 15.0, 300, 'RSI']);
+    eq($X::botInput($base + ['mode' => 'live', 'interval' => '1s', 'symbols' => 'sol,doge'], $strat, 0, 0)['symbols'], ['SOLUSDT', 'DOGEUSDT']);
+    eq($X::botInput($base + ['mode' => 'live', 'interval' => '5m'], ['config' => json_encode(['symbols' => ['BTCUSDT'], 'timeframe' => '1w'])] + $strat, 0, 0)['interval'], '5m');
+    throwsHttp(fn() => $X::botInput($base + ['mode' => 'live', 'interval' => '2m'], $strat, 0, 0), 400);
+    throwsHttp(fn() => $X::botInput($base + ['mode' => 'live', 'interval' => '1m', 'symbols' => array_map(fn($i) => "C{$i}XUSDT", range(1, 11))], $strat, 0, 0), 400);
+    throwsHttp(fn() => $X::botInput($base + ['mode' => 'live', 'interval' => '1m', 'stop_loss_pct' => 95], $strat, 0, 0), 400);
+    throwsHttp(fn() => $X::botInput($base + ['mode' => 'live', 'interval' => '1m', 'stop_loss_pct' => 'x'], $strat, 0, 0), 400);
+    throwsHttp(fn() => $X::botInput($base + ['mode' => 'live', 'interval' => '1m', 'max_trades_day' => 0], $strat, 0, 0), 400);
+    throwsHttp(fn() => $X::botInput($base + ['mode' => 'live', 'interval' => '1m', 'max_trades_day' => 2.5], $strat, 0, 0), 400);
+    // AI: words, at most five coins, five minutes and up, at most two such bots
+    $prompt = 'Fiyat 20 günlük ortalamanın üstündeyse ve RSI 70 altındaysa al; ortalamanın altına inerse sat.';
+    $a = $X::botInput($base + ['mode' => 'ai', 'interval' => '15m', 'symbols' => ['BTC', 'ETH'], 'prompt' => $prompt, 'news' => true], null, 1, 1);
+    eq([$a['mode'], $a['interval'], $a['symbols'], $a['news'], $a['prompt']], ['ai', '15m', ['BTCUSDT', 'ETHUSDT'], true, $prompt]);
+    eq(str_starts_with($a['name'], 'Grok · Fiyat 20'), true);
+    eq(mb_strlen($a['name']) <= 56, true);
+    eq($X::botInput($base + ['mode' => 'ai', 'interval' => '1h', 'symbols' => 'BTC', 'prompt' => $prompt, 'name' => '  Trend  botu '], null, 0, 0)['name'], 'Trend botu');
+    eq($X::botInput($base + ['mode' => 'live', 'interval' => '1m', 'news' => true], $strat, 0, 0)['news'], false);   // news is for Grok only
+    throwsHttp(fn() => $X::botInput($base + ['mode' => 'ai', 'interval' => '15m', 'symbols' => ['BTC'], 'prompt' => $prompt], null, 2, 2), 400);
+    throwsHttp(fn() => $X::botInput($base + ['mode' => 'ai', 'interval' => '1m', 'symbols' => ['BTC'], 'prompt' => $prompt], null, 0, 0), 400);
+    throwsHttp(fn() => $X::botInput($base + ['mode' => 'ai', 'interval' => '15m', 'symbols' => ['BTC'], 'prompt' => 'al sat'], null, 0, 0), 400);
+    throwsHttp(fn() => $X::botInput($base + ['mode' => 'ai', 'interval' => '15m', 'symbols' => [], 'prompt' => $prompt], null, 0, 0), 400);
+    throwsHttp(fn() => $X::botInput($base + ['mode' => 'ai', 'interval' => '15m', 'symbols' => ['A1', 'B1', 'C1', 'D1', 'E1', 'F1'], 'prompt' => $prompt], null, 0, 0), 400);
+    // money: at least 20 USDT, an order between 5 USDT and the budget
+    throwsHttp(fn() => $X::botInput(['budget_usdt' => 19, 'mode' => 'live', 'interval' => '1m'], $strat, 0, 0), 400);
+    throwsHttp(fn() => $X::botInput(['budget_usdt' => 100, 'max_order_usdt' => 101, 'mode' => 'live', 'interval' => '1m'], $strat, 0, 0), 400);
+    eq($X::botInput(['budget_usdt' => 100, 'mode' => 'live', 'interval' => '1m'], $strat, 0, 0)['max_order'], 100.0);
+    // the live engine's heartbeat: alive when younger than three minutes
+    $hb = json_encode(['at' => '2026-12-06T10:15:00Z', 'bots' => 3, 'streams' => 4, 'workers' => 2]);
+    eq($X::engineState($hb, 30), ['alive' => true, 'at' => '2026-12-06T10:15:00Z', 'bots' => 3, 'streams' => 4]);
+    eq($X::engineState($hb, 200)['alive'], false);
+    eq($X::engineState(null, null), ['alive' => false, 'at' => null, 'bots' => 0, 'streams' => 0]);
+    eq($X::engineState('garbage', 10)['alive'], false);
+    eq($X::engineState('{"at":"2026-12-06T10:15:00Z","bots":3,"streams":4,"stopped":true}', 10)['alive'], false);
+    eq($X::engineState('{"at":"2026-12-06T10:15:00Z","bots":0,"streams":0,"off":true}', 10)['alive'], false);
+    $routes = array_column(\FinSent\Routes::build()->routes(), null, 'pattern');
+    eq(isset($routes['/api/jobs/live-run']) || isset($routes['/api/jobs/live-plan']), false);
 });
 
 echo "\n$passed passed, $failed failed\n";

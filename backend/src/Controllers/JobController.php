@@ -51,4 +51,27 @@ final class JobController
         $body = Http::body();
         return Auth::sealed(fn() => TradeBots::runAll($body));
     }
+
+    /**
+     * POST /api/jobs/live-plan: the live and AI bots the host's daemon should run (asked once a minute). Strategy code,
+     * the person's strategy text and each bot's own money and coins; nothing of anybody's keys or who they are.
+     * @return array<string,mixed>
+     */
+    public static function livePlan(): array
+    {
+        JobToken::redeem('live-plan', (string) ($_SERVER['HTTP_X_FINSENT_JOB'] ?? ''), AccessController::client()['ip']);
+        return Auth::sealed(fn() => TradeBots::livePlan());
+    }
+
+    /**
+     * POST /api/jobs/live-run {results: [{bot, bar_at, ok, targets | error, reason?, stop?}]}: a bar has closed and a bot's
+     * weights changed; it is brought to them on Binance after this copy's own checks.
+     * @return array<string,mixed> per bot: status and the number of orders
+     */
+    public static function liveRun(): array
+    {
+        JobToken::redeem('live-run', (string) ($_SERVER['HTTP_X_FINSENT_JOB'] ?? ''), AccessController::client()['ip']);
+        $body = Http::body();
+        return Auth::sealed(fn() => TradeBots::liveRun($body));
+    }
 }

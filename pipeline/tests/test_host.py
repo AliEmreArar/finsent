@@ -463,7 +463,7 @@ def test_metals_have_their_own_slot_after_new_yorks_midnight_and_the_index_comes
 
     cron = (Path(__file__).resolve().parents[2] / "scripts" / "server" / "crontab.txt").read_text(encoding="utf-8")
     lines = [re.split(r"\s+", l.strip()) for l in cron.splitlines() if l.strip() and not l.startswith("#")]
-    jobs_in_cron = {l[6] for l in lines}
+    jobs_in_cron = {l[6] for l in lines} - {"bots-live"}                                   # the live bots' daemon (host_live.py), not a host job
     assert jobs_in_cron == set(host.JOBS) - {"bootstrap"}                                   # every job has its line; bootstrap is run by hand
     slot = {l[6]: l for l in lines if len(l) == 7}                                          # the once-a-day lines without an option
     minute, hour, dow = int(slot["daily-instrument"][0]), int(slot["daily-instrument"][1]), slot["daily-instrument"][4]

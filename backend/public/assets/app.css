@@ -895,3 +895,15 @@ table.tbl.flat td.wrap { white-space: normal; min-width: 160px; }
 .bn-act .btn + .btn { margin-left: 4px; }
 .bn-pct { display: flex; gap: 6px; }
 #bn-info:empty { display: none; }
+.bn-form [hidden] { display: none !important; }
+.bn-form .bn-wide { flex-basis: 100%; }
+.bn-form .sym-input { min-height: 38px; }
+.bn-mode { flex-wrap: wrap; }
+.bn-engine { margin: 2px 0 0; }
+.bn-engine.muted { color: var(--muted); }
+.bn-reason { border-left: 2px solid var(--accent-soft); padding-left: 8px; white-space: pre-wrap; }
+.bn-prompt summary, .bn-ticks summary { cursor: pointer; color: var(--accent-text); }
+.bn-prompt .wrap { white-space: pre-wrap; margin: 4px 0; }
+.bn-ticks .tbl { margin-top: 6px; }
+.bn-ticks .tbl td, .bn-ticks .tbl th { padding: 3px 6px; }
+#bn-fee { margin: 0; font-size: 12px; }

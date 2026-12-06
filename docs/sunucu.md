@@ -101,6 +101,7 @@ Saatler İstanbul saatidir. Her iş `scripts/server/finsent-job.sh <iş>` ile ç
 | `evening` | Hafta içi 19:10 (ikinci deneme 21:30) | Günün tam KAP geçişi, formasyonlar, aracı kurum dağılımı, X (keşif + ilk 5 hisseyi okuma), günün özeti | Bir sürüm (bekleyenler dahil), ardından ısıtma |
 | `follow` | Hafta içi 20:15 | Model sepetini izleyen sanal portföyleri kopyada sepete getirir (tek kullanımlık anahtarla) | Yok |
 | `bots` | Her gün 03:50, 10:50 | Binance botları: kopyadan işleri alır, stratejileri ağsız, sırsız ve dosya erişimsiz bir korumalı alanda (`unshare --net` + Node `--permission`) çalıştırır, yalnızca hedef ağırlıkları kopyaya geri verir; emirleri kopya verir | Yok |
+| `bots-live` | Her dakika başlatılır, durdurulana kadar çalışır | Canlı botlar (1 saniyeden 4 saate mumlar, Grok'un karar verdiği yapay zekâ botları): Binance'in herkese açık mumlarını websocket'ten izler, her kapanan mumda stratejiyi bot başına ayrı, kalıcı bir korumalı süreçte (`runner.js --serve`) ya da Grok'la değerlendirir; ağırlıklar değişince kopyaya gönderir, emirleri kopya verir. Ayrıntı ve durdurma aşağıda | Yok |
 | `funds-reports` | Salı–cumartesi 00:30 | KAP'taki yeni fon portföy raporları, OCR, saklama, fon ve ay başına ekleyerek yükleme | Borç bırakır |
 | `daily-world` | Her gün 03:20 | Kripto ve ABD'nin bir önceki günü | Bir sürüm (bekleyenler dahil), ısıtma |
 | `daily-instrument` | Salı–cumartesi 08:35 | Madenlerin ve dövizin bir önceki günü | Borç bırakır |
@@ -140,6 +141,26 @@ Bilmen gerekenler:
   (`live-*`, `daily-*`, `research`, `research-weekly`, `gold`, `watch`); `kap-now`, `evening`,
   `morning`, `x-now`, `funds-*`, `follow` ve `bots` "atlandı" yazıp çıkar. `.env`'de
   `FINSENT_LOCAL_ALL_JOBS=1` hepsini çalıştırır.
+- **Canlı botlar (`bots-live`).** Bir iş değil, sürekli çalışan bir süreçtir (`pipeline/finsent/host_live.py`).
+  Cron her dakika başlatmayı dener; çalışırken bu sessizce hiçbir şey yapmaz (tek kopya), çökerse ya da makine
+  yeniden açılırsa en çok bir dakikada geri gelir. Süre sınırı yoktur; kendi kaydını 4 MB'ta döndürür
+  (`~/finsent-data/logs/bots-live.log`). Yalnızca bulut hedefinde çalışır (kopyayı sürer). Dakikada bir kopyadan
+  planı ister (bedava Render hizmetini de uyanık tutar) ve kopyanın veritabanına `app_settings['bots_live']`
+  kalp atışını yazar; uygulamanın Binance sayfası "motor çalışıyor" bilgisini oradan okur.
+  - **Durum:** `tail ~/finsent-data/logs/bots-live.log`; `pgrep -af "finsent.cli bots-live"`; işçi süreçleri
+    `pgrep -af "runner.js --serve"` (bot başına bir tane). Kuru deneme: `env.sh` okunmuş kabukta
+    `cd pipeline && .venv/bin/python -m finsent.cli bots-live --once-plan` (planı bir kez sorar, sayıları yazar;
+    hiçbir şey çalışmaz, işlem yapılmaz).
+  - **Durdurma:** kalıcı olarak `touch ~/finsent-data/bots-live.off` (çalışan süreç bir dakika içinde temizce
+    çıkar, cron yeniden başlatmaz; geri açmak için dosyayı sil). Hemen durdurmak için ayrıca
+    `pkill -TERM -f "finsent.cli bots-live"` (yalnız bu komut bir dakika sonra yeniden başlatılır). Kopyadan
+    (sunucuya girmeden) beklemeye almak için veritabanında `app_settings['bots_live_off'] = '1'`: süreç çalışır ama
+    akış, işçi ve işlem yoktur; kalp atışı "off" der.
+  - **Grok botları:** bot başına UTC günde en çok `FINSENT_AI_BOT_DAILY_CALLS` (varsayılan 300) çağrı (sayaç
+    `~/finsent-data/status/ai-bot-calls.json`), çağrı başına 60 saniye, en kısa mum 5 dakika. Haber izni olan bot
+    saatte en çok bir kez web ve X'te arar (`FINSENT_AI_BOT_NEWS_MINUTES`). Model `XAI_MODEL`
+    (`FINSENT_AI_BOT_MODEL` ile ayrıca seçilebilir).
+  - Kod botları `unshare --user --net` olmadan hiç çalışmaz (günlük `bots` işiyle aynı korumalı alan, 160 MB bellek).
 - **X harcaması.** Zamanlanmış X işleri ve sayfadaki "Şimdi ara" düğmesi günlük ortak bir dolar
   sınırını paylaşır (`FINSENT_SOCIAL_DAILY_USD`, varsayılan 3; misafirler en çok yarısını
   kullanır). Harcama `social_spend` tablosunda tutulur.
@@ -190,6 +211,7 @@ artık gerekmiyor; kopyalanırsa daha eski aylar da buradan yeniden kurulabilir.
 | `kap-now`, yeni bildirim yokken | 2 saniye, model çağrısı yok | |
 | X'te konuşulanlar (`social-now`) | 2 hisse için 169 saniye, 0,485 dolar | Hisse başına yaklaşık 0,24 dolar; **10 hisse için günde yaklaşık 2,4 dolar, bu rakam 2 hisseden uzatıldı** |
 | Günün özeti (`brief-now`) | 65 saniye, 0,14 dolar | Günde bir |
+| Grok botu (`bots-live`) | **Ölçülmedi.** Bir çağrının girdisi 5 coinle yaklaşık 16 bin karakter (5–6 bin belirteç), tek coinle yaklaşık 4 bin karakter | 15 dakikalık bot günde 96, 5 dakikalık bot 288 çağrı yapar (üst sınır 300); haber araması ayrıca X gönderisi başına ücretlidir |
 
 Yani bir işlem günü kabaca 2,5–3 dolar; en büyük kalem X araması. Azaltmak için `.env`'de
 `FINSENT_SOCIAL_TOP_N` (varsayılan 10) düşürülür. Asistanın harcaması ayrıdır ve kullanıma
@@ -229,6 +251,9 @@ Hepsi `.env`'de, hepsinin çalışan bir varsayılanı var (`.env.example` açı
 | `FINSENT_KAP_MARK_MINUTES` | `60` | `kap-now` iki veri sürümü arasında en az kaç dakika bekler |
 | `FINSENT_SOCIAL_TOP_N`, `FINSENT_SOCIAL_SYMBOLS` | `10`, boş | Akşam X araması kaç hisse için / hangi hisseler için |
 | `FINSENT_LLM_EFFORT` | `low` | Grok'un yapılandırılmış metinlerinde düşünme düzeyi |
+| `FINSENT_AI_BOT_DAILY_CALLS` | `300` | Bir Grok botunun UTC günde en çok kaç çağrı yapacağı |
+| `FINSENT_AI_BOT_NEWS_MINUTES` | `60` | Haber izni olan Grok botunun iki arama arasında en az kaç dakika bekleyeceği |
+| `FINSENT_AI_BOT_MODEL` | `XAI_MODEL` | Grok botlarının modeli |
 
 `.env` düz metin olarak (ANAHTAR=DEĞER) okunur, kabuk kodu olarak çalıştırılmaz; değerin
 çevresindeki tırnaklar atılır. `MYSQL_HOST`, `MYSQL_TLS`, `FINSENT_LAKE_DIR`, `FINSENT_TARGET` gibi

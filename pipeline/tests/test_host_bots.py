@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from datetime import datetime
 
 import pytest
@@ -85,7 +86,7 @@ const strategy = {
 
 @pytest.fixture(scope="module")
 def sandbox_cmd():
-    cmd, why = hb.sandbox()
+    cmd, why = hb.contained(*hb.sandbox())
     if cmd is None:
         pytest.skip(f"no sandbox on this machine: {why}")
     return cmd
@@ -128,3 +129,22 @@ def test_a_strategy_that_never_ends_is_stopped(sandbox_cmd):
     loop = "const strategy = { name: 'x', params: {}, indicators() { return {}; }, onBar() { for (;;) {} } };"
     out, err = hb.run_strategy(_job(loop), sandbox_cmd, timeout=8)
     assert (out is None and "did not finish" in err) or (out and not out["ok"])
+
+
+def test_the_daily_sandbox_sees_no_socket_file(sandbox_cmd, tmp_path):
+    import socket
+
+    # a listening socket file under /tmp, as an ssh agent's: the mount namespace hides it (ENOENT), the network
+    # namespace alone would not
+    path = str(tmp_path / "agent.sock")
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(path)
+    srv.listen(1)
+    probe = ("const s=require('net').connect({path:%s},()=>{console.log('CONNECTED');process.exit(0)});"
+             "s.on('error',e=>{console.log(e.code);process.exit(0)})") % json.dumps(path)
+    i = next(n for n, c in enumerate(sandbox_cmd) if c.endswith("runner.js"))
+    try:
+        p = subprocess.run(sandbox_cmd[:i] + ["-e", probe], capture_output=True, text=True, timeout=20, env={"PATH": "/usr/bin:/bin"}, cwd="/")
+    finally:
+        srv.close()
+    assert p.stdout.strip() == "ENOENT", (p.stdout, p.stderr)

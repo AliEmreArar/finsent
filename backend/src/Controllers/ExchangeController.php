@@ -54,8 +54,9 @@ final class ExchangeController
             'created_at' => $k['created_at'], 'checked_at' => $k['checked_at']],
             Db::all('SELECT id, network, key_hint, permissions, created_at, checked_at FROM exchange_keys WHERE owner = ? ORDER BY network', [$owner]));
         $bots = Db::all('SELECT b.id, b.key_id, b.strategy_id, b.name, b.symbols, b.budget_usdt, b.cash_usdt, b.max_order_usdt, b.status, b.last_as_of,
-                                b.last_status, b.last_run_at, b.created_at, k.network, s.name AS strategy_name
-                           FROM trade_bots b JOIN exchange_keys k ON k.id = b.key_id LEFT JOIN strategies s ON s.id = b.strategy_id
+                                b.last_status, b.last_run_at, b.created_at, b.`mode`, b.bar_interval, b.prompt, b.news, b.stop_loss_pct, b.max_trades_day,
+                                b.last_bar_at, b.last_reason, k.network, s.name AS strategy_name
+                           FROM trade_bots b JOIN exchange_keys k ON k.id = b.key_id LEFT JOIN strategies s ON s.id = b.strategy_id AND s.owner = b.owner
                           WHERE b.owner = ? AND b.status <> ? ORDER BY b.id', [$owner, 'deleted']);
         $ids = array_map(fn($b) => (int) $b['id'], $bots);
         $pos = $ids ? Db::all('SELECT bot_id, symbol, qty, cost_usdt FROM bot_positions WHERE bot_id IN (' . implode(',', $ids) . ')') : [];
@@ -66,14 +67,84 @@ final class ExchangeController
             foreach (['budget_usdt', 'cash_usdt', 'max_order_usdt'] as $k) {
                 $b[$k] = (float) $b[$k];
             }
-            $sig = Db::one('SELECT as_of, targets, status FROM bot_signals WHERE bot_id = ? ORDER BY as_of DESC LIMIT 1', [(int) $b['id']]);
-            $b['last_signal'] = $sig ? ['as_of' => $sig['as_of'], 'targets' => json_decode((string) $sig['targets'], true), 'status' => $sig['status']] : null;
+            $b['interval'] = $b['bar_interval'];
+            unset($b['bar_interval']);
+            $b['news'] = (int) $b['news'] === 1;
+            $b['stop_loss_pct'] = $b['stop_loss_pct'] !== null ? (float) $b['stop_loss_pct'] : null;
+            $b['max_trades_day'] = (int) $b['max_trades_day'];
+            $b['last_bar_at'] = TradeBots::isoOf($b['last_bar_at']);
+            if ($b['mode'] === 'daily') {
+                $sig = Db::one('SELECT as_of, targets, status FROM bot_signals WHERE bot_id = ? ORDER BY as_of DESC LIMIT 1', [(int) $b['id']]);
+                $b['last_signal'] = $sig ? ['as_of' => $sig['as_of'], 'targets' => json_decode((string) $sig['targets'], true), 'status' => $sig['status']] : null;
+                $b['ticks'] = [];
+            } else {
+                $b['last_signal'] = null;
+                $b['ticks'] = array_map(fn($t) => ['bar_at' => TradeBots::isoOf($t['bar_at']), 'targets' => json_decode((string) $t['targets'], true) ?: new \stdClass(),
+                    'status' => $t['status'], 'reason' => $t['reason'], 'orders' => self::tickOrders($t['result']), 'error' => self::tickError($t['result'])],
+                    Db::all('SELECT bar_at, targets, status, reason, result FROM bot_ticks WHERE bot_id = ? ORDER BY id DESC LIMIT 10', [(int) $b['id']]));
+            }
         }
         unset($b);
         $orders = Db::all('SELECT id, network, bot_id, symbol, side, qty, quote_usdt, price, status, note, created_at FROM exchange_orders
                             WHERE owner = ? ORDER BY id DESC LIMIT 50', [$owner]);
-        return ['vault' => Vault::enabled(), 'keys' => $keys, 'bots' => $bots, 'orders' => $orders,
-                'limits' => ['bots' => TradeBots::MAX_BOTS, 'symbols' => TradeBots::MAX_SYMBOLS, 'min_budget' => TradeBots::MIN_BUDGET]];
+        return ['vault' => Vault::enabled(), 'keys' => $keys, 'bots' => $bots, 'orders' => $orders, 'engine' => self::engine(),
+                'limits' => ['bots' => TradeBots::MAX_BOTS, 'symbols' => TradeBots::MAX_SYMBOLS, 'min_budget' => TradeBots::MIN_BUDGET,
+                             'ai_bots' => TradeBots::MAX_AI_BOTS, 'ai_symbols' => TradeBots::MAX_AI_SYMBOLS,
+                             'live_intervals' => TradeBots::LIVE_INTERVALS, 'ai_intervals' => TradeBots::AI_INTERVALS,
+                             'max_trades_day' => TradeBots::DEFAULT_MAX_TRADES]];
+    }
+
+    /** How many orders a tick's result placed (its orders that went through). */
+    private static function tickOrders(?string $result): int
+    {
+        $r = $result !== null ? json_decode($result, true) : null;
+        return is_array($r['orders'] ?? null) ? count(array_filter($r['orders'], fn($o) => !empty($o['ok']))) : 0;
+    }
+
+    private static function tickError(?string $result): ?string
+    {
+        $r = $result !== null ? json_decode($result, true) : null;
+        if (is_string($r['error'] ?? null)) {
+            return $r['error'];
+        }
+        foreach (is_array($r['orders'] ?? null) ? $r['orders'] : [] as $o) {
+            if (empty($o['ok']) && is_string($o['error'] ?? null)) {
+                return $o['error'];
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Whether the host's live daemon is running: it writes app_settings.bots_live once a minute ({at, bots, streams,
+     * workers, errors_last_hour, version}). Its age is measured with the database's own clock (updated_at), so the
+     * two machines' clocks do not matter.
+     * @return array{alive:bool, at:?string, bots:int, streams:int}
+     */
+    private static function engine(): array
+    {
+        try {
+            $row = Db::one('SELECT v, TIMESTAMPDIFF(SECOND, updated_at, NOW()) AS age FROM app_settings WHERE k = ?', ['bots_live']);
+        } catch (\PDOException) {
+            $row = null;
+        }
+        return self::engineState($row ? (string) $row['v'] : null, $row ? (int) $row['age'] : null);
+    }
+
+    /**
+     * The heartbeat as the page gets it (pure; tested): alive when it is younger than three minutes. The daemon writes a
+     * last heartbeat with "stopped" when it shuts down and says "off" while the kill switch keeps it idle: neither trades,
+     * so neither is alive, however fresh the row.
+     * @return array{alive:bool, at:?string, bots:int, streams:int}
+     */
+    public static function engineState(?string $json, ?int $ageSeconds): array
+    {
+        $h = $json !== null ? json_decode($json, true) : null;
+        $h = is_array($h) ? $h : [];
+        return ['alive' => $ageSeconds !== null && $ageSeconds >= -60 && $ageSeconds < 180 && $h !== []
+                           && empty($h['stopped']) && empty($h['off']),
+                'at' => is_string($h['at'] ?? null) ? mb_substr($h['at'], 0, 40) : null,
+                'bots' => (int) ($h['bots'] ?? 0), 'streams' => (int) ($h['streams'] ?? 0)];
     }
 
     /** POST /api/exchange/keys {network, api_key, api_secret}: checked with Binance, then kept encrypted. */
@@ -253,7 +324,14 @@ final class ExchangeController
     }
 
     // ------------------------------------------------------------------ bots
-    /** POST /api/exchange/bots {network, strategy_id, budget_usdt, max_order_usdt}: a saved strategy starts trading. */
+    /**
+     * POST /api/exchange/bots: a bot starts trading.
+     *   {network, mode: "daily", strategy_id, budget_usdt, max_order_usdt}: a saved strategy, once a day (as before);
+     *   {network, mode: "live", strategy_id, interval, symbols?, ...}: the strategy on 1s..4h candles (symbols default to
+     *     the strategy's own);
+     *   {network, mode: "ai", prompt, symbols, interval, news?, name?, ...}: Grok decides from the person's words.
+     * All take stop_loss_pct (1..90, optional), max_trades_day (1..1000, default 100) and confirm_live on the live network.
+     */
     public static function createBot(): array
     {
         TradeBots::ensureTables();
@@ -261,38 +339,158 @@ final class ExchangeController
         $b = Http::body();
         $owner = Auth::owner();
         $row = self::keyRow(self::network($b['network'] ?? ''));
-        $strategy = Db::one('SELECT id, name, config FROM strategies WHERE id = ? AND owner = ?', [(int) ($b['strategy_id'] ?? 0), $owner]);
-        if (!$strategy) {
-            throw new HttpError(404, 'Strateji bulunamadı: önce Strateji Laboratuvarı\'nda kaydet.');
+        $mode = (string) ($b['mode'] ?? 'daily');
+        $strategy = $mode === 'ai' ? null
+            : Db::one('SELECT id, name, config FROM strategies WHERE id = ? AND owner = ?', [(int) ($b['strategy_id'] ?? 0), $owner]);
+        $counts = Db::one("SELECT COUNT(*) AS n, COALESCE(SUM(`mode` = 'ai'), 0) AS ai FROM trade_bots WHERE owner = ? AND status IN ('active','paused')", [$owner]);
+        $in = self::botInput($b, $strategy, (int) $counts['n'], (int) $counts['ai']);
+        if ($row['network'] === 'live' && empty($b['confirm_live'])) {
+            throw new HttpError(400, 'Gerçek hesapta bot açmak için onay kutusunu işaretle.');
         }
-        $cfg = json_decode((string) $strategy['config'], true) ?: [];
-        $symbols = array_values(array_unique(array_filter(array_map(fn($s) => strtoupper((string) $s), $cfg['symbols'] ?? []), fn($s) => TradeBots::baseOf($s) !== null)));
+        if ($in['mode'] !== 'daily') {                      // any coin with a USDT pair priced on this network, as the order box offers
+            try {
+                $bases = self::usdtBases(TradeBots::client($row)->allPrices());
+            } catch (BinanceError $e) {
+                self::fail($e);
+            }
+            $missing = self::missingPairs($in['symbols'], $bases);
+            if ($missing) {
+                throw new HttpError(400, ($row['network'] === 'live' ? 'Binance\'te' : 'Deneme ağında') . ' fiyatı olan USDT paritesi değil: ' . implode(', ', $missing) . '.');
+            }
+        }
+        Db::exec('INSERT INTO trade_bots (owner, key_id, strategy_id, name, symbols, budget_usdt, cash_usdt, max_order_usdt, `mode`, bar_interval, prompt, news,
+                                          stop_loss_pct, max_trades_day) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [$owner, (int) $row['id'], $strategy ? (int) $strategy['id'] : 0, $in['name'], implode(',', $in['symbols']), $in['budget'], $in['budget'], $in['max_order'],
+             $in['mode'], $in['interval'], $in['prompt'], $in['news'] ? 1 : 0, $in['stop_loss_pct'], $in['max_trades_day']]);
+        return ['id' => (int) Db::pdo()->lastInsertId(), 'mode' => $in['mode'], 'symbols' => $in['symbols'], 'interval' => $in['interval']];
+    }
+
+    /**
+     * A new bot's settings from the form, checked (pure; tested): HttpError 400 (404 for a missing strategy) with words
+     * a person can act on, otherwise the settings as they are kept. The pairs' existence on the network is checked by
+     * the caller (it needs Binance).
+     * @param array<string,mixed> $b the request body
+     * @param array<string,mixed>|null $strategy the visitor's saved strategy {id, name, config} (null for an AI bot, or when not found)
+     * @param int $bots the visitor's active and paused bots; $aiBots of them AI bots
+     * @return array{mode:string, interval:?string, symbols:list<string>, prompt:?string, news:bool, name:string, budget:float,
+     *               max_order:float, stop_loss_pct:?float, max_trades_day:int}
+     */
+    public static function botInput(array $b, ?array $strategy, int $bots, int $aiBots): array
+    {
+        $mode = (string) ($b['mode'] ?? 'daily');
+        if (!in_array($mode, TradeBots::MODES, true)) {
+            throw new HttpError(400, 'mode: daily|live|ai');
+        }
+        if ($bots >= TradeBots::MAX_BOTS) {
+            throw new HttpError(400, 'En çok ' . TradeBots::MAX_BOTS . ' bot çalıştırabilirsin; önce birini sil.');
+        }
+        if ($mode === 'ai' && $aiBots >= TradeBots::MAX_AI_BOTS) {
+            throw new HttpError(400, 'En çok ' . TradeBots::MAX_AI_BOTS . ' Grok botu çalıştırabilirsin; önce birini sil.');
+        }
+        $interval = null;
+        $prompt = null;
+        if ($mode !== 'ai') {
+            if (!$strategy) {
+                throw new HttpError(404, 'Strateji bulunamadı: önce Strateji Laboratuvarı\'nda kaydet.');
+            }
+            $cfg = json_decode((string) ($strategy['config'] ?? ''), true) ?: [];
+            $own = self::pairs($cfg['symbols'] ?? [], false);
+            if (!$own) {
+                throw new HttpError(400, 'Bu strateji kripto paritesi (ör. BTCUSDT) işlemiyor. Laboratuvarda kripto piyasasını seçip USDT pariteleriyle kaydet.');
+            }
+            if ($mode === 'daily') {
+                $symbols = $own;
+                if (($cfg['timeframe'] ?? '1d') !== '1d') {
+                    throw new HttpError(400, 'Günlük botlar günlük mumla çalışan stratejileri işletir (stratejinin zaman dilimi: günlük). Başka zaman dilimi için "Canlı strateji" seç.');
+                }
+            } else {
+                $interval = (string) ($b['interval'] ?? '');
+                if (!TradeBots::intervalAllowed('live', $interval)) {
+                    throw new HttpError(400, 'Mum süresi şunlardan biri olmalı: ' . implode(', ', TradeBots::LIVE_INTERVALS) . '.');
+                }
+                $symbols = self::pairs($b['symbols'] ?? null) ?: $own;
+            }
+            $name = (string) $strategy['name'];
+            $maxSymbols = TradeBots::MAX_SYMBOLS;
+        } else {
+            $prompt = TradeBots::cleanPrompt($b['prompt'] ?? null);
+            if ($prompt === null) {
+                throw new HttpError(400, 'Stratejini 20 ile 4000 harf arasında yaz: hangi durumda alsın, hangi durumda satsın, ne kadar risk alsın.');
+            }
+            $interval = (string) ($b['interval'] ?? '');
+            if (!TradeBots::intervalAllowed('ai', $interval)) {
+                throw new HttpError(400, 'Grok botu şu mum sürelerinden birinde çalışır: ' . implode(', ', TradeBots::AI_INTERVALS) . '.');
+            }
+            $symbols = self::pairs($b['symbols'] ?? null);
+            $given = trim((string) preg_replace('/\s+/u', ' ', (string) ($b['name'] ?? '')));
+            $first = trim((string) preg_replace('/\s+/u', ' ', $prompt));
+            $name = $given !== '' ? $given : 'Grok · ' . (mb_strlen($first) > 48 ? mb_substr($first, 0, 47) . '…' : $first);
+            $maxSymbols = TradeBots::MAX_AI_SYMBOLS;
+        }
         if (!$symbols) {
-            throw new HttpError(400, 'Bu strateji kripto paritesi (ör. BTCUSDT) işlemiyor. Laboratuvarda kripto piyasasını seçip USDT pariteleriyle kaydet.');
+            throw new HttpError(400, 'En az bir USDT paritesi seç (ör. BTCUSDT).');
         }
-        if (count($symbols) > TradeBots::MAX_SYMBOLS) {
-            throw new HttpError(400, 'Bir bot en çok ' . TradeBots::MAX_SYMBOLS . ' parite işler.');
-        }
-        if (($cfg['timeframe'] ?? '1d') !== '1d') {
-            throw new HttpError(400, 'Botlar şimdilik günlük mumla çalışan stratejileri işletiyor (stratejinin zaman dilimi: günlük).');
+        if (count($symbols) > $maxSymbols) {
+            throw new HttpError(400, ($mode === 'ai' ? 'Bir Grok botu' : 'Bir bot') . " en çok $maxSymbols parite işler.");
         }
         $budget = is_numeric($b['budget_usdt'] ?? null) ? round((float) $b['budget_usdt'], 2) : 0.0;
-        $max = is_numeric($b['max_order_usdt'] ?? null) ? round((float) $b['max_order_usdt'], 2) : $budget;
+        $max = is_numeric($b['max_order_usdt'] ?? null) && (float) $b['max_order_usdt'] > 0 ? round((float) $b['max_order_usdt'], 2) : $budget;
         if ($budget < TradeBots::MIN_BUDGET || $budget > 1_000_000) {
             throw new HttpError(400, 'Bütçe en az ' . TradeBots::MIN_BUDGET . ' USDT olmalı.');
         }
         if ($max < 5 || $max > $budget) {
             throw new HttpError(400, 'Tek emir sınırı 5 USDT ile bütçe arasında olmalı.');
         }
-        if ((int) Db::one("SELECT COUNT(*) AS n FROM trade_bots WHERE owner = ? AND status IN ('active','paused')", [$owner])['n'] >= TradeBots::MAX_BOTS) {
-            throw new HttpError(400, 'En çok ' . TradeBots::MAX_BOTS . ' bot çalıştırabilirsin; önce birini sil.');
+        $stop = null;
+        if (($b['stop_loss_pct'] ?? null) !== null && $b['stop_loss_pct'] !== '') {
+            $stop = is_numeric($b['stop_loss_pct']) ? round((float) $b['stop_loss_pct'], 2) : -1.0;
+            if ($stop < 1 || $stop > 90) {
+                throw new HttpError(400, 'Zarar durdur yüzdesi 1 ile 90 arasında olmalı (boş bırakılabilir).');
+            }
         }
-        if ($row['network'] === 'live' && empty($b['confirm_live'])) {
-            throw new HttpError(400, 'Gerçek hesapta bot açmak için onay kutusunu işaretle.');
+        $trades = TradeBots::DEFAULT_MAX_TRADES;
+        if (($b['max_trades_day'] ?? null) !== null && $b['max_trades_day'] !== '') {
+            $trades = is_numeric($b['max_trades_day']) && (float) $b['max_trades_day'] == (int) $b['max_trades_day'] ? (int) $b['max_trades_day'] : 0;
+            if ($trades < 1 || $trades > 1000) {
+                throw new HttpError(400, 'Günlük en çok işlem sayısı 1 ile 1000 arasında olmalı.');
+            }
         }
-        Db::exec('INSERT INTO trade_bots (owner, key_id, strategy_id, name, symbols, budget_usdt, cash_usdt, max_order_usdt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-            [$owner, (int) $row['id'], (int) $strategy['id'], mb_substr((string) $strategy['name'], 0, 120), implode(',', $symbols), $budget, $budget, $max]);
-        return ['id' => (int) Db::pdo()->lastInsertId(), 'symbols' => $symbols];
+        return ['mode' => $mode, 'interval' => $interval, 'symbols' => $symbols, 'prompt' => $prompt, 'news' => $mode === 'ai' && !empty($b['news']),
+                'name' => mb_substr($name, 0, 120), 'budget' => $budget, 'max_order' => $max, 'stop_loss_pct' => $stop, 'max_trades_day' => $trades];
+    }
+
+    /**
+     * USDT pairs from a list or a comma-separated text (pure; tested): upper-cased, "BTC" taken as "BTCUSDT" when
+     * $loose (what a person typed; a strategy's own list is taken strictly, as the daily bots always did: its "THYAO" is
+     * a stock, not a coin), anything else left out, each once, in the order given.
+     * @return list<string>
+     */
+    public static function pairs(mixed $list, bool $loose = true): array
+    {
+        if (is_string($list)) {
+            $list = preg_split('/[\s,;]+/', $list) ?: [];
+        }
+        $out = [];
+        foreach (is_array($list) ? $list : [] as $s) {
+            if (!is_string($s)) {
+                continue;
+            }
+            $s = strtoupper(trim($s));
+            if ($loose && $s !== '' && !str_ends_with($s, 'USDT')) {
+                $s .= 'USDT';
+            }
+            if (TradeBots::baseOf($s) !== null && !in_array($s, $out, true)) {
+                $out[] = $s;
+            }
+        }
+        return $out;
+    }
+
+    /** The pairs whose coin has no priced USDT pair on the network (pure; tested). @param list<string> $symbols @param list<string> $bases @return list<string> */
+    public static function missingPairs(array $symbols, array $bases): array
+    {
+        $have = array_flip($bases);
+        return array_values(array_filter($symbols, fn($s) => !isset($have[(string) TradeBots::baseOf($s)])));
     }
 
     /** @return array<string,mixed> the visitor's bot joined with its key */
@@ -316,14 +514,28 @@ final class ExchangeController
                 Db::exec("UPDATE trade_bots SET status = 'paused' WHERE id = ?", [(int) $bot['id']]);
                 return ['status' => 'paused'];
             case 'resume':
-                Db::exec("UPDATE trade_bots SET status = 'active' WHERE id = ?", [(int) $bot['id']]);
-                return ['status' => 'active'];
+                // A bot stopped by its stop-loss and left with nothing but cash starts again from what it has: its budget
+                // becomes that cash, so the stop-loss is measured from here and does not fire again at once. The last
+                // weights are forgotten (live and AI bots): the next bar's weights are traded whatever they are.
+                $rebase = str_starts_with((string) $bot['last_status'], 'Zarar durdur')
+                    && !Db::one('SELECT 1 FROM bot_positions WHERE bot_id = ? AND qty > 0 LIMIT 1', [(int) $bot['id']]);
+                Db::exec("UPDATE trade_bots SET status = 'active', last_targets = NULL" . ($rebase ? ', budget_usdt = cash_usdt' : '') . ' WHERE id = ?', [(int) $bot['id']]);
+                return ['status' => 'active', 'rebased' => $rebase];
             case 'sell':
-                Db::exec("UPDATE trade_bots SET status = 'paused' WHERE id = ?", [(int) $bot['id']]);
+                // The bot's lease (TradeBots::lease): a live rebalance under way would otherwise buy after this sale,
+                // from the status it read before the pause, and leave the paused bot holding coins.
+                if (!TradeBots::lease((int) $bot['id'], false)) {
+                    throw new HttpError(409, 'Bot şu an işlem yapıyor; birkaç saniye sonra yeniden dene.');
+                }
                 try {
-                    $res = TradeBots::rebalance($bot, [], 'x' . bin2hex(random_bytes(4)));
-                } catch (BinanceError $e) {
-                    self::fail($e);
+                    Db::exec("UPDATE trade_bots SET status = 'paused', last_targets = NULL WHERE id = ?", [(int) $bot['id']]);
+                    try {
+                        $res = TradeBots::rebalance($bot, [], 'x' . bin2hex(random_bytes(4)));
+                    } catch (BinanceError $e) {
+                        self::fail($e);
+                    }
+                } finally {
+                    TradeBots::release((int) $bot['id']);
                 }
                 return ['status' => 'paused', 'orders' => $res['orders']];
             case 'delete':

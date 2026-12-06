@@ -238,11 +238,16 @@
 
   // Daily bars -> weekly ('1w', week labelled by its last trading day) or monthly ('1mo') bars.
   // Sentiment becomes the mean of the period's non-null daily values.
+  //
+  // Only '1w' and '1mo' aggregate. Every other value, '1d' and the intraday labels ('1m', '5m', '1h', ...) alike,
+  // passes the bars through unchanged: the bars are already of that interval (the lab's crypto minute bars, the live
+  // bots' klines). Before, any unknown value fell into the weekly branch, so a strategy saved with timeframe '5m'
+  // and run by the daily follower would have been quietly turned into a weekly one.
   function aggregateBars(s, timeframe) {
-    if (!timeframe || timeframe === '1d') return s;
+    if (timeframe !== '1w' && timeframe !== '1mo') return s;
     const key = (d) => {
       if (timeframe === '1mo') return d.slice(0, 7);
-      const t = new Date(d + 'T00:00:00Z');
+      const t = new Date(d.slice(0, 10) + 'T00:00:00Z');   // a datetime bar belongs to its UTC day's week
       const monday = new Date(t.getTime() - ((t.getUTCDay() + 6) % 7) * 864e5);
       return monday.toISOString().slice(0, 10);
     };
@@ -357,13 +362,23 @@
     maxBarsOps: 5e7,
     adjustCorporateActions: true,
     startDate: null,     // trading begins here; earlier bars are indicator warm-up only
-    cashRatePct: 0,
-    timeframe: '1d',     // '1d' | '1w' | '1mo': bars are aggregated before indicators run      // annual interest on idle cash (TL deposit / money-market fund), compounded per calendar day
+    cashRatePct: 0,      // annual interest on idle cash (TL deposit / money-market fund), compounded per calendar day
+    timeframe: '1d',     // '1w' | '1mo': daily bars are aggregated before indicators run; anything else uses the bars as they are
   };
 
   class StrategyError extends Error {
     constructor(message, info = {}) { super(message); this.name = 'StrategyError'; Object.assign(this, info); }
   }
+
+  // Days between two bar dates, as a fraction. Daily dates ('YYYY-MM-DD', parsed as UTC midnight) are whole days
+  // apart, so this equals the Math.round of the old code exactly; intraday bars ('2026-12-06T10:15:00Z') are a
+  // fraction of a day apart, which rounding turned into 0: no interest on idle cash and no drawdown duration.
+  function dayGap(a, b) {
+    const g = (Date.parse(b) - Date.parse(a)) / 864e5;
+    return g > 0 ? g : 0;
+  }
+  // Bars with a time of day (the lab's crypto minute bars, the live bots' klines) rather than plain days.
+  const isIntradayDates = (dates) => !!(dates && dates.length && typeof dates[0] === 'string' && dates[0].length > 10);
 
   function backtest({ code, strategy, data, params = {}, config = {}, benchmark = null }) {
     const cfg = { ...DEFAULTS, ...config };
@@ -610,7 +625,7 @@
     let lastBarOrders = [];
     for (i = start; i < n; i++) {
       if (dailyRate && i > start && cash > 0) {
-        const days = Math.max(0, Math.round((Date.parse(dates[i]) - Date.parse(dates[i - 1])) / 864e5));
+        const days = dayGap(dates[i - 1], dates[i]);
         const interest = cash * (Math.pow(1 + dailyRate, days) - 1);
         cash += interest;
         totalInterest += interest;
@@ -655,7 +670,7 @@
     if (dailyRate) {
       // the same cash rate as a benchmark: what parking all the money in deposits would have earned
       const d0 = Date.parse(eqDates[0]);
-      const dep = eqDates.map((d) => cfg.initialCapital * Math.pow(1 + dailyRate, Math.round((Date.parse(d) - d0) / 864e5)));
+      const dep = eqDates.map((d) => cfg.initialCapital * Math.pow(1 + dailyRate, Math.max(0, (Date.parse(d) - d0) / 864e5)));
       result.deposit = { equity: dep, metrics: computeMetrics(eqDates, dep, [], { initial: cfg.initialCapital, rfAnnualPct: rf }) };
     }
 
@@ -725,14 +740,18 @@
     const final = eq[n - 1];
     const rets = [];
     for (let k = 1; k < n; k++) if (eq[k - 1] > 0) rets.push(eq[k] / eq[k - 1] - 1);
-    const years = Math.max(yearsBetween(dates[0], dates[n - 1]), 1 / 365);
+    // Daily bars keep the old floor of one day. Intraday bars use the true span (a run of 1-second bars may last an
+    // hour), so the per-year scaling of volatility and Sharpe stays right; the floor would have under-annualised it.
+    const intraday = isIntradayDates(dates);
+    const span = yearsBetween(dates[0], dates[n - 1]);
+    const years = intraday ? Math.max(span, 1 / (365 * 86400)) : Math.max(span, 1 / 365);
     const periodsPerYear = rets.length / years || 252;
     // Sharpe / Sortino on returns in excess of the risk-free (deposit) rate when one is given
     const rfDaily = extra.rfAnnualPct ? Math.pow(1 + extra.rfAnnualPct / 100, 1 / 365) - 1 : 0;
     const ex = [];
     for (let k = 1, j = 0; k < n; k++) {
       if (!(eq[k - 1] > 0)) continue;
-      const days = rfDaily ? Math.max(0, Math.round((Date.parse(dates[k]) - Date.parse(dates[k - 1])) / 864e5)) : 0;
+      const days = rfDaily ? dayGap(dates[k - 1], dates[k]) : 0;
       ex.push(rets[j++] - (rfDaily ? Math.pow(1 + rfDaily, days) - 1 : 0));
     }
     const mean = rets.reduce((a, b) => a + b, 0) / (rets.length || 1);
@@ -741,14 +760,18 @@
     const downs = ex.filter((r) => r < 0);
     const dsd = Math.sqrt(downs.reduce((a, b) => a + b * b, 0) / Math.max(1, ex.length));
     const dd = drawdownSeries(eq);
+    // durations compared in milliseconds: daily dates are whole days apart, so the longest one is the same as when
+    // they were rounded to days; intraday ones are no longer all 0
     let maxDD = 0, ddStart = 0, maxDur = 0, curStart = 0;
     for (let k = 0; k < n; k++) {
       if (dd[k] === 0) curStart = k;
-      else { const dur = Math.round((Date.parse(dates[k]) - Date.parse(dates[curStart])) / 864e5); if (dur > maxDur) { maxDur = dur; ddStart = curStart; } }
+      else { const dur = Date.parse(dates[k]) - Date.parse(dates[curStart]); if (dur > maxDur) { maxDur = dur; ddStart = curStart; } }
       if (dd[k] < maxDD) maxDD = dd[k];
     }
     const totalReturn = final / initial - 1;
-    const cagr = final > 0 ? Math.pow(final / initial, 1 / years) - 1 : -1;
+    // A yearly rate drawn from a few days of minute bars is a meaningless huge number (+2 % in three days reads as
+    // +700 % a year), so intraday runs shorter than 30 days have none (null, shown as "–"); daily runs are unchanged.
+    const cagr = intraday && span < 30 / 365.25 ? null : final > 0 ? Math.pow(final / initial, 1 / years) - 1 : -1;
     const vol = sd * Math.sqrt(periodsPerYear);
     const wins = trades.filter((t) => t.pnl > 0), losses = trades.filter((t) => t.pnl <= 0);
     const grossWin = wins.reduce((a, t) => a + t.pnl, 0), grossLoss = -losses.reduce((a, t) => a + t.pnl, 0);
@@ -759,9 +782,10 @@
       sharpe: sd > 0 ? (exMean / sd) * Math.sqrt(periodsPerYear) : null,
       sortino: dsd > 0 ? (exMean / dsd) * Math.sqrt(periodsPerYear) : null,
       maxDrawdown: maxDD,
-      maxDrawdownDays: maxDur,
+      maxDrawdownDays: Math.round(maxDur / 864e5),
+      maxDrawdownMs: maxDur,
       maxDrawdownStart: dates[ddStart] ?? null,
-      calmar: maxDD < 0 ? cagr / -maxDD : null,
+      calmar: maxDD < 0 && cagr !== null ? cagr / -maxDD : null,
       trades: trades.length,
       winRate: trades.length ? wins.length / trades.length : null,
       avgTrade: trades.length ? trades.reduce((a, t) => a + t.returnPct, 0) / trades.length : null,
@@ -789,7 +813,8 @@
     const ma = a.reduce((x, y) => x + y, 0) / n, mb = b.reduce((x, y) => x + y, 0) / n;
     let cov = 0, va = 0, vb = 0, te = 0;
     for (let k = 0; k < n; k++) { cov += (a[k] - ma) * (b[k] - mb); va += (a[k] - ma) ** 2; vb += (b[k] - mb) ** 2; te += (a[k] - b[k] - (ma - mb)) ** 2; }
-    const years = Math.max(yearsBetween(dates[0], dates[dates.length - 1]), 1 / 365);
+    const span = yearsBetween(dates[0], dates[dates.length - 1]);
+    const years = isIntradayDates(dates) ? Math.max(span, 1 / (365 * 86400)) : Math.max(span, 1 / 365);
     const ppy = n / years;
     const beta = vb > 0 ? cov / vb : null;
     const teAnn = Math.sqrt(te / Math.max(1, n - 1)) * Math.sqrt(ppy);

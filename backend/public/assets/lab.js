@@ -14,6 +14,82 @@
   };
   const BM_NAMES = { XU100: 'BIST 100', ALTIN: 'Gram altın', USDTRY: 'Dolar', BTCUSDT: 'Bitcoin', SPX: 'S&P 500' };
   const TEMPLATES = window.FinSentTemplates || [];
+
+  // ------------------------------------------------------------------ crypto minute bars (pure pieces: lab-klines.test.js)
+  // When every symbol is a coin's USDT pair, the lab can also test on 1-second to 4-hour bars (every interval a live bot
+  // may run on: TradeBots::LIVE_INTERVALS), so a strategy meant for a live bot (Binance page: it runs on every closed
+  // bar) is tried on the bars it will see. The bars come from
+  // Binance's public market data, fetched by the browser itself (CORS allows GET; no key, nothing of the person is
+  // sent, no referrer); the server keeps daily data only. They reach the engine as they are, timeframe '1d' meaning
+  // "no aggregation", with dates as ISO UTC datetimes ('2026-12-06T10:15:00Z', the kline's open time), the same
+  // format the live worker receives.
+  const INTRADAY = {
+    '1s': { label: '1 sn', ms: 1e3 }, '1m': { label: '1 dk', ms: 60e3 }, '3m': { label: '3 dk', ms: 180e3 },
+    '5m': { label: '5 dk', ms: 300e3 }, '15m': { label: '15 dk', ms: 900e3 }, '30m': { label: '30 dk', ms: 18e5 },
+    '1h': { label: '1 saat', ms: 36e5 }, '4h': { label: '4 saat', ms: 144e5 },
+  };
+  const KLINES_URL = 'https://data-api.binance.vision/api/v3/klines';
+  const KLINE_MAX_BARS = 5000;     // per symbol: five requests of 1000, enough for a test, light on Binance and the browser
+  const KLINE_WARM = 300;          // bars before the chosen start, for the indicators to warm up
+  const isIntraday = (tf) => Object.prototype.hasOwnProperty.call(INTRADAY, tf);
+  const usdtPairs = (syms) => Array.isArray(syms) && syms.length > 0 && syms.every((x) => /^[A-Z0-9]{2,15}USDT$/.test(String(x)));
+  // the bars a config is tested on: an intraday choice counts only while every symbol is a USDT pair (otherwise daily)
+  const barsTf = (c) => (isIntraday(c.timeframe) ? (usdtPairs(c.symbols) ? c.timeframe : '1d') : (c.timeframe || '1d'));
+  const ivLabel = (tf) => (isIntraday(tf) ? INTRADAY[tf].label : '');
+  // a length of time in words: "3,5 gün", "6 saat", "45 dk"
+  const durText = (ms) => {
+    const nfmt = (v, d) => new Intl.NumberFormat('tr-TR', { maximumFractionDigits: d }).format(v);
+    if (!(ms > 0)) return '0 dk';
+    if (ms >= 864e5) return `${nfmt(ms / 864e5, ms < 864e6 ? 1 : 0)} gün`;
+    if (ms >= 36e5) return `${nfmt(ms / 36e5, 1)} saat`;
+    return `${nfmt(Math.max(1, Math.round(ms / 6e4)), 0)} dk`;
+  };
+
+  // Which bars to ask for: up to the end of the "to" day (never past now), enough to cover from the "from" day plus
+  // the warm-up, at most KLINE_MAX_BARS. capped: the period is longer than that, so the test starts later than asked.
+  function klineWindow(c, tf, now) {
+    const ms = INTRADAY[tf].ms;
+    const toEnd = Date.parse(`${c.to}T23:59:59.999Z`);
+    const end = Number.isFinite(toEnd) ? Math.min(now, toEnd) : now;
+    const from = Date.parse(`${c.from}T00:00:00Z`);
+    const span = Number.isFinite(from) && from < end ? Math.ceil((end - from) / ms) : KLINE_MAX_BARS;
+    return { end, bars: Math.min(KLINE_MAX_BARS, span + KLINE_WARM), capped: span + KLINE_WARM > KLINE_MAX_BARS };
+  }
+
+  const klineUrl = (sym, tf, endTime, limit) =>
+    `${KLINES_URL}?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=${limit}&endTime=${Math.floor(endTime)}`;
+
+  // Binance kline rows ([openTime, open, high, low, close, volume, closeTime, ...]) -> the engine's series.
+  // Sorted, one bar per open time, and only closed bars: the candle still forming (closeTime in the future) would
+  // change under the strategy's feet, and a live bot never sees it either.
+  function klinesToSeries(rows, now) {
+    const byTime = new Map();
+    for (const r of Array.isArray(rows) ? rows : []) {
+      if (!Array.isArray(r) || r.length < 7) continue;
+      const t = Number(r[0]), closeTime = Number(r[6]);
+      const o = Number(r[1]), h = Number(r[2]), l = Number(r[3]), c = Number(r[4]), v = Number(r[5]);
+      if (!Number.isFinite(t) || !(closeTime < now) || ![o, h, l, c].every((x) => Number.isFinite(x) && x > 0)) continue;
+      byTime.set(t, [o, h, l, c, Number.isFinite(v) ? v : 0]);
+    }
+    const times = [...byTime.keys()].sort((a, b) => a - b);
+    const s = { date: [], open: [], high: [], low: [], close: [], volume: [], noAdjust: true };
+    for (const t of times) {
+      const [o, h, l, c, v] = byTime.get(t);
+      s.date.push(new Date(t).toISOString().replace('.000Z', 'Z'));
+      s.open.push(o); s.high.push(h); s.low.push(l); s.close.push(c); s.volume.push(v);
+    }
+    return s;
+  }
+
+  // Where trading starts (the engine's startDate; earlier bars only warm the indicators up). Within the window: the
+  // "from" day itself, which sorts before any of that day's datetimes. Capped: the first bar after the warm-up.
+  function intradayStart(dates, fromDay, capped) {
+    if (!dates.length) return fromDay;
+    if (!capped && dates.some((d) => d >= fromDay)) return fromDay;
+    return dates[Math.min(KLINE_WARM, Math.max(0, dates.length - 3))];
+  }
+  // end of the tested pieces
+
   const allSyms = () => (typeof SYMBOLS !== 'undefined' && Array.isArray(SYMBOLS) ? SYMBOLS : []);
   const lsGet = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } };
   const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };
@@ -90,6 +166,10 @@
     return `${num(v, 0)} ${c}`;
   };
   const ratio = (v, d = 2) => (v === null || v === undefined || !Number.isFinite(v) ? '–' : num(v, d));
+  // a bar's date for people: with the time of day (local) when the bar has one
+  const fdt = (d) => fdate(d, typeof d === 'string' && d.length > 10);
+  // a coin's amount keeps its fractions (0,0123 BTC), a stock's is whole
+  const shares = (r, v) => num(v, r && r.config && r.config.lotSize < 1 ? 6 : 0);
 
   // ------------------------------------------------------------------ page
   window.pageLab = async function pageLab(v, arg) {
@@ -146,7 +226,7 @@
           <div class="lab-field"><label>Sanal sermaye</label><input type="number" class="field" id="lab-cap" min="1000" step="1000"></div>
           <div class="lab-field"><label>Komisyon (binde, tek yön)</label><input type="number" class="field" id="lab-comm" min="0" max="100" step="0.5"><span class="muted small" id="lab-comm-pct"></span></div>
           <div class="lab-field"><label>Kayma (binde)</label><input type="number" class="field" id="lab-slip" min="0" max="100" step="0.5"></div>
-          <div class="lab-field"><label>Zaman dilimi</label><div class="seg" id="lab-tf"><button data-v="1d">Günlük</button><button data-v="1w">Haftalık</button><button data-v="1mo">Aylık</button></div></div>
+          <div class="lab-field"><label>Zaman dilimi</label><div class="seg" id="lab-tf"></div><span class="muted small" id="lab-tf-note"></span></div>
           <div class="lab-field"><label>İşlem fiyatı</label><div class="seg" id="lab-fill"><button data-v="next_open">Ertesi açılış</button><button data-v="close">Sinyal kapanışı</button></div></div>
           <div class="lab-field"><label>Para birimi</label><div class="seg" id="lab-cur"><button data-v="TRY">TL</button><button data-v="USD">USD</button></div></div>
           <div class="lab-field"><label>Nakit faizi (yıllık %)</label><input type="number" class="field" id="lab-rate" min="0" max="200" step="1">
@@ -261,7 +341,7 @@
     const box = $('#lab-err');
     if (!err) { box.style.display = 'none'; $('#lab-fix').style.display = 'none'; if (errMark) { editor?.removeLineClass(errMark, 'background', 'cm-err-line'); errMark = null; } return; }
     box.style.display = 'block';
-    const where = err.phase === 'indicators' ? 'Göstergeler hesaplanırken' : err.phase === 'onBar' ? `İşlem kuralları çalışırken${err.date ? ` (${fdate(err.date)})` : ''}` : err.phase === 'timeout' ? 'Zaman aşımı' : 'Kod derlenirken';
+    const where = err.phase === 'indicators' ? 'Göstergeler hesaplanırken' : err.phase === 'onBar' ? `İşlem kuralları çalışırken${err.date ? ` (${fdt(err.date)})` : ''}` : err.phase === 'timeout' ? 'Zaman aşımı' : 'Kod derlenirken';
     box.innerHTML = `<b>${esc(where)}</b>${err.line ? ` · satır ${err.line}` : ''}<div>${esc(err.message)}</div>`;
     $('#lab-fix').style.display = status.llm ? '' : 'none';
     if (editor && err.line) {
@@ -373,7 +453,8 @@
     if (out.code) { setCode(out.code); S.config.params = {}; }
     if (out.name) { S.name = out.name; $('#lab-name').value = out.name; }
     if (out.symbols?.length) { S.config.symbols = out.symbols.slice(0, status.max_symbols || 40); renderSymbols(); }
-    if (out.timeframe && out.timeframe !== (S.config.timeframe || '1d')) { S.config.timeframe = out.timeframe; bindSettings(); }
+    // Grok knows daily / weekly / monthly only: its "1d" does not undo a minute interval picked here
+    if (out.timeframe && out.timeframe !== (S.config.timeframe || '1d') && !(out.timeframe === '1d' && isIntraday(S.config.timeframe))) { S.config.timeframe = out.timeframe; bindSettings(); }
     saveDraft();
     renderChat();
     btn.disabled = false;
@@ -415,7 +496,7 @@
     const commPct = () => { $('#lab-comm-pct').textContent = `= %${num(c.commissionBps / 100, 2)} her alım ve satımda`; };
     commPct();
     const segSet = (id, val) => $$(`#${id} button`).forEach((b) => b.classList.toggle('on', b.dataset.v === val));
-    segSet('lab-fill', c.fill); segSet('lab-cur', c.currency); segSet('lab-tf', c.timeframe || '1d');
+    segSet('lab-fill', c.fill); segSet('lab-cur', c.currency); renderTf();
     const upd = () => saveDraft();
     $('#lab-from').onchange = (e) => { c.from = e.target.value; markRange(); upd(); };
     $('#lab-to').onchange = (e) => { c.to = e.target.value; markRange(); upd(); };
@@ -427,7 +508,6 @@
     $('#lab-adj').onchange = (e) => { c.adjustCorporateActions = e.target.checked; upd(); };
     $$('#lab-fill button').forEach((b) => (b.onclick = () => { c.fill = b.dataset.v; segSet('lab-fill', c.fill); upd(); }));
     $$('#lab-cur button').forEach((b) => (b.onclick = () => { c.currency = b.dataset.v; segSet('lab-cur', c.currency); upd(); }));
-    $$('#lab-tf button').forEach((b) => (b.onclick = () => { c.timeframe = b.dataset.v; segSet('lab-tf', c.timeframe); upd(); }));
     $$('#lab-range button').forEach((b) => (b.onclick = () => {
       const y = Number(b.dataset.y);
       c.to = today; c.from = y >= 99 ? '1997-01-01' : yearsAgo(y);
@@ -497,6 +577,23 @@
       chip.querySelector('button').onclick = () => { S.config.symbols = S.config.symbols.filter((x) => x !== s); renderSymbols(); saveDraft(); };
       box.insertBefore(chip, input);
     });
+    renderTf();
+  }
+
+  // The timeframe buttons: daily, weekly, monthly, and the minute intervals while every symbol is a USDT pair.
+  // The saved choice is kept when a symbol that is not a pair is added (the test is daily meanwhile), so removing
+  // it again brings the minute interval back.
+  function renderTf() {
+    const c = S.config, box = $('#lab-tf');
+    const pairs = usdtPairs(c.symbols);
+    const opts = [['1d', 'Günlük'], ['1w', 'Haftalık'], ['1mo', 'Aylık'], ...(pairs ? Object.entries(INTRADAY).map(([k, v]) => [k, v.label]) : [])];
+    const on = barsTf(c);
+    box.innerHTML = opts.map(([v, l]) => `<button data-v="${v}" class="${v === on ? 'on' : ''}">${l}</button>`).join('');
+    $$('button', box).forEach((b) => (b.onclick = () => { c.timeframe = b.dataset.v; renderTf(); saveDraft(); }));
+    const note = $('#lab-tf-note');
+    if (isIntraday(on)) {
+      note.innerHTML = `Mumlar tarayıcıdan Binance'in herkese açık verisinden gelir: sembol başına en çok ${num(KLINE_MAX_BARS, 0)} mum (${ivLabel(on)} mumda yaklaşık ${durText(KLINE_MAX_BARS * INTRADAY[on].ms)}). Beğenirsen <a href="#/binance">Binance</a> sayfasındaki canlı bot bu stratejiyi her mum kapanışında çalıştırabilir.`;
+    } else note.textContent = pairs ? 'USDT paritelerinde 1 dk – 4 saatlik mumlarla da test edebilirsin.' : '';
   }
 
   function renderParams() {
@@ -530,7 +627,9 @@
   // ------------------------------------------------------------------ data + run
   async function loadData(c = S.config) {
     if (!c.symbols.length) throw new Error('En az bir sembol ekle.');
-    const warm = { '1w': 1800, '1mo': 4500 }[c.timeframe] || 420;
+    const tf = barsTf(c);
+    if (isIntraday(tf)) return loadKlines(c, tf);
+    const warm = { '1w': 1800, '1mo': 4500 }[tf] || 420;
     const key = [c.symbols.join(','), c.from, c.to, c.currency, c.benchmark, warm].join('|');
     if (dataCache.has(key)) return dataCache.get(key);
     const q = new URLSearchParams({ symbols: c.symbols.join(','), from: c.from, to: c.to, currency: c.currency, benchmark: c.benchmark, warmup_days: warm });
@@ -540,16 +639,70 @@
     return d;
   }
 
+  // Every symbol's closed bars of the interval, in the order the symbols were given; a symbol Binance does not know
+  // (or has no bars for) is listed in missing, as the server's answer does for daily data. Shaped like that answer
+  // so the rest of the lab does not care where the bars came from.
+  async function loadKlines(c, tf) {
+    const now = Date.now();
+    const w = klineWindow(c, tf, now);
+    const key = ['klines', tf, c.symbols.join(','), c.from, c.to, Math.floor(w.end / INTRADAY[tf].ms)].join('|');
+    if (dataCache.has(key)) return dataCache.get(key);
+    const got = {};
+    const fetchOne = async (sym) => {
+      let rows = [], endTime = w.end;
+      while (rows.length < w.bars) {
+        const limit = Math.min(1000, w.bars - rows.length);
+        let res;
+        try {
+          res = await fetch(klineUrl(sym, tf, endTime, limit), { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+        } catch {
+          throw new Error('Binance verisine ulaşılamadı (ağ bağlantısı ya da tarayıcı eklentisi engelliyor olabilir).');
+        }
+        if (res.status === 400) return null;       // unknown symbol: {"code":-1121,"msg":"Invalid symbol."}
+        if (!res.ok) throw new Error(res.status === 429 || res.status === 418 ? 'Binance çok sık istek nedeniyle bekletiyor; biraz sonra yeniden dene.' : `Binance mum verisi alınamadı (HTTP ${res.status}).`);
+        const part = await res.json();
+        if (!Array.isArray(part) || !part.length) break;
+        rows = part.concat(rows);
+        if (part.length < limit) break;           // the coin's history begins here
+        endTime = Number(part[0][0]) - 1;
+      }
+      return klinesToSeries(rows, now);
+    };
+    // four symbols at a time: quick enough for ten pairs, polite to Binance
+    const queue = c.symbols.slice();
+    const lane = async () => { while (queue.length) { const sym = queue.shift(); got[sym] = await fetchOne(sym); } };
+    await Promise.all([lane(), lane(), lane(), lane()]);
+    const series = {}, missing = [];
+    for (const sym of c.symbols) { if (got[sym] && got[sym].date.length >= 2) series[sym] = got[sym]; else missing.push(sym); }
+    if (!Object.keys(series).length) throw new Error(`Binance'te bu semboller için ${ivLabel(tf)} mum bulunamadı: ${missing.join(', ')}`);
+    const dates = [...new Set(Object.values(series).flatMap((x) => x.date))].sort();
+    const d = { series, benchmark: null, market: 'crypto', currency: 'USD', missing, intraday: tf, capped: w.capped,
+      from: intradayStart(dates, c.from, w.capped) };
+    if (dataCache.size > 6) dataCache.delete(dataCache.keys().next().value);
+    dataCache.set(key, d);
+    return d;
+  }
+
   function engineConfig(data, c = S.config) {
+    if (data.intraday) {
+      // coins: fractions of a coin, no split adjustment (a 30 % candle is a real move), no deposit rate, the bars as
+      // they are (timeframe '1d' = no aggregation)
+      return { initialCapital: c.initialCapital, commissionBps: c.commissionBps, slippageBps: c.slippageBps, fill: c.fill,
+        lotSize: 1e-6, adjustCorporateActions: false, startDate: data.from, timeframe: '1d', cashRatePct: 0 };
+    }
     return { initialCapital: c.initialCapital, commissionBps: c.commissionBps, slippageBps: c.slippageBps, fill: c.fill,
       lotSize: data.market === 'crypto' ? 1e-6 : 1,      // crypto trades fractions of a coin
-      adjustCorporateActions: c.adjustCorporateActions, startDate: data.from, timeframe: c.timeframe || '1d', cashRatePct: c.currency === 'TRY' ? (c.cashRatePct || 0) : 0 };
+      adjustCorporateActions: c.adjustCorporateActions, startDate: data.from, timeframe: barsTf(c), cashRatePct: c.currency === 'TRY' ? (c.cashRatePct || 0) : 0 };
   }
 
   async function runBacktest() {
     const btn = $('#lab-run'), st = $('#lab-run-status');
     btn.disabled = true;
     st.innerHTML = '<span class="spinner"></span> Veri yükleniyor…';
+    if (isIntraday(barsTf(S.config)) && S.config.currency !== 'USD') {
+      S.config.currency = 'USD'; bindSettings(); saveDraft();
+      toast('Binance mumları USDT cinsinden: para birimi USD yapıldı.');
+    }
     try {
       const data = await loadData();
       lastData = data;
@@ -557,8 +710,11 @@
       const res = await run('backtest', { code: getCode(), data: data.series, params: S.config.params, config: engineConfig(data), benchmark: data.benchmark }, { timeoutMs: 45000 });
       showError(null);
       lastResult = res;
+      res.intraday = data.intraday || null;
+      if (data.intraday && data.capped) res.warnings.unshift(`Binance'ten sembol başına en çok ${num(KLINE_MAX_BARS, 0)} mum alınıyor: test, istenen başlangıç yerine ${fdt(res.dates[0])} tarihinden başlıyor.`);
       if (data.missing?.length) res.warnings.unshift(`Verisi olmayan semboller atlandı: ${data.missing.join(', ')}`);
-      st.textContent = `${num(res.dates.length, 0)} ${{ '1w': 'haftalık', '1mo': 'aylık' }[S.config.timeframe] ? `${{ '1w': 'haftalık', '1mo': 'aylık' }[S.config.timeframe]} mum` : 'gün'} · ${num(res.elapsedMs, 0)} ms`;
+      const tfWord = { '1w': 'haftalık', '1mo': 'aylık' }[barsTf(S.config)];
+      st.textContent = `${num(res.dates.length, 0)} ${data.intraday ? `mum · ${ivLabel(data.intraday)}` : tfWord ? `${tfWord} mum` : 'gün'} · ${num(res.elapsedMs, 0)} ms`;
       renderResults(res, data);
       saveDraft();
     } catch (e) {
@@ -582,15 +738,16 @@
     const out = $('#lab-results');
     out.innerHTML = `
       <div class="card reveal">
-        <div class="card-head"><h2><span class="stepn">4</span>Sonuçlar <span class="muted small" style="font-weight:400">· ${esc(S.name)} · ${fdate(r.dates[0])} – ${fdate(r.dates.at(-1))} · ${r.symbols.length} varlık${S.config.timeframe === '1w' ? ' · haftalık' : S.config.timeframe === '1mo' ? ' · aylık' : ''}</span></h2>
+        <div class="card-head"><h2><span class="stepn">4</span>Sonuçlar <span class="muted small" style="font-weight:400">· ${esc(S.name)} · ${fdt(r.dates[0])} – ${fdt(r.dates.at(-1))} · ${r.symbols.length} varlık${r.intraday ? ` · ${ivLabel(r.intraday)} mum` : S.config.timeframe === '1w' ? ' · haftalık' : S.config.timeframe === '1mo' ? ' · aylık' : ''}</span></h2>
           <div class="toolbar" style="margin:0;gap:6px"><button class="btn sm" id="lab-review"><svg viewBox="0 0 24 24"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/></svg>Grok yorumlasın</button>
           <button class="btn sm" id="lab-csv">İşlemleri indir (CSV)</button></div></div>
         ${r.warnings.length ? `<div class="lab-warn">${r.warnings.map((w) => `<div>! ${esc(w)}</div>`).join('')}</div>` : ''}
         <div class="lab-kpis">
           ${kpi('Son değer', fmtMoney(m.final), `Başlangıç ${fmtMoney(m.initial)}`)}
           ${kpi('Toplam getiri', `<span class="${dirCls(m.totalReturn)}">${pct(m.totalReturn, 1)}</span>`, `Al-tut <b class="${cmp(bh.totalReturn, m.totalReturn)}">${pct(bh.totalReturn, 1)}</b>${bm ? ` · ${esc(bmName)} <b>${pct(bm.totalReturn, 1)}</b>` : ''}${r.deposit ? ` · Mevduat <b class="${cmp(r.deposit.metrics.totalReturn, m.totalReturn)}">${pct(r.deposit.metrics.totalReturn, 1)}</b>` : ''}`)}
-          ${kpi('Yıllık getiri', `<span class="${dirCls(m.cagr)}">${pct(m.cagr, 1)}</span>`, `Al-tut ${pct(bh.cagr, 1)}${bm ? ` · ${esc(bmName)} ${pct(bm.cagr, 1)}` : ''}`)}
-          ${kpi('En büyük düşüş', `<span class="down">${pct(m.maxDrawdown, 1)}</span>`, `Al-tut ${pct(bh.maxDrawdown, 1)} · ${num(m.maxDrawdownDays, 0)} gün sürdü`)}
+          ${m.cagr === null ? kpi('Yıllık getiri', '–', '30 günden kısa dönem yıllığa çevrilmez')
+            : kpi('Yıllık getiri', `<span class="${dirCls(m.cagr)}">${pct(m.cagr, 1)}</span>`, `Al-tut ${pct(bh.cagr, 1)}${bm ? ` · ${esc(bmName)} ${pct(bm.cagr, 1)}` : ''}`)}
+          ${kpi('En büyük düşüş', `<span class="down">${pct(m.maxDrawdown, 1)}</span>`, `Al-tut ${pct(bh.maxDrawdown, 1)} · ${r.intraday ? durText(m.maxDrawdownMs) : `${num(m.maxDrawdownDays, 0)} gün`} sürdü`)}
           ${kpi('Sharpe', ratio(m.sharpe), `Al-tut ${ratio(bh.sharpe)} · Sortino ${ratio(m.sortino)}`)}
           ${kpi('İşlemler', num(m.trades, 0), m.trades ? `Kazanma %${num(m.winRate * 100, 0)} · ort. ${pct(m.avgTrade, 1)}` : 'Kapanmış işlem yok')}
         </div>
@@ -628,11 +785,11 @@
       <div style="height:110px"><canvas id="lab-dd"></canvas></div>
       <div class="grid lab-sum-grid" style="margin-top:18px">
         <div>
-          <div class="card-head" style="margin-bottom:8px"><h2>Bugün ne yapardı?</h2><span class="hint">son veri: ${fdate(r.dates.at(-1))}</span></div>
+          <div class="card-head" style="margin-bottom:8px"><h2>${r.intraday ? 'Son mumda ne yapardı?' : 'Bugün ne yapardı?'}</h2><span class="hint">son veri: ${fdt(r.dates.at(-1))}</span></div>
           ${signalsHtml(r)}
           <div class="note" style="margin:14px 0 6px">Açık pozisyonlar</div>
-          ${r.openPositions.length ? `<table class="tbl"><tr><th>Sembol</th><th>Adet</th><th>Maliyet</th><th>Değer</th><th>K/Z</th><th>Gün</th></tr>
-            ${r.openPositions.map((p) => `<tr><td><b>${esc(p.sym)}</b></td><td class="num">${num(p.shares, 0)}</td><td class="num">${num(p.avgPrice)}</td><td class="num">${fmtMoney(p.value)}</td><td>${chg(p.pnlPct, 1)}</td><td class="num">${num(p.barsHeld, 0)}</td></tr>`).join('')}</table>`
+          ${r.openPositions.length ? `<table class="tbl"><tr><th>Sembol</th><th>Adet</th><th>Maliyet</th><th>Değer</th><th>K/Z</th><th>${r.intraday ? 'Mum' : 'Gün'}</th></tr>
+            ${r.openPositions.map((p) => `<tr><td><b>${esc(p.sym)}</b></td><td class="num">${shares(r, p.shares)}</td><td class="num">${num(p.avgPrice)}</td><td class="num">${fmtMoney(p.value)}</td><td>${chg(p.pnlPct, 1)}</td><td class="num">${num(p.barsHeld, 0)}</td></tr>`).join('')}</table>`
             : '<div class="muted small">Tamamen nakitte.</div>'}
         </div>
         <div>
@@ -644,11 +801,11 @@
             <dt>Kâr faktörü</dt><dd>${m.profitFactor === Infinity ? '∞' : ratio(m.profitFactor)}</dd>
             <dt>Ortalama kazanç / kayıp</dt><dd>${pct(m.avgWin, 1)} / ${pct(m.avgLoss, 1)}</dd>
             <dt>En iyi / en kötü işlem</dt><dd>${pct(m.bestTrade, 1)} / ${pct(m.worstTrade, 1)}</dd>
-            <dt>Ortalama tutma</dt><dd>${m.avgBarsHeld !== null ? `${num(m.avgBarsHeld, 0)} gün` : '–'}</dd>
-            <dt>En iyi / en kötü gün</dt><dd>${pct(m.bestDay, 1)} / ${pct(m.worstDay, 1)}</dd>
+            <dt>Ortalama tutma</dt><dd>${m.avgBarsHeld !== null ? `${num(m.avgBarsHeld, 0)} ${r.intraday ? 'mum' : 'gün'}` : '–'}</dd>
+            <dt>En iyi / en kötü ${r.intraday ? 'mum' : 'gün'}</dt><dd>${pct(m.bestDay, 1)} / ${pct(m.worstDay, 1)}</dd>
             <dt>Ödenen komisyon</dt><dd>${fmtMoney(r.totalCommission)}</dd>
             ${r.totalInterest ? `<dt>Nakitte kazanılan faiz</dt><dd>${fmtMoney(r.totalInterest)}</dd>` : ''}
-            <dt>Süre</dt><dd>${num(m.years, 1)} yıl</dd>
+            <dt>Süre</dt><dd>${r.intraday ? durText(Date.parse(r.dates.at(-1)) - Date.parse(r.dates[0])) : `${num(m.years, 1)} yıl`}</dd>
             ${r.relative ? `<dt title="1 = endeksle aynı oynaklık; 0 = endeksten bağımsız">Beta (${esc(r.benchmark.name)})</dt><dd>${ratio(r.relative.beta)}</dd>
             <dt title="Endeks riskinin açıklayamadığı yıllık getiri">Alfa (yıllık)</dt><dd class="${dirCls(r.relative.alpha)}">${pct(r.relative.alpha, 1)}</dd>
             <dt>Endeksle korelasyon</dt><dd>${ratio(r.relative.correlation)}</dd>
@@ -668,11 +825,17 @@
     $('#lab-px-sym').onchange = (e) => drawPriceTrades(r, e.target.value);
   }
 
+  // On minute bars the signals are not for the paper portfolio (its prices are daily): the place for such a strategy
+  // is a live bot on the Binance page, which runs it on every closed bar of the interval.
+  const liveNote = (r) => `<p class="muted small" style="margin:10px 0 0">Bu strateji ${esc(ivLabel(r.intraday))} mumlarla çalışıyor: <a href="#/binance">Binance</a> sayfasında canlı bot olarak kurarsan her ${esc(ivLabel(r.intraday))} mum kapanışında aynı kurallarla alıp satar (önce testnet ile dene). Yatırım tavsiyesi değildir.</p>`;
+
   function signalsHtml(r) {
-    if (!r.signals.length) return '<div class="muted small">Son kapanışa göre yeni bir al/sat sinyali yok.</div>';
+    if (!r.signals.length) return `<div class="muted small">Son ${r.intraday ? 'mum ' : ''}kapanışa göre yeni bir al/sat sinyali yok.</div>${r.intraday ? liveNote(r) : ''}`;
     const tag = (s) => (s.side === 'buy' ? ['AL', 'pos'] : s.side === 'sell' ? ['SAT', 'neg'] : ['HEDEF', 'acc']);
-    return `<div class="rows">${r.signals.map((s) => `<div class="row" style="cursor:default"><span class="pill ${tag(s)[1]}">${tag(s)[0]}</span>
-      <b>${esc(s.sym)}</b><span class="muted small" style="flex:1">${esc(s.reason)}</span>${Number.isFinite(s.targetPercent) ? `<span class="num small">ağırlık %${num(s.targetPercent, 0)}</span>` : Number.isFinite(s.percent) ? `<span class="num small">%${num(s.percent, 0)}</span>` : ''}</div>`).join('')}</div>
+    const rows = `<div class="rows">${r.signals.map((s) => `<div class="row" style="cursor:default"><span class="pill ${tag(s)[1]}">${tag(s)[0]}</span>
+      <b>${esc(s.sym)}</b><span class="muted small" style="flex:1">${esc(s.reason)}</span>${Number.isFinite(s.targetPercent) ? `<span class="num small">ağırlık %${num(s.targetPercent, 0)}</span>` : Number.isFinite(s.percent) ? `<span class="num small">%${num(s.percent, 0)}</span>` : ''}</div>`).join('')}</div>`;
+    if (r.intraday) return rows + liveNote(r);
+    return `${rows}
       <div class="toolbar" style="margin:10px 0 0"><button class="btn sm primary" id="lab-apply">Sanal portföye uygula</button>
         <span class="muted small">Alımlar portföy değerinin sinyaldeki yüzdesiyle, satışlar pozisyonun tamamıyla yapılır.</span></div>
       <p class="muted small" style="margin:6px 0 0">Sinyaller bir sonraki seansın açılışında uygulanırdı. Yatırım tavsiyesi değildir.</p>`;
@@ -722,6 +885,8 @@
     const st = await api(`/strategies/${strategyId}`);
     // prices in the currency a portfolio of the strategy's market holds (the server decides from the symbols)
     const c = { ...defaultState().config, ...(st.config || {}), currency: 'NATIVE', to: today };
+    // the paper portfolio follows on daily prices: a strategy tested on minute bars runs on daily ones here
+    if (isIntraday(c.timeframe)) c.timeframe = '1d';
     // a year of trading is enough to reach "today" with warmed-up indicators
     const from = new Date(); from.setFullYear(from.getFullYear() - 1);
     c.from = from.toISOString().slice(0, 10);
@@ -742,19 +907,23 @@
     $('#lab-eq-legend').innerHTML = ds.map((d) => `<span><i class="line-key" style="background:${d.borderColor}"></i>${esc(d.label)} <b class="num">${fmtMoney(d.data.at(-1))}</b></span>`).join('');
     const step = Math.max(1, Math.floor(r.dates.length / 1500));
     const pick = (a) => a.filter((_, i) => i % step === 0 || i === a.length - 1);
+    // axis labels: the month for daily bars, day and local time for minute bars
+    const tick = r.intraday
+      ? (d) => { const t = new Date(d), p2 = (x) => String(x).padStart(2, '0'); return `${p2(t.getDate())}.${p2(t.getMonth() + 1)} ${p2(t.getHours())}:${p2(t.getMinutes())}`; }
+      : (d) => String(d).slice(0, 7);
     chart('lab-eq', {
       type: 'line',
       data: { labels: pick(r.dates), datasets: ds.map((d) => ({ ...d, data: pick(d.data) })) },
       options: { maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false },
-        plugins: { legend: { display: false }, tooltip: { ...tooltip, displayColors: true, callbacks: { title: (it) => fdate(it[0].label), label: (c) => ` ${c.dataset.label}: ${fmtMoney(c.parsed.y)}` } } },
-        scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 8, maxRotation: 0, callback(v) { return String(this.getLabelForValue(v)).slice(0, 7); } } },
+        plugins: { legend: { display: false }, tooltip: { ...tooltip, displayColors: true, callbacks: { title: (it) => fdt(it[0].label), label: (c) => ` ${c.dataset.label}: ${fmtMoney(c.parsed.y)}` } } },
+        scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 8, maxRotation: 0, callback(v) { return tick(this.getLabelForValue(v)); } } },
           y: { type: scale === 'log' ? 'logarithmic' : 'linear', position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, ticks: { maxTicksLimit: 6, callback: (v) => fmtMoney(v) } } } },
     });
     chart('lab-dd', {
       type: 'line',
       data: { labels: pick(r.dates), datasets: [{ data: pick(r.drawdown).map((x) => x * 100), borderColor: css('--down'), borderWidth: 1.2, pointRadius: 0, fill: true, backgroundColor: 'rgba(194,65,59,.18)', tension: 0 }] },
       options: { maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false },
-        plugins: { legend: { display: false }, tooltip: { ...tooltip, callbacks: { title: (it) => fdate(it[0].label), label: (c) => `%${num(c.parsed.y, 1)}` } } },
+        plugins: { legend: { display: false }, tooltip: { ...tooltip, callbacks: { title: (it) => fdt(it[0].label), label: (c) => `%${num(c.parsed.y, 1)}` } } },
         scales: { x: { display: false }, y: { position: 'right', max: 0, grid: { color: 'rgba(255,255,255,.04)' }, ticks: { maxTicksLimit: 3, callback: (v) => `%${v}` } } } },
     });
   }
@@ -772,13 +941,17 @@
       rightPriceScale: { borderColor: '#232326' }, timeScale: { borderColor: '#232326' }, crosshair: { mode: 0 },
     });
     const line = priceChart.addLineSeries({ color: '#d8d6cf', lineWidth: 1.5, priceLineVisible: false });
+    // Daily bars are business days ('YYYY-MM-DD'). Minute bars need a UNIX time, which the chart shows as UTC: shifted
+    // by the browser's offset so the axis reads local time, like the rest of the page.
+    const tv = r.intraday ? (d) => Math.floor(Date.parse(d) / 1000) - new Date(d).getTimezoneOffset() * 60 : (d) => d;
+    if (r.intraday) priceChart.applyOptions({ timeScale: { timeVisible: true, secondsVisible: r.intraday === '1s' } });
     const from = r.dates[0];
     const pts = [];
-    s.date.forEach((d, i) => { if (d >= from) pts.push({ time: d, value: s.close[i] }); });
+    s.date.forEach((d, i) => { if (d >= from) pts.push({ time: tv(d), value: s.close[i] }); });
     line.setData(pts);
     const up = css('--up'), down = css('--down');
     const markers = r.fills.filter((f) => f.sym === sym).map((f) => ({
-      time: f.date, position: f.side === 'buy' ? 'belowBar' : 'aboveBar', color: f.side === 'buy' ? up : down,
+      time: tv(f.date), position: f.side === 'buy' ? 'belowBar' : 'aboveBar', color: f.side === 'buy' ? up : down,
       shape: f.side === 'buy' ? 'arrowUp' : 'arrowDown', text: f.side === 'buy' ? 'AL' : (f.reason === 'zarar kes' ? 'STOP' : f.reason === 'kâr al' ? 'KÂR' : 'SAT'),
     }));
     line.setMarkers(markers.slice(-600));
@@ -792,8 +965,8 @@
     const draw = () => {
       const part = rows.slice(page * per, (page + 1) * per);
       box.innerHTML = `${r.tradesTotal > r.trades.length ? `<p class="muted small">Son ${num(r.trades.length, 0)} işlem gösteriliyor (toplam ${num(r.tradesTotal, 0)}).</p>` : ''}
-        ${rows.length ? `<div class="tbl-wrap"><table class="tbl"><tr><th>Sembol</th><th>Giriş</th><th>Çıkış</th><th>Adet</th><th>Giriş fiyatı</th><th>Çıkış fiyatı</th><th>Gün</th><th>K/Z</th><th>Getiri</th><th>Çıkış nedeni</th></tr>
-          ${part.map((t) => `<tr><td><b>${esc(t.sym)}</b></td><td>${fdate(t.entryDate)}</td><td>${fdate(t.exitDate)}</td><td class="num">${num(t.shares, 0)}</td>
+        ${rows.length ? `<div class="tbl-wrap"><table class="tbl"><tr><th>Sembol</th><th>Giriş</th><th>Çıkış</th><th>Adet</th><th>Giriş fiyatı</th><th>Çıkış fiyatı</th><th>${r.intraday ? 'Mum' : 'Gün'}</th><th>K/Z</th><th>Getiri</th><th>Çıkış nedeni</th></tr>
+          ${part.map((t) => `<tr><td><b>${esc(t.sym)}</b></td><td>${fdt(t.entryDate)}</td><td>${fdt(t.exitDate)}</td><td class="num">${shares(r, t.shares)}</td>
             <td class="num">${num(t.entryPrice)}</td><td class="num">${num(t.exitPrice)}</td><td class="num">${num(t.bars, 0)}</td>
             <td class="num ${dirCls(t.pnl)}">${fmtMoney(t.pnl)}</td><td>${chg(t.returnPct, 1)}</td><td class="muted small">${esc(t.reason)}</td></tr>`).join('')}</table></div>
           <div class="toolbar" style="margin:10px 0 0">${page > 0 ? '<button class="btn sm" id="tp-prev">← Önceki</button>' : ''}
@@ -844,6 +1017,12 @@
 
   // ------------------------------------------------------------------ optimisation
   const METRICS = { sharpe: ['Sharpe', (v) => ratio(v)], cagr: ['Yıllık getiri', (v) => pct(v, 1)], totalReturn: ['Toplam getiri', (v) => pct(v, 1)], maxDrawdown: ['En büyük düşüş', (v) => pct(v, 1)] };
+  // The metrics a result can be ranked by. computeMetrics gives no yearly return for an intraday run shorter than 30
+  // days (every 1m and 5m run, the test part of a 15m one): ranking by it would drop every row, and comparing it
+  // would say "behind buy-and-hold" whatever happened. Intraday results are ranked and compared by total return.
+  const metricOptions = (r, skip = []) => Object.entries(METRICS).filter(([k]) => !skip.includes(k) && !(r?.intraday && k === 'cagr'))
+    .map(([k, [l]]) => `<option value="${k}">${l}</option>`).join('');
+  const growthKey = (r) => (r?.intraday ? 'totalReturn' : 'cagr');
   function numericParams() { return Object.entries(meta?.params || {}).filter(([, sp]) => typeof sp.default === 'number'); }
   function axisDefaults(sp) {
     const n = (x, d) => (Number.isFinite(Number(x)) ? Number(x) : d);
@@ -861,7 +1040,7 @@
       <div class="lab-opt-row">
         <div><label>1. parametre</label>${sel('op-p1', 0)}<div class="lab-axis" id="op-a1"></div></div>
         <div><label>2. parametre</label>${sel('op-p2', ps.length > 1 ? 1 : -1)}<div class="lab-axis" id="op-a2"></div></div>
-        <div><label>Ölçüt</label><select class="field sm" id="op-metric">${Object.entries(METRICS).map(([k, [l]]) => `<option value="${k}">${l}</option>`).join('')}</select>
+        <div><label>Ölçüt</label><select class="field sm" id="op-metric">${metricOptions(lastResult)}</select>
           <button class="btn primary" id="op-run" style="margin-top:10px">Taramayı başlat</button><div class="muted small" id="op-status" style="margin-top:6px"></div></div>
       </div><div id="op-out"></div>`;
     const axisUi = (selId, boxId) => {
@@ -950,11 +1129,15 @@
     const ps = numericParams();
     const d0 = lastResult.dates[0], d1 = lastResult.dates.at(-1);
     const split = lastResult.dates[Math.floor(lastResult.dates.length * 0.7)];
+    // a date box cannot hold a time of day: on minute bars the split is picked as a share of the bars
+    const splitField = lastResult.intraday
+      ? `<select class="field sm" id="wf-split">${[0.5, 0.6, 0.7, 0.8].map((f) => { const d = lastResult.dates[Math.floor(lastResult.dates.length * f)]; return `<option value="${esc(d)}" ${f === 0.7 ? 'selected' : ''}>%${f * 100} · ${fdt(d)}</option>`; }).join('')}</select>`
+      : `<input type="date" class="field sm" id="wf-split" value="${split}" min="${d0}" max="${d1}">`;
     box.innerHTML = `<p class="muted small" style="margin-top:0">Dönemi ikiye böler: en iyi parametreler yalnızca <b>eğitim</b> döneminde aranır, sonra stratejinin hiç görmediği <b>test</b> döneminde denenir. Gerçek hayattaki performansa en yakın tahmin budur.</p>
       ${ps.length ? `<div class="lab-opt-row">
-        <div><label>Ayrım tarihi</label><input type="date" class="field sm" id="wf-split" value="${split}" min="${d0}" max="${d1}"><div class="muted small">Eğitim: ${fdate(d0)} → ayrım · Test: ayrım → ${fdate(d1)}</div></div>
+        <div><label>Ayrım tarihi</label>${splitField}<div class="muted small">Eğitim: ${fdt(d0)} → ayrım · Test: ayrım → ${fdt(d1)}</div></div>
         <div><label>Taranan parametre</label><select class="field sm" id="wf-p">${ps.map(([k, sp]) => `<option value="${esc(k)}">${esc(sp.label)}</option>`).join('')}</select><div class="lab-axis" id="wf-a"></div></div>
-        <div><label>Ölçüt</label><select class="field sm" id="wf-metric">${Object.entries(METRICS).filter(([k]) => k !== 'maxDrawdown').map(([k, [l]]) => `<option value="${k}">${l}</option>`).join('')}</select>
+        <div><label>Ölçüt</label><select class="field sm" id="wf-metric">${metricOptions(lastResult, ['maxDrawdown'])}</select>
           <button class="btn primary" id="wf-run" style="margin-top:10px">Çalıştır</button><div class="muted small" id="wf-status"></div></div></div>
         <div id="wf-out"></div>` : '<div class="empty">Taranacak sayısal parametre yok.</div>'}`;
     if (!ps.length) return;
@@ -970,11 +1153,12 @@
         $('#wf-status').textContent = '';
         const o = res.outOfSample.metrics, b = res.outOfSample.buyHold, i = res.best;
         const k = Object.keys(i.params)[0];
+        const gk = growthKey(lastResult), gl = METRICS[gk][0];
         $('#wf-out').innerHTML = `<div class="grid g-2" style="margin-top:12px">
           <div class="lab-wf"><div class="note">Eğitim dönemi (en iyi ayar)</div><div class="lab-wf-v">${esc(meta.params[k]?.label || k)} = <b>${i.params[k]}</b></div>
-            <dl class="kv"><dt>Yıllık getiri</dt><dd>${pct(i.cagr, 1)}</dd><dt>Sharpe</dt><dd>${ratio(i.sharpe)}</dd><dt>En büyük düşüş</dt><dd>${pct(i.maxDrawdown, 1)}</dd><dt>İşlem</dt><dd>${i.trades}</dd></dl></div>
-          <div class="lab-wf"><div class="note">Test dönemi (hiç görmediği veri)</div><div class="lab-wf-v ${dirCls(o.cagr - b.cagr)}">${o.cagr > b.cagr ? 'Al-tut\'u geçti' : 'Al-tut\'un gerisinde'}</div>
-            <dl class="kv"><dt>Yıllık getiri</dt><dd>${pct(o.cagr, 1)} <span class="muted">(al-tut ${pct(b.cagr, 1)})</span></dd><dt>Sharpe</dt><dd>${ratio(o.sharpe)} <span class="muted">(${ratio(b.sharpe)})</span></dd>
+            <dl class="kv"><dt>${gl}</dt><dd>${pct(i[gk], 1)}</dd><dt>Sharpe</dt><dd>${ratio(i.sharpe)}</dd><dt>En büyük düşüş</dt><dd>${pct(i.maxDrawdown, 1)}</dd><dt>İşlem</dt><dd>${i.trades}</dd></dl></div>
+          <div class="lab-wf"><div class="note">Test dönemi (hiç görmediği veri)</div><div class="lab-wf-v ${dirCls(o[gk] - b[gk])}">${o[gk] > b[gk] ? 'Al-tut\'u geçti' : 'Al-tut\'un gerisinde'}</div>
+            <dl class="kv"><dt>${gl}</dt><dd>${pct(o[gk], 1)} <span class="muted">(al-tut ${pct(b[gk], 1)})</span></dd><dt>Sharpe</dt><dd>${ratio(o.sharpe)} <span class="muted">(${ratio(b.sharpe)})</span></dd>
             <dt>En büyük düşüş</dt><dd>${pct(o.maxDrawdown, 1)} <span class="muted">(${pct(b.maxDrawdown, 1)})</span></dd><dt>İşlem</dt><dd>${o.trades}</dd></dl></div></div>
           <p class="muted small">Eğitimdeki sonuç testte büyük ölçüde korunuyorsa strateji daha güvenilirdir. Testte çöküyorsa eğitimdeki başarı büyük olasılıkla tesadüf veya aşırı uyumdur.</p>`;
       } catch (e) { toast(e.message); }
@@ -1003,7 +1187,7 @@
       { label: 'Strateji', data: pick.map((x) => x.strategy * 100), borderColor: C.strat, borderWidth: 1.8, pointRadius: 0, tension: 0, fill: false },
       { label: 'Al-tut', data: pick.map((x) => x.reference * 100), borderColor: C.bh, borderWidth: 1.2, borderDash: [4, 3], pointRadius: 0, tension: 0, fill: false }] },
       options: { maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false },
-        plugins: { legend: { display: true, labels: { boxWidth: 10, boxHeight: 2 } }, tooltip: { ...tooltip, displayColors: true, callbacks: { title: (it) => `${fdate(pick[it[0].dataIndex].start)} → ${fdate(it[0].label)}`, label: (c) => ` ${c.dataset.label}: %${num(c.parsed.y, 1)}` } } },
+        plugins: { legend: { display: true, labels: { boxWidth: 10, boxHeight: 2 } }, tooltip: { ...tooltip, displayColors: true, callbacks: { title: (it) => `${fdt(pick[it[0].dataIndex].start)} → ${fdt(it[0].label)}`, label: (c) => ` ${c.dataset.label}: %${num(c.parsed.y, 1)}` } } },
         scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 8, maxRotation: 0, callback(v) { return String(this.getLabelForValue(v)).slice(0, 7); } } },
           y: { position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, ticks: { callback: (v) => `%${v}` } } } } });
   }
@@ -1044,8 +1228,8 @@
     box.innerHTML = `${r.logs.length ? `<div class="lab-log">${r.logs.map((l) => `<div><span class="muted">${esc(l.date)}</span> ${esc(l.msg)}</div>`).join('')}</div>` : '<div class="empty">Kod <code>ctx.log(...)</code> ile buraya not yazabilir.</div>'}
       <div class="note" style="margin:14px 0 6px">Tüm emirler (son ${num(r.fills.length, 0)})</div>
       <div class="tbl-wrap" style="max-height:360px;overflow:auto"><table class="tbl"><tr><th>Tarih</th><th>Sembol</th><th>Yön</th><th>Adet</th><th>Fiyat</th><th>Komisyon</th><th>Neden</th></tr>
-      ${r.fills.slice().reverse().map((f) => `<tr><td>${fdate(f.date)}</td><td><b>${esc(f.sym)}</b></td><td><span class="pill ${f.side === 'buy' ? 'pos' : 'neg'}">${f.side === 'buy' ? 'AL' : 'SAT'}</span></td>
-        <td class="num">${num(f.shares, 0)}</td><td class="num">${num(f.price)}</td><td class="num">${num(f.fee)}</td><td class="muted small">${esc(f.reason)}</td></tr>`).join('')}</table></div>`;
+      ${r.fills.slice().reverse().map((f) => `<tr><td>${fdt(f.date)}</td><td><b>${esc(f.sym)}</b></td><td><span class="pill ${f.side === 'buy' ? 'pos' : 'neg'}">${f.side === 'buy' ? 'AL' : 'SAT'}</span></td>
+        <td class="num">${shares(r, f.shares)}</td><td class="num">${num(f.price)}</td><td class="num">${num(f.fee)}</td><td class="muted small">${esc(f.reason)}</td></tr>`).join('')}</table></div>`;
   }
 
   function downloadCsv(r) {
@@ -1066,7 +1250,8 @@
       exposure: m.exposure, years: m.years, avgBarsHeld: m.avgBarsHeld });
     return {
       name: S.name, description: meta?.description, code: getCode(),
-      settings: { symbols: r.symbols, from: r.dates[0], to: r.dates.at(-1), currency: S.config.currency, commission_bps: S.config.commissionBps, slippage_bps: S.config.slippageBps, fill: S.config.fill, params: r.params },
+      settings: { symbols: r.symbols, from: r.dates[0], to: r.dates.at(-1), currency: S.config.currency, commission_bps: S.config.commissionBps, slippage_bps: S.config.slippageBps, fill: S.config.fill, params: r.params,
+        bar_interval: r.intraday || barsTf(S.config) },
       metrics: pick(r.metrics), buy_hold: pick(r.buyHold.metrics), benchmark: pick(r.benchmark?.metrics), benchmark_name: r.benchmark?.name,
       deposit: r.deposit ? { annual_rate_pct: S.config.cashRatePct, totalReturn: r.deposit.metrics.totalReturn, cagr: r.deposit.metrics.cagr } : null,
       yearly: r.periodReturns.yearly,
@@ -1189,6 +1374,7 @@
       try {
         const full = await api(`/strategies/${item.id}`);
         const c = { ...defaultState().config, ...(full.config || {}), from, to };
+        if (isIntraday(c.timeframe)) c.timeframe = '1d';     // one common daily period for every strategy compared
         const data = await loadData(c);
         const r = await run('backtest', { code: full.code, data: data.series, params: c.params || {}, config: engineConfig(data, c), benchmark: data.benchmark }, { timeoutMs: 60000 });
         rows.push({ name: full.name, r, c });

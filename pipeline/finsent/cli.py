@@ -237,6 +237,10 @@ def main(argv: list[str] | None = None) -> None:
     hj.add_argument("--reprime", action="store_true", help="bootstrap: write the lake's index and last month again from the serving database")
     hj.add_argument("--json", action="store_true", help="status: the figures instead of the table")
 
+    bl = sub.add_parser("bots-live", help="the live bots' daemon: Binance klines by websocket, strategies in a sandbox, Grok for AI bots, "
+                                          "weights to the copy when they change (host_live; started every minute by cron, one instance)")
+    bl.add_argument("--once-plan", action="store_true", help="ask the copy for the plan once and print the counts; nothing runs or trades")
+
     sub.add_parser("cloud-init", help="create the tables in the cloud database of the always-on copy (FINSENT_CLOUD_DB_* in .env)")
     cp = sub.add_parser("cloud-push", help="send what changed in the shared tables to the cloud database; safe to stop and run again")
     cp.add_argument("--since", help="only months from YYYY-MM on for now (the recent years first); a later push without it sends the rest")
@@ -364,6 +368,17 @@ def main(argv: list[str] | None = None) -> None:
             timecheck.save()
         print(json.dumps(host.brief(out), default=str, ensure_ascii=False))         # one line: a log reads as one entry a run
         if out.get("ok") is False or out.get("errors"):
+            raise SystemExit(2)
+        return
+
+    if args.cmd == "bots-live":
+        import os
+
+        from . import host_live
+        host_live.setup_logging(None if args.once_plan else os.environ.get("FINSENT_LIVE_LOG"))
+        out = host_live.run(settings, plan_only=args.once_plan)
+        print(json.dumps(out, default=str, ensure_ascii=False))         # one line: the wrapper keeps it as the status
+        if out.get("ok") is False:
             raise SystemExit(2)
         return
 

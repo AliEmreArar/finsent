@@ -96,4 +96,4 @@ def test_nothing_personal_is_published():
     assert not snapshot.PERSONAL & set(snapshot.TABLES)
     assert {"paper_accounts", "strategies", "feedback", "app_users", "llm_usage", "alerts", "drawings",
             "access_people", "access_requests", "access_sessions", "app_settings", "user_memory", "agent_history",
-            "exchange_keys", "trade_bots", "bot_positions", "bot_signals", "exchange_orders"} <= snapshot.PERSONAL
+            "exchange_keys", "trade_bots", "bot_positions", "bot_signals", "bot_ticks", "exchange_orders"} <= snapshot.PERSONAL

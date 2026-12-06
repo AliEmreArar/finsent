@@ -16,6 +16,8 @@
 #   evening                                             the day's complete KAP pass, patterns, broker distribution, X, the brief
 #   follow                                              the copy trades the portfolios that follow the model basket
 #   bots                                                people's strategies trade their own Binance accounts (sandboxed here, traded by the copy)
+#   bots-live                                           the live bots' daemon (1 s to 4 h bars, AI bots): started every minute, runs
+#                                                       until stopped; no time limit; a no-op while it runs (host_live.py)
 #   funds-returns  funds-reports                        the funds' return table; newly filed fund reports
 #   x-now                                               which stocks X talks about most (one call)
 #   gold                                                the gold and silver forecast
@@ -57,6 +59,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # crontab.txt leave a few minutes between them, and a slow evening must not make a forecast from
 # yesterday's bars.
 AFTER=""
+DAEMON=0        # bots-live: a daemon, not a job; no time limit, quiet while it runs (it is started again every minute)
 case "$JOB" in
     live-bist|live-us)   LOCKS="yahoo";               WAIT=120; LIMIT=300 ;;
     live-instrument)     LOCKS="yahoo";               WAIT=120; LIMIT=120 ;;
@@ -77,9 +80,10 @@ case "$JOB" in
     research-weekly)     LOCKS="yahoo models";        WAIT=900; LIMIT=3600 ;;
     watch)               LOCKS="";                    WAIT=0;   LIMIT=60 ;;
     bootstrap)           LOCKS="kap yahoo binance";   WAIT=60;  LIMIT=3600 ;;
+    bots-live)           DAEMON=1; LOCKS=""; WAIT=0; LIMIT=0 ;;
     *) echo "usage: $(basename "$0") <job> [--if-not-done]" >&2
        echo "jobs: live-bist live-us live-crypto live-instrument daily-bist daily-world daily-instrument kap-now research evening" >&2
-       echo "      follow bots funds-returns funds-reports x-now gold morning research-weekly watch bootstrap" >&2
+       echo "      follow bots bots-live funds-returns funds-reports x-now gold morning research-weekly watch bootstrap" >&2
        exit 64 ;;
 esac
 
@@ -126,7 +130,7 @@ esac
 # one run of this job at a time
 exec {own}>"$FINSENT_DATA/locks/job-$JOB.lock"
 if ! flock -n "$own"; then
-    note "still running from an earlier start: this start leaves"
+    [ "$DAEMON" = 1 ] || note "still running from an earlier start: this start leaves"     # the daemon: every minute, so not noted
     exit 0
 fi
 
@@ -155,7 +159,7 @@ with open(tmp, "w", encoding="utf-8") as f:
     json.dump(status, f, ensure_ascii=False, indent=1)
 os.replace(tmp, e["FJ_STATUS"])
 PY
-    note "end: $result (exit $code, $(( $(date +%s) - T0 )) s)"
+    [ "${QUIET:-0}" = 1 ] || note "end: $result (exit $code, $(( $(date +%s) - T0 )) s)"
     exit "$code"
 }
 
@@ -197,6 +201,33 @@ for name in $LOCKS; do
     FINSENT_LOCK_FDS="$FINSENT_LOCK_FDS$name:$fd "
 done
 export FINSENT_LOCK_FDS FINSENT_JOB="$JOB"
+
+# The live bots' daemon (pipeline/finsent/host_live.py): it runs until it is stopped, so it gets no time limit, and
+# it writes its own size-capped log (FINSENT_LIVE_LOG; this script rotates logs only when a job starts). Started
+# every minute by cron; while it runs, the run lock above makes that a silent no-op. Only on the cloud target (it
+# drives the copy). ~/finsent-data/bots-live.off keeps it from starting (and makes a running one exit within a minute).
+if [ "$DAEMON" = 1 ]; then
+    QUIET=1
+    if [ -e "$FINSENT_DATA/bots-live.off" ]; then
+        echo '{"ok": true, "skipped": "bots-live.off exists"}' > "$OUT"
+        finish 0 skipped
+    fi
+    if [ "$FINSENT_TARGET" = "cloud" ] || [ "${FINSENT_LOCAL_ALL_JOBS:-0}" = "1" ]; then :; else
+        echo '{"ok": true, "skipped": "the target is the local development database: the live bots run only on the cloud target"}' > "$OUT"
+        finish 0 skipped
+    fi
+    QUIET=0
+    note "start (target: $FINSENT_TARGET)"
+    cd "$FINSENT_REPO/pipeline" || finish 1 failed
+    # stderr (a crash's traceback) to a file of its own, started afresh each run: the log is renamed by the daemon's
+    # own rotation, and a descriptor held for days would end up writing into the removed old file
+    FINSENT_LIVE_LOG="$LOG" "$FINSENT_PY" -m finsent.cli bots-live > "$OUT" 2> "$FINSENT_DATA/logs/bots-live.err"
+    CODE=$?
+    cat "$OUT" >> "$LOG"
+    [ -s "$FINSENT_DATA/logs/bots-live.err" ] && tail -n 20 "$FINSENT_DATA/logs/bots-live.err" >> "$LOG"
+    [ "$CODE" = 0 ] && finish 0 ok
+    finish "$CODE" failed
+fi
 
 note "start (target: $FINSENT_TARGET)"
 cd "$FINSENT_REPO/pipeline" || finish 1 failed

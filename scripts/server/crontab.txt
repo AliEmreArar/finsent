@@ -79,6 +79,10 @@
 # a second look late in the morning for a bot whose candle was missing (nothing is traded twice).
 50       3      *   *   *     @JOB@ bots
 50       10     *   *   *     @JOB@ bots
+# the live bots (1 s to 4 h bars, and the bots Grok decides for): a daemon that streams Binance's klines and runs the
+# strategies here, the copy trades. Started every minute; while it runs this is a silent no-op (one instance), so a
+# crash or a reboot costs at most a minute. Stop: ~/finsent-data/bots-live.off (docs/sunucu.md).
+*        *      *   *   *     @JOB@ bots-live
 
 # --- the morning ---------------------------------------------------------------------------------
 # metals and currencies of the day before. Not with the 03:20 run: the source counts a future's day
