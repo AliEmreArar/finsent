@@ -100,6 +100,7 @@ Saatler İstanbul saatidir. Her iş `scripts/server/finsent-job.sh <iş>` ile ç
 | `research` | Hafta içi 18:58 (ikinci deneme 20:50) | Yön tahmini ve fiyat aralıkları, model sepeti ve sıralama; 30 günden eski tahminleri siler | Borç bırakır |
 | `evening` | Hafta içi 19:10 (ikinci deneme 21:30) | Günün tam KAP geçişi, formasyonlar, aracı kurum dağılımı, X (keşif + ilk 5 hisseyi okuma), günün özeti | Bir sürüm (bekleyenler dahil), ardından ısıtma |
 | `follow` | Hafta içi 20:15 | Model sepetini izleyen sanal portföyleri kopyada sepete getirir (tek kullanımlık anahtarla) | Yok |
+| `bots` | Her gün 03:50, 10:50 | Binance botları: kopyadan işleri alır, stratejileri ağsız, sırsız ve dosya erişimsiz bir korumalı alanda (`unshare --net` + Node `--permission`) çalıştırır, yalnızca hedef ağırlıkları kopyaya geri verir; emirleri kopya verir | Yok |
 | `funds-reports` | Salı–cumartesi 00:30 | KAP'taki yeni fon portföy raporları, OCR, saklama, fon ve ay başına ekleyerek yükleme | Borç bırakır |
 | `daily-world` | Her gün 03:20 | Kripto ve ABD'nin bir önceki günü | Bir sürüm (bekleyenler dahil), ısıtma |
 | `daily-instrument` | Salı–cumartesi 08:35 | Madenlerin ve dövizin bir önceki günü | Borç bırakır |
@@ -137,7 +138,7 @@ Bilmen gerekenler:
   60 dakika, `evening` 90 dakika, `morning` 120 dakika).
 - **Bulut dosyası yokken** (hedef yerel veritabanı) cron'dan yalnızca ücretsiz işler çalışır
   (`live-*`, `daily-*`, `research`, `research-weekly`, `gold`, `watch`); `kap-now`, `evening`,
-  `morning`, `x-now`, `funds-*` ve `follow` "atlandı" yazıp çıkar. `.env`'de
+  `morning`, `x-now`, `funds-*`, `follow` ve `bots` "atlandı" yazıp çıkar. `.env`'de
   `FINSENT_LOCAL_ALL_JOBS=1` hepsini çalıştırır.
 - **X harcaması.** Zamanlanmış X işleri ve sayfadaki "Şimdi ara" düğmesi günlük ortak bir dolar
   sınırını paylaşır (`FINSENT_SOCIAL_DAILY_USD`, varsayılan 3; misafirler en çok yarısını

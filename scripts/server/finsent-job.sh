@@ -15,6 +15,7 @@
 #   research                                            the direction forecast with its ranges and the model basket (predict only)
 #   evening                                             the day's complete KAP pass, patterns, broker distribution, X, the brief
 #   follow                                              the copy trades the portfolios that follow the model basket
+#   bots                                                people's strategies trade their own Binance accounts (sandboxed here, traded by the copy)
 #   funds-returns  funds-reports                        the funds' return table; newly filed fund reports
 #   x-now                                               which stocks X talks about most (one call)
 #   gold                                                the gold and silver forecast
@@ -67,6 +68,7 @@ case "$JOB" in
     research)            LOCKS="models";              WAIT=900; LIMIT=1800; AFTER="daily-bist" ;;
     evening)             LOCKS="kap feed";            WAIT=900; LIMIT=5400; AFTER="daily-bist research" ;;
     follow)              LOCKS="";                    WAIT=600; LIMIT=900;  AFTER="research" ;;
+    bots)                LOCKS="";                    WAIT=1800; LIMIT=1800; AFTER="daily-world" ;;
     funds-returns)       LOCKS="tefas";               WAIT=120; LIMIT=600 ;;
     funds-reports)       LOCKS="kap feed";            WAIT=900; LIMIT=9000 ;;
     x-now)               LOCKS="";                    WAIT=0;   LIMIT=900 ;;
@@ -77,7 +79,7 @@ case "$JOB" in
     bootstrap)           LOCKS="kap yahoo binance";   WAIT=60;  LIMIT=3600 ;;
     *) echo "usage: $(basename "$0") <job> [--if-not-done]" >&2
        echo "jobs: live-bist live-us live-crypto live-instrument daily-bist daily-world daily-instrument kap-now research evening" >&2
-       echo "      follow funds-returns funds-reports x-now gold morning research-weekly watch bootstrap" >&2
+       echo "      follow bots funds-returns funds-reports x-now gold morning research-weekly watch bootstrap" >&2
        exit 64 ;;
 esac
 
@@ -164,7 +166,7 @@ PY
 # .env or the environment) runs every job here too. bootstrap is started by hand and is not held back.
 if [ "$FINSENT_TARGET" != "cloud" ] && [ "${FINSENT_LOCAL_ALL_JOBS:-0}" != "1" ]; then
     case "$JOB" in
-        kap-now|evening|morning|x-now|funds-returns|funds-reports|follow)
+        kap-now|evening|morning|x-now|funds-returns|funds-reports|follow|bots)
             echo '{"ok": true, "skipped": "the target is the local development database: this job runs only on the cloud target (FINSENT_LOCAL_ALL_JOBS=1 runs every job)"}' > "$OUT"
             finish 0 skipped ;;
     esac

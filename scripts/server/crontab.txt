@@ -74,6 +74,11 @@
 # crypto (the UTC day ended at 03:00) and US bars of the day before; a new data version when it
 # wrote or when something waited for one; warm-up
 20       3      *   *   *     @JOB@ daily-world
+# people's saved strategies trade their own Binance accounts: the strategies run here in a sandbox
+# (no network, no secrets), the copy places the orders. After yesterday's crypto candle is stored;
+# a second look late in the morning for a bot whose candle was missing (nothing is traded twice).
+50       3      *   *   *     @JOB@ bots
+50       10     *   *   *     @JOB@ bots
 
 # --- the morning ---------------------------------------------------------------------------------
 # metals and currencies of the day before. Not with the 03:20 run: the source counts a future's day

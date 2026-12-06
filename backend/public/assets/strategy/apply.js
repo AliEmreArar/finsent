@@ -50,5 +50,47 @@
     return out;
   }
 
-  return { signalsToOrders };
+  /**
+   * The portfolio a backtest wants to hold once today's signals are carried out, as weights of its value: what a live
+   * account (the Binance follower) is brought to. Starting from the backtest's last state (open positions and cash),
+   * today's signals are applied the way signalsToOrders sizes them, at the last close.
+   * @param result    a backtest result (equity, finalCash, openPositions [{sym, shares, value}], signals, symbols)
+   * @param lastClose {sym: last close}, for a buy given in shares of a symbol not held yet
+   * @returns {sym: weight between 0 and 1}, weights summing to at most 1 (the rest is cash); {} when there is no value
+   */
+  function targetWeights(result, lastClose) {
+    const r = result || {};
+    const eq = Array.isArray(r.equity) && r.equity.length ? Number(r.equity[r.equity.length - 1]) : 0;
+    if (!(eq > 0)) return {};
+    const hold = {};
+    let cash = Number(r.finalCash) || 0;
+    for (const p of r.openPositions || []) {
+      const shares = Number(p.shares) || 0, value = Number(p.value) || 0;
+      hold[p.sym] = { shares, value, price: shares > 0 ? value / shares : Number((lastClose || {})[p.sym]) || 0 };
+    }
+    const positions = Object.keys(hold).map((s) => ({ symbol: s, shares: hold[s].shares, value: hold[s].value, price: hold[s].price }));
+    const orders = signalsToOrders(r.signals || [], { value: eq, positions, fractional: true }, (r.symbols || []).length);
+    for (const o of orders) {
+      const h = hold[o.symbol] || (hold[o.symbol] = { shares: 0, value: 0, price: Number((lastClose || {})[o.symbol]) || 0 });
+      if (o.side === 'sell') {
+        const sh = o.shares != null ? Math.min(o.shares, h.shares) : h.shares;
+        const v = h.shares > 0 ? h.value * (sh / h.shares) : 0;
+        h.shares -= sh; h.value -= v; cash += v;
+      } else {
+        let v = o.amount != null ? o.amount : (o.shares != null ? o.shares * h.price : 0);
+        v = Math.max(0, Math.min(v, cash));
+        h.value += v; h.shares += h.price > 0 ? v / h.price : 0; cash -= v;
+      }
+    }
+    const out = {};
+    let sum = 0;
+    for (const s of Object.keys(hold).sort()) {
+      const w = Math.round((hold[s].value / eq) * 1e4) / 1e4;
+      if (w > 0) { out[s] = w; sum += w; }
+    }
+    if (sum > 1) for (const s of Object.keys(out)) out[s] = Math.floor((out[s] / sum) * 1e4) / 1e4;
+    return out;
+  }
+
+  return { signalsToOrders, targetWeights };
 });

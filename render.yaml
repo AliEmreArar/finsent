@@ -54,6 +54,10 @@ services:
       # the assistant and the other model features (optional; without a key they fall back or are off)
       - key: XAI_API_KEY
         sync: false
+      # Encrypts the Binance API keys people connect (#/binance); without it that page stays closed. Render makes a random
+      # value once; it is never changed afterwards: keys saved under it cannot be read with another one.
+      - key: FINSENT_VAULT_KEY
+        generateValue: true
       - key: XAI_MODEL
         value: grok-4.7
       # how hard the model thinks: the assistant's answers, and Grok's structured texts (the reading

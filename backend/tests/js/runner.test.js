@@ -104,3 +104,25 @@ test('signalsToOrders: a crypto account keeps fractions of a coin', () => {
   // the same signals on a stock account are whole shares, so a fraction of one is nothing to sell
   assert.deepEqual(signalsToOrders([{ sym: 'BTCUSDT', side: 'sell', percent: 50 }], { ...account, fractional: false }, 1), []);
 });
+
+test('targetWeights: what the backtest wants to hold once today\'s signals are carried out', () => {
+  const { targetWeights } = require('../../public/assets/strategy/apply.js');
+  const base = { equity: [1000], finalCash: 500, symbols: ['A', 'B'], openPositions: [{ sym: 'A', shares: 5, value: 500 }] };
+  assert.deepEqual(targetWeights({ ...base, signals: [] }), { A: 0.5 });                                      // held, nothing new
+  assert.deepEqual(targetWeights({ ...base, signals: [{ sym: 'A', side: 'sell' }] }), {});                     // the exit: all cash
+  assert.deepEqual(targetWeights({ ...base, signals: [{ sym: 'B', side: 'buy', percent: 30 }] }), { A: 0.5, B: 0.3 });
+  assert.deepEqual(targetWeights({ ...base, signals: [{ sym: 'A', side: 'target', targetPercent: 20 }] }), { A: 0.2 });
+  assert.deepEqual(targetWeights({ ...base, signals: [{ sym: 'B', side: 'buy', percent: 90 }] }), { A: 0.5, B: 0.5 });   // never more than the cash
+  assert.deepEqual(targetWeights({ ...base, signals: [{ sym: 'B', side: 'buy', shares: 2 }] }, { B: 100 }), { A: 0.5, B: 0.2 });
+  assert.deepEqual(targetWeights({ ...base, signals: [{ sym: 'A', side: 'sell', percent: 50 }] }), { A: 0.25 });
+  assert.deepEqual(targetWeights({ equity: [], signals: [] }), {});
+  assert.deepEqual(targetWeights(null), {});
+});
+
+test('runner: the answer carries the weights the Binance follower trades to', () => {
+  const out = JSON.parse(runJob(job(`const strategy = { name: 't', params: {}, indicators() { return {}; },
+    onBar(ctx) { if (!ctx.position('A')) ctx.buy('A', { percent: 40 }); } };`, { config: { lotSize: 1e-6 } })));
+  assert.equal(out.ok, true);
+  assert.deepEqual(Object.keys(out.targets), ['A']);
+  assert.ok(out.targets.A > 0.3 && out.targets.A < 0.6, String(out.targets.A));
+});

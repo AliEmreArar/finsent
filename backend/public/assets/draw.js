@@ -10,6 +10,9 @@
   let R = null;            // chart refs from app.js
   let canvas, ctx2d, times = [], dur = 864e5;
   let drawings = [], tool = null, pending = [], hover = null, selected = null, saveTimer = null, loadedFor = null;
+  // `synced`: the list on screen is the one the server holds for this symbol. Until it is (the first answer is still on
+  // its way, or it failed), nothing is written to the server: an empty or partial list must never replace the saved one.
+  let synced = false, loadGen = 0;
 
   // ---------------------------------------------------------------- time <-> logical index
   const naiveMs = (s) => Date.parse(String(s).replace(' ', 'T') + (String(s).length <= 10 ? 'T00:00:00Z' : ':00Z'));
@@ -159,18 +162,52 @@
   }
 
   // ---------------------------------------------------------------- persistence
+  // A copy of each symbol's list stays in this browser too: shown when the server cannot be reached, and sent to it
+  // once it answers again (only drawings it does not have yet are added; nothing it holds is dropped).
+  const LS = (sym) => `finsent.draw.v1.${sym}`;
+  const lsGet = (sym) => { try { const v = JSON.parse(localStorage.getItem(LS(sym)) || 'null'); return v && Array.isArray(v.list) ? v : null; } catch { return null; } };
+  const lsSet = (sym, list, dirty) => { try { localStorage.setItem(LS(sym), JSON.stringify({ list, dirty: !!dirty, at: Date.now() })); } catch { /* private mode or full */ } };
+  function note(text) { const h = document.getElementById('draw-hint'); if (h && !tool) h.textContent = text || ''; }
+
   async function load(symbol) {
-    loadedFor = symbol;
-    try { drawings = (await fetch(`/api/drawings/${symbol}`).then((r) => r.json())).drawings || []; } catch { drawings = []; }
+    if (saveTimer) flush();                              // a change still waiting goes to the symbol it was made on
+    loadedFor = symbol; synced = false; selected = null;
+    const gen = ++loadGen, local = lsGet(symbol);
+    drawings = local ? local.list : [];                  // shown at once; the server's answer replaces it
+    updateList(); render();
+    let server = null;
+    for (let i = 0; i < 3 && server === null; i++) {
+      try {
+        const r = await fetch(`/api/drawings/${symbol}`, { cache: 'no-store' });
+        if (r.ok) { const j = await r.json(); if (Array.isArray(j.drawings)) server = j.drawings; }
+      } catch { /* network: tried again */ }
+      if (server === null) await new Promise((ok) => setTimeout(ok, 800 * (i + 1)));
+      if (gen !== loadGen) return;                       // another symbol was opened meanwhile
+    }
+    if (server === null) { note('Çizimler sunucudan okunamadı: bu tarayıcıdaki kopya gösteriliyor, değişiklikler burada tutuluyor.'); return; }
+    if (local && local.dirty) {                          // changes made here while the server was out of reach
+      const ids = new Set(server.map((d) => d.id));
+      drawings = [...server, ...local.list.filter((d) => d && !ids.has(d.id))];
+      synced = true; save();
+    } else { drawings = server; synced = true; lsSet(symbol, drawings, false); }
     updateList(); render();
   }
+  function send(sym, list) {
+    return fetch(`/api/drawings/${sym}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ drawings: list }) })
+      .then((r) => { if (!r.ok) throw new Error(String(r.status)); lsSet(sym, list, false); if (sym === loadedFor) note(''); })
+      .catch(() => { lsSet(sym, list, true); if (sym === loadedFor) note('Çizim sunucuya kaydedilemedi: bu tarayıcıda tutuluyor, bağlantı gelince gönderilecek.'); });
+  }
+  let flush = () => {};
   function save() {
     updateList();
     clearTimeout(saveTimer);
-    const sym = loadedFor;
-    saveTimer = setTimeout(() => fetch(`/api/drawings/${sym}`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ drawings }) }).catch(() => {}), 300);
+    const sym = loadedFor, list = drawings.slice();      // the list as it is now, for the symbol it belongs to
+    lsSet(sym, list, true);
+    if (!synced) return;                                 // the server's list is not known yet: kept here, merged when it is
+    flush = () => { clearTimeout(saveTimer); saveTimer = null; flush = () => {}; send(sym, list); };
+    saveTimer = setTimeout(flush, 300);
   }
+  window.addEventListener('pagehide', () => { if (saveTimer) flush(); });
   function updateList() {
     const box = document.getElementById('draw-list');
     if (!box) return;
@@ -228,7 +265,7 @@
       }
       setTool(tool);
       resize();
-      if (loadedFor !== refs.symbol) load(refs.symbol); else { updateList(); render(); }
+      if (loadedFor !== refs.symbol || !synced) load(refs.symbol); else { updateList(); render(); }   // not synced: the last read failed, tried again
     },
     setTool, render, summary,
     add(list, src = 'agent') {   // drawings from the agent's chart_actions

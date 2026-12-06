@@ -6,7 +6,9 @@ namespace FinSent\Controllers;
 
 use FinSent\Auth;
 use FinSent\JobToken;
+use FinSent\Http;
 use FinSent\Services\BasketFollow;
+use FinSent\Services\TradeBots;
 
 /**
  * Work this copy does when the always-on host asks for it. Nobody is signed in for such a request:
@@ -26,5 +28,27 @@ final class JobController
         JobToken::redeem('basket-follow', (string) ($_SERVER['HTTP_X_FINSENT_JOB'] ?? ''), AccessController::client()['ip']);
         // done for every owner, as nobody: code on the way that asked who the visitor is would fail here, loudly
         return Auth::sealed(fn() => BasketFollow::run());
+    }
+
+    /**
+     * POST /api/jobs/bots-plan: the Binance followers' strategies to run for yesterday's candle (code, settings and
+     * market data; nothing of anybody's keys or accounts). The host runs them in its sandbox.
+     * @return array<string,mixed>
+     */
+    public static function botsPlan(): array
+    {
+        JobToken::redeem('bots-plan', (string) ($_SERVER['HTTP_X_FINSENT_JOB'] ?? ''), AccessController::client()['ip']);
+        return Auth::sealed(fn() => TradeBots::jobs());
+    }
+
+    /**
+     * POST /api/jobs/bots-run {as_of, results}: what each strategy wants to hold; each bot is brought to it on Binance.
+     * @return array<string,mixed> counts only
+     */
+    public static function botsRun(): array
+    {
+        JobToken::redeem('bots-run', (string) ($_SERVER['HTTP_X_FINSENT_JOB'] ?? ''), AccessController::client()['ip']);
+        $body = Http::body();
+        return Auth::sealed(fn() => TradeBots::runAll($body));
     }
 }

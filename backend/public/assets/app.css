@@ -866,3 +866,26 @@ table.tbl.flat td.wrap { white-space: normal; min-width: 160px; }
 .pick { position: relative; display: inline-block; }
 .pick .search-results { z-index: 30; width: min(320px, calc(100vw - 24px)); }
 .pick .search-results a { cursor: pointer; }
+
+/* the assistant's lasting memory ("Hafıza" in the panel) */
+#agent-mem.on { color: var(--accent-text); border-color: rgba(191,138,46,.5); background: var(--accent-soft); }
+.mem { display: grid; gap: 10px; }
+.mem-add { display: flex; gap: 6px; }
+.mem-add .field { flex: 1; min-width: 0; }
+.mem-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.mem-list li { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.mem-list li > span:first-child { grid-column: 1; }
+.mem-list li > span.small { grid-column: 1; }
+.mem-list li .pill-x { grid-column: 2; grid-row: 1 / span 2; }
+
+/* the visitor's own Binance account (#/binance) */
+.bn-warn { margin: 0 0 12px; padding: 10px 12px; border: 1px solid rgba(207,95,80,.45); border-radius: 10px; color: var(--text); background: rgba(207,95,80,.08); }
+.bn-conn { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.bn-steps { margin: 6px 0 12px; padding-left: 20px; display: grid; gap: 4px; font-size: 13px; }
+.bn-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.bn-form .field { flex: 1 1 220px; min-width: 0; }
+.bn-form label { flex-basis: 100%; }
+.bn-bots { display: grid; gap: 10px; margin-bottom: 12px; }
+.bn-bot { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: grid; gap: 4px; }
+.bn-bot-h { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.bn-new summary { cursor: pointer; color: var(--accent-text); font-size: 13px; }

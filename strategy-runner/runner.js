@@ -35,8 +35,11 @@ const RUN_IN_CONTEXT = `(function () {
   try {
     var r = FinSentEngine.backtest({ code: job.code, data: job.data, params: job.params || {}, config: job.config || {} });
     var orders = FinSentApply.signalsToOrders(r.signals, job.account || { value: 0, positions: [] }, r.symbols.length);
+    var last = {};
+    Object.keys(job.data || {}).forEach(function (k) { var c = job.data[k] && job.data[k].close; if (c && c.length) last[k] = c[c.length - 1]; });
+    var targets = FinSentApply.targetWeights(r, last);
     var m = r.metrics;
-    return JSON.stringify({ ok: true, asOf: r.dates[r.dates.length - 1], signals: r.signals, orders: orders,
+    return JSON.stringify({ ok: true, asOf: r.dates[r.dates.length - 1], signals: r.signals, orders: orders, targets: targets,
       warnings: r.warnings, metrics: { totalReturn: m.totalReturn, cagr: m.cagr, maxDrawdown: m.maxDrawdown, trades: m.trades } });
   } catch (e) {
     return JSON.stringify({ ok: false, error: String(e && e.message || e), phase: e && e.phase || null, date: e && e.date || null });
@@ -92,7 +95,28 @@ function processPending() {
   return n;
 }
 
-if (require.main === module) {
+// --stdin: one job read from standard input, its result written to standard output, nothing else touched. The
+// always-on host runs it this way for the Binance follower (pipeline/finsent/host_bots.py), with no network
+// (a network namespace of its own), an empty environment and Node's permission model allowing reads of the
+// engine's files only.
+function runStdin() {
+  const chunks = [];
+  process.stdin.on('data', (c) => chunks.push(c));
+  process.stdin.on('end', () => {
+    let out;
+    try {
+      out = runJob(Buffer.concat(chunks).toString('utf8'));
+    } catch (e) {
+      const timeout = /timed out/i.test(String(e && e.message));
+      out = JSON.stringify({ ok: false, error: timeout ? `Strateji ${Math.round(TIMEOUT_MS / 1000)} saniyede bitmedi (sonsuz döngü olabilir).` : String(e && e.message || e), phase: timeout ? 'timeout' : 'runner' });
+    }
+    process.stdout.write(out);
+  });
+}
+
+if (require.main === module && process.argv.includes('--stdin')) {
+  runStdin();
+} else if (require.main === module) {
   ensureDirs();
   if (process.argv.includes('--once')) {
     processPending();

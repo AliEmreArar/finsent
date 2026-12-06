@@ -94,10 +94,11 @@ if ($path === '/api/warm' && $method === 'POST') {
 // The always-on host, after it rebuilt the model basket: this copy trades the portfolios that follow
 // it. Nobody is signed in for this request either; what lets it through is a one-time token whose
 // hash that host wrote into the database a moment before (FinSent\JobToken). Anything else gets 403.
-if ($path === '/api/jobs/basket-follow' && $method === 'POST') {
+$jobs = ['/api/jobs/basket-follow' => 'basketFollow', '/api/jobs/bots-plan' => 'botsPlan', '/api/jobs/bots-run' => 'botsRun'];
+if (isset($jobs[$path]) && $method === 'POST') {
     try {
         Auth::checkOrigin($method);
-        Http::json(JobController::basketFollow());
+        Http::json(JobController::{$jobs[$path]}());
     } catch (HttpError $e) {
         Http::json(['error' => $e->getMessage()], $e->status);
     } catch (\Throwable $e) {

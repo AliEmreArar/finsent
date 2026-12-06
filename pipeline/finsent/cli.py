@@ -231,7 +231,7 @@ def main(argv: list[str] | None = None) -> None:
     bn.add_argument("--force", action="store_true", help="also when the session has its brief already")
     hj = sub.add_parser("host", help="a job of the always-on host (scripts/server/finsent-job.sh), its status table, or a check of the target")
     hj.add_argument("job", choices=["live-bist", "live-us", "live-crypto", "live-instrument", "daily-bist", "daily-world", "daily-instrument",
-                                    "kap-now", "research", "evening", "follow", "funds-returns", "funds-reports", "x-now", "gold",
+                                    "kap-now", "research", "evening", "follow", "bots", "funds-returns", "funds-reports", "x-now", "gold",
                                     "morning", "research-weekly", "watch", "bootstrap", "schema",
                                     "status", "check"])     # host.JOBS, the schema step, and the two that only look
     hj.add_argument("--reprime", action="store_true", help="bootstrap: write the lake's index and last month again from the serving database")

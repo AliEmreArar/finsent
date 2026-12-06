@@ -24,6 +24,15 @@ final class JobToken
 {
     public const KEY = 'job_token';
     public const MAX_SECONDS = 600;
+
+    /**
+     * Where a purpose's token is kept: each job its own row, so two jobs of the host that run at the same moment do
+     * not replace each other's token ("basket-follow" keeps the row it always had).
+     */
+    public static function keyFor(string $purpose): string
+    {
+        return $purpose === 'basket-follow' ? self::KEY : self::KEY . ':' . $purpose;
+    }
     private const CLOCK_SLACK = 60;                 // the host stamps the end by the database's clock; this is for the rounding on the way
     private const MAX_WRONG_PER_HOUR = 10;          // from one address; then that address waits
     private const MAX_WRONG_ALL = 300;              // from everywhere; then the door is closed for the hour
@@ -79,15 +88,16 @@ final class JobToken
         if (self::tooMany(self::seen(), $hour, $ip)) {
             throw new HttpError(429, 'too many refused requests');
         }
+        $key = self::keyFor($purpose);
         try {
-            $row = Db::one('SELECT v, UNIX_TIMESTAMP() AS now FROM app_settings WHERE k = ?', [self::KEY]);
+            $row = Db::one('SELECT v, UNIX_TIMESTAMP() AS now FROM app_settings WHERE k = ?', [$key]);
         } catch (\PDOException $e) {
             error_log('[finsent] job token: ' . $e->getMessage());
             $row = null;
         }
         // burnt before the work starts: of two requests with the same token only one removes the row
         if (!$row || !self::matches((string) $row['v'], $token, $purpose, (int) $row['now'])
-            || Db::exec('DELETE FROM app_settings WHERE k = ? AND v = ?', [self::KEY, (string) $row['v']]) !== 1) {
+            || Db::exec('DELETE FROM app_settings WHERE k = ? AND v = ?', [$key, (string) $row['v']]) !== 1) {
             self::count($hour, $ip);
             throw new HttpError(403, 'forbidden');
         }

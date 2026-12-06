@@ -8,7 +8,7 @@
     get_price_history: 'Fiyat geçmişi', get_technical_indicators: 'İndikatörler', find_support_resistance: 'Destek / direnç',
     get_patterns: 'Formasyonlar', get_kap_disclosures: 'KAP bildirimleri', news_impact_study: 'Haber etki analizi',
     get_forecast: 'Model tahmini', get_social_sentiment: 'X duygusu', compare_stocks: 'Hisse karşılaştırma',
-    screen_stocks: 'Hisse taraması', backtest_strategy: 'Strateji testi', market_overview: 'Piyasa özeti', chart_actions: 'Grafiğe çizim', get_user_drawings: 'Çizimlerin okunuyor', create_alert: 'Alarm kuruluyor', list_alerts: 'Alarmlar',
+    screen_stocks: 'Hisse taraması', backtest_strategy: 'Strateji testi', market_overview: 'Piyasa özeti', chart_actions: 'Grafiğe çizim', remember_memory: 'Hafızaya yazılıyor', forget_memory: 'Hafızadan siliniyor', get_user_drawings: 'Çizimlerin okunuyor', create_alert: 'Alarm kuruluyor', list_alerts: 'Alarmlar',
     open_strategy_lab: 'Strateji Laboratuvarı açılıyor', get_saved_strategies: 'Kayıtlı stratejiler', get_paper_portfolio: 'Sanal portföy',
     list_paper_accounts: 'Sanal portföylerin', get_paper_account: 'Portföy ayrıntısı', rank_stocks: 'Varlık sıralaması',
     propose_paper_portfolio: 'Portföy planı hazırlanıyor', propose_paper_orders: 'Emir planı hazırlanıyor', propose_paper_change: 'Portföy işlemi hazırlanıyor',
@@ -35,7 +35,36 @@
   let busy = false;
   let snap = false;
   try { history = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch { history = []; }
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(history.slice(-30))); } catch { /* private mode */ } };
+  // The conversation is the person's own and is kept on the server too (GET/POST /api/agent/history), so it opens the
+  // same on every device. This browser's copy is shown first; a change is sent a moment later. If it cannot be sent it
+  // is marked, and the next page load sends it before anything is read back.
+  const DIRTY = 'finsent.agent.history.dirty';
+  let syncTimer = null;
+  const pushHistory = () => {
+    clearTimeout(syncTimer); syncTimer = null;
+    fetch('/api/agent/history', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ history: history.slice(-30) }) })
+      .then((r) => { if (!r.ok) throw new Error(); try { localStorage.removeItem(DIRTY); } catch { /* ignore */ } })
+      .catch(() => { try { localStorage.setItem(DIRTY, '1'); } catch { /* ignore */ } });
+  };
+  const save = () => {
+    try { localStorage.setItem(KEY, JSON.stringify(history.slice(-30))); localStorage.setItem(DIRTY, '1'); } catch { /* private mode */ }
+    clearTimeout(syncTimer); syncTimer = setTimeout(pushHistory, 1200);
+  };
+  window.addEventListener('pagehide', () => { if (syncTimer) pushHistory(); });
+  (async () => {
+    let dirty = false;
+    try { dirty = localStorage.getItem(DIRTY) === '1'; } catch { /* ignore */ }
+    if (dirty) { pushHistory(); return; }                  // this device has the newest turns
+    try {
+      const r = await fetch('/api/agent/history', { cache: 'no-store' });
+      if (!r.ok) return;
+      const j = await r.json();
+      if (!Array.isArray(j.history) || busy || JSON.stringify(j.history) === JSON.stringify(history.slice(-30))) return;
+      history = j.history;
+      try { localStorage.setItem(KEY, JSON.stringify(history)); } catch { /* ignore */ }
+      if (document.body.classList.contains('agent-open') && !memView) renderHistory();
+    } catch { /* offline: this browser's copy stays */ }
+  })();
 
   // ---------------------------------------------------------------- context
   function context() {
@@ -179,7 +208,41 @@
     else if (act === 'cancel' && !running.has(rec.plan.id)) { rec.state = 'cancelled'; save(); paint(rec); }
     else if (act === 'open') goTo(`#/portfoy/${rec.accountId || rec.plan.account?.id}`, rec.plan.market);
   });
+  // ---------------------------------------------------------------- lasting memory ("Hafıza"): the person sees and edits it
+  let memView = false;
+  async function renderMemory() {
+    memView = true;
+    $a('#agent-mem').classList.add('on');
+    body().innerHTML = '<div class="msg bot"><p>Yükleniyor…</p></div>';
+    let list = [], max = 60;
+    try { const r = await api('/memory'); list = r.memories || []; max = r.max || max; } catch (e) { body().innerHTML = `<div class="msg err">${esc(e.message)}</div>`; return; }
+    if (!memView) return;
+    body().innerHTML = `<div class="mem">
+      <p class="muted small">Asistan her sohbete bu listeyle başlar. Kendin ekleyebilir ya da silebilirsin; sohbet sırasında
+        "bunu hatırla" dersen asistan da ekler. Şifre, kart ya da anahtar gibi gizli bilgiler yazılmaz.</p>
+      <form class="mem-add"><input class="field" maxlength="300" placeholder="ör. Orta riskliyim, 5 yıllık vadeyle yatırım yapıyorum">
+        <button class="btn" type="submit">Ekle</button></form>
+      ${list.length ? `<ul class="mem-list">${list.map((m) => `<li><span>${esc(m.text)}</span><span class="muted small">${m.source === 'agent' ? 'asistan' : 'sen'} · ${esc(String(m.created_at).slice(0, 10))}</span>
+        <button class="pill-x" data-del="${m.id}" title="Sil">✕</button></li>`).join('')}</ul>` : '<p class="muted">Hafıza şimdilik boş.</p>'}
+      <p class="muted small">${list.length} / ${max} kayıt</p>
+      <button class="btn ghost" type="button" data-back>Sohbete dön</button></div>`;
+    body().querySelector('[data-back]').onclick = closeMemory;
+    body().querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => {
+      try { await api(`/memory/${b.dataset.del}/delete`, { method: 'POST' }); } catch (e) { toast(e.message); }
+      renderMemory();
+    });
+    body().querySelector('.mem-add').onsubmit = async (e) => {
+      e.preventDefault();
+      const inp = e.target.querySelector('input'), text = inp.value.trim();
+      if (!text) return;
+      try { await api('/memory', { method: 'POST', body: JSON.stringify({ text }) }); inp.value = ''; } catch (err) { toast(err.message); }
+      renderMemory();
+    };
+  }
+  function closeMemory() { memView = false; $a('#agent-mem').classList.remove('on'); renderHistory(); }
+
   function renderHistory() {
+    memView = false; $a('#agent-mem')?.classList.remove('on');
     body().innerHTML = '';
     if (!history.length) {
       const c = context();
@@ -224,6 +287,7 @@
     if (!text || busy) return;
     busy = true;
     $a('#agent-send').disabled = true;
+    if (memView) renderHistory();                        // the memory list was open: back to the conversation
     if (!history.length) body().innerHTML = '';
     history.push({ role: 'user', content: text });
     const u = document.createElement('div'); u.className = 'msg user'; u.textContent = text; body().appendChild(u);
@@ -333,6 +397,7 @@
   $a('#agent-toggle').onclick = () => toggle();
   $a('#agent-close').onclick = () => toggle(false);
   $a('#agent-new').onclick = () => { history = []; save(); renderHistory(); };
+  $a('#agent-mem').onclick = () => (memView ? closeMemory() : renderMemory());
   $a('#agent-snap').onclick = () => {
     if (typeof lw === 'undefined' || !lw) { toast('Grafik görüntüsü için bir hisse sayfası açık olmalı'); return; }
     snap = !snap; $a('#agent-snap').classList.toggle('on', snap);

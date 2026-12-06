@@ -12,12 +12,14 @@ use FinSent\Controllers\AlertController;
 use FinSent\Controllers\AnalysisController;
 use FinSent\Controllers\DisclosureController;
 use FinSent\Controllers\DrawingController;
+use FinSent\Controllers\ExchangeController;
 use FinSent\Controllers\FeedbackController;
 use FinSent\Controllers\FundController;
 use FinSent\Controllers\HostController;
 use FinSent\Controllers\InstrumentController;
 use FinSent\Controllers\LiveController;
 use FinSent\Controllers\MarketController;
+use FinSent\Controllers\MemoryController;
 use FinSent\Controllers\ModelController;
 use FinSent\Controllers\OverviewController;
 use FinSent\Controllers\PairController;
@@ -95,6 +97,12 @@ final class Routes
         $router->post('/api/insights/{symbol}', [AnalysisController::class, 'insight']);
         // the assistant's own address (POST /api/agent) streams and is answered before the router; this prices one of its plans anew for the card that applies it
         $router->post('/api/agent/plan', [AgentController::class, 'plan']);
+        // what the app keeps of each person: the assistant's conversation (on every device) and its lasting memory
+        $router->get('/api/agent/history', [MemoryController::class, 'history']);
+        $router->post('/api/agent/history', [MemoryController::class, 'saveHistory']);
+        $router->get('/api/memory', [MemoryController::class, 'list']);
+        $router->post('/api/memory', [MemoryController::class, 'add']);
+        $router->post('/api/memory/{id}/delete', [MemoryController::class, 'delete']);
         // strategy lab (backtests run in the browser; these serve data, Grok and saved strategies)
         $router->get('/api/strategy/status', [StrategyController::class, 'status']);
         $router->get('/api/strategy/data', [StrategyController::class, 'data']);              // any basket, any dates: too many answers, each large
@@ -114,6 +122,14 @@ final class Routes
         $router->post('/api/paper/{id}/reset', [PaperController::class, 'reset']);
         $router->post('/api/paper/{id}/link', [PaperController::class, 'link']);
         $router->post('/api/paper/{id}/delete', [PaperController::class, 'delete']);
+        // the visitor's own Binance account: key (kept encrypted), balances, orders by hand, strategies that trade it
+        $router->get('/api/exchange', [ExchangeController::class, 'overview']);
+        $router->get('/api/exchange/account', [ExchangeController::class, 'account']);
+        $router->post('/api/exchange/keys', [ExchangeController::class, 'saveKey']);
+        $router->post('/api/exchange/keys/{network}/delete', [ExchangeController::class, 'deleteKey']);
+        $router->post('/api/exchange/order', [ExchangeController::class, 'order']);
+        $router->post('/api/exchange/bots', [ExchangeController::class, 'createBot']);
+        $router->post('/api/exchange/bots/{id}/{action}', [ExchangeController::class, 'botAction']);
         // markets beyond Borsa İstanbul: crypto pairs and US stocks
         $router->shared('/api/markets', [WorldController::class, 'markets']);
         $router->shared('/api/world-scan', [WorldController::class, 'scan']);

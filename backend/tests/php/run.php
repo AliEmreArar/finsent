@@ -891,13 +891,17 @@ check('job door: answered before anybody is asked to sign in, by its token alone
     $index = (string) file_get_contents(dirname((string) (new \ReflectionClass(\FinSent\Router::class))->getFileName()) . '/../public/index.php');
     $door = strpos($index, "'/api/jobs/basket-follow'");
     eq($door !== false && $door < strpos($index, 'Auth::boot()'), true);                // before the sign-in check
-    eq(preg_match('#/api/jobs/basket-follow\' && \$method === \'POST\'\) \{\s+try \{\s+Auth::checkOrigin\(\$method\);\s+Http::json\(JobController::basketFollow\(\)\);#', $index), 1);
+    // each job's address, and nothing else, reaches its method of JobController
+    eq(preg_match("#\\\$jobs = \\['/api/jobs/basket-follow' => 'basketFollow', '/api/jobs/bots-plan' => 'botsPlan', '/api/jobs/bots-run' => 'botsRun'\\];\\s+if \\(isset\\(\\\$jobs\\[\\\$path\\]\\) && \\\$method === 'POST'\\) \\{\\s+try \\{\\s+Auth::checkOrigin\\(\\\$method\\);\\s+Http::json\\(JobController::\\{\\\$jobs\\[\\\$path\\]\\}\\(\\)\\);#", $index), 1);
     foreach (\FinSent\Routes::build()->routes() as $r) {
         eq(str_starts_with($r['pattern'], '/api/jobs'), false, $r['pattern']);          // a session does not reach it through the router either
     }
-    $m = new \ReflectionMethod(\FinSent\Controllers\JobController::class, 'basketFollow');
-    $body = implode('', array_slice(file((string) $m->getFileName()), $m->getStartLine() - 1, $m->getEndLine() - $m->getStartLine() + 1));
-    eq(preg_match('/JobToken::redeem\(.*\);\s+.*\s+return Auth::sealed\(/', $body), 1); // the token first; then the work, with the visitor's identity out of reach
+    foreach (['basketFollow' => 'basket-follow', 'botsPlan' => 'bots-plan', 'botsRun' => 'bots-run'] as $fn => $purpose) {
+        $m = new \ReflectionMethod(\FinSent\Controllers\JobController::class, $fn);
+        $body = implode('', array_slice(file((string) $m->getFileName()), $m->getStartLine() - 1, $m->getEndLine() - $m->getStartLine() + 1));
+        eq(preg_match("/^\\s*JobToken::redeem\\('$purpose',/m", $body), 1, $fn);        // the token, for this job only, before anything else
+        eq(preg_match('/JobToken::redeem\(.*\);\s+(.*\s+)?return Auth::sealed\(/', $body), 1, $fn);   // then the work, with the visitor's identity out of reach
+    }
     $src = (string) file_get_contents((string) (new \ReflectionClass(\FinSent\Services\BasketFollow::class))->getFileName());
     eq(preg_match('/\b(Auth|Usage)::/', $src), 0);
     eq(preg_match('/INSERT INTO paper_trades/', $src), 0);                              // no second trading engine: fills are PaperController's
@@ -1009,6 +1013,127 @@ check('KAP as it arrives: the time a page may ask from, the row it gets, and nei
     eq([$routes['/api/kap-live']['shared'], $routes['/api/kap-live']['method']], [false, 'GET']);      // new rows leave no data version: a kept answer would hide them
     eq($routes['/api/news-alert/{symbol}']['shared'], false);
     eq($routes['/api/disclosures']['shared'], true);                                   // the list itself stays kept
+});
+
+check('memory: what is kept, what never is, and the conversation as it may be stored', function (): void {
+    $M = \FinSent\Controllers\MemoryController::class;
+    eq($M::clean("  Orta   riskli\n yatırımcı <b>x</b> "), 'Orta riskli yatırımcı x');
+    eq($M::clean('   '), null);
+    eq(mb_strlen((string) $M::clean(str_repeat('a', 900))), $M::MAX_TEXT);
+    foreach (['Binance api key: abc', 'şifrem 1234', 'parola: x', 'IBAN TR12 0006 1005 1978 6457 8413 26', 'kart 4111 1111 1111 1111',
+              'token ' . str_repeat('a1', 25), 'secret phrase', 'seed kelimelerim'] as $bad) {
+        eq($M::forbidden($bad), true, $bad);
+    }
+    foreach (['Orta riskliyim, 5 yıllık vadeyle yatırım yapıyorum', 'THYAO ve ASELS tutuyorum, 300 lot', 'Yanıtları kısa ister', 'Telefon 0532 123 45 67 değil'] as $ok) {
+        eq($M::forbidden($ok), false, $ok);
+    }
+    eq($M::cleanHistory('x'), null);
+    eq($M::cleanHistory(['a' => 1]), null);
+    $h = $M::cleanHistory([['role' => 'system', 'content' => 'x'], ['role' => 'user', 'content' => 'selam'],
+        ['role' => 'assistant', 'content' => 'merhaba', 'meta' => '<img src=x onerror=alert(1)> 2 araç', 'plans' => [['plan' => ['id' => 'p1']]], 'evil' => 1]]);
+    eq(count($h), 2);
+    eq($h[1]['meta'], '&lt;img src=x onerror=alert(1)&gt; 2 araç');
+    eq(isset($h[1]['evil']), false);
+    eq($h[1]['plans'][0]['plan']['id'], 'p1');
+    eq(count($M::cleanHistory(array_fill(0, 100, ['role' => 'user', 'content' => 'x']))), 40);
+    $routes = array_column(\FinSent\Routes::build()->routes(), null, 'pattern');
+    eq($routes['/api/agent/history']['shared'], false);
+    eq($routes['/api/memory']['shared'], false);
+    $tools = array_column(array_filter(\FinSent\Services\AgentTools::definitions(), fn($t) => isset($t['name'])), null, 'name');
+    eq(isset($tools['remember_memory'], $tools['forget_memory']), true);
+});
+
+check('vault: a secret opens only with its key and in its own place', function (): void {
+    $k = str_repeat('k', 40);
+    $c = \FinSent\Vault::encrypt('gizli', 'binance|a@b|live|key', $k);
+    eq(str_starts_with($c, 'v1:'), true);
+    eq(\FinSent\Vault::decrypt($c, 'binance|a@b|live|key', $k), 'gizli');
+    eq(\FinSent\Vault::decrypt($c, 'binance|c@d|live|key', $k), null);                 // another person's row
+    eq(\FinSent\Vault::decrypt($c, 'binance|a@b|live|secret', $k), null);              // another field
+    eq(\FinSent\Vault::decrypt($c, 'binance|a@b|live|key', str_repeat('z', 40)), null);  // another key
+    eq(\FinSent\Vault::decrypt('v1:' . base64_encode(str_repeat('x', 40)), 'binance|a@b|live|key', $k), null);
+    eq(\FinSent\Vault::decrypt('plain', 'x', $k), null);
+    eq(\FinSent\Vault::encrypt('gizli', 'x', $k) === \FinSent\Vault::encrypt('gizli', 'x', $k), false);     // a fresh nonce each time
+    throwsHttp(fn() => \FinSent\Vault::encrypt('x', 'y', 'short'), 503);
+});
+
+check('binance: signature, steps, rules, fills and messages', function (): void {
+    $B = \FinSent\Services\Binance::class;
+    // Binance's documented example (SIGNED endpoint security, HMAC)
+    eq($B::sign('symbol=LTCBTC&side=BUY&type=LIMIT&timeInForce=GTC&quantity=1&price=0.1&recvWindow=5000&timestamp=1499827319559',
+        'NhqPtmdSJYdKjVHjA7PZj4Mge3R5YNiP1e3UZjInClVN65XAbvqqM6A7H5fATj0j'), 'c8db56825ae71d6d79447849e617115f4a920fa2acdcab2b053c4b2838bd6b71');
+    eq($B::keyShape(str_repeat('a', 64)), true);
+    eq($B::keyShape(str_repeat('a', 63)), false);
+    eq($B::keyShape(str_repeat('a', 63) . '-'), false);
+    eq($B::floorStep(0.123456789, '0.00001000'), '0.12345');
+    eq($B::floorStep(12.9, '1.00000000'), '12');
+    eq($B::floorStep(0.3, '0.10000000'), '0.3');                                       // 0.3 / 0.1 is 2.9999…: not rounded down to 0.2
+    eq($B::floorStep(-1, '0.1'), '0');
+    $r = $B::filters(['symbol' => 'BTCUSDT', 'status' => 'TRADING', 'baseAsset' => 'BTC', 'quoteAsset' => 'USDT', 'filters' => [
+        ['filterType' => 'PRICE_FILTER', 'tickSize' => '0.01'],
+        ['filterType' => 'LOT_SIZE', 'minQty' => '0.00001000', 'stepSize' => '0.00001000'],
+        ['filterType' => 'MARKET_LOT_SIZE', 'minQty' => '0.00000000', 'stepSize' => '0.00000000'],
+        ['filterType' => 'NOTIONAL', 'minNotional' => '5.00000000']]]);
+    eq([$r['base'], $r['step'], $r['min_qty'], $r['min_notional'], $r['trading']], ['BTC', '0.00001000', 0.00001, 5.0, true]);
+    $r = $B::filters(['status' => 'BREAK', 'filters' => [['filterType' => 'LOT_SIZE', 'minQty' => '0.1', 'stepSize' => '0.1'], ['filterType' => 'MARKET_LOT_SIZE', 'minQty' => '1', 'stepSize' => '1']]]);
+    eq([$r['step'], $r['min_qty'], $r['trading']], ['1', 1.0, false]);
+    $buy = $B::fillOf(['side' => 'BUY', 'executedQty' => '0.00100000', 'cummulativeQuoteQty' => '60.00', 'fills' => [
+        ['price' => '60000', 'qty' => '0.001', 'commission' => '0.000001', 'commissionAsset' => 'BTC']]], 'BTC', 'USDT');
+    eq([round($buy['qty'], 8), $buy['quote'], $buy['price']], [0.000999, 60.0, 60000.0]);
+    $sell = $B::fillOf(['side' => 'SELL', 'executedQty' => '0.001', 'cummulativeQuoteQty' => '60', 'fills' => [
+        ['commission' => '0.06', 'commissionAsset' => 'USDT'], ['commission' => '0.0001', 'commissionAsset' => 'BNB']]], 'BTC', 'USDT');
+    eq([$sell['qty'], round($sell['quote'], 2), $sell['fee_other']], [0.001, 59.94, '0.0001 BNB']);
+    eq(str_contains($B::explain(400, -2015, 'Invalid API-key'), 'IP kısıtı'), true);
+    eq($B::explain(400, -2010, 'Account has insufficient balance for requested action.'), 'Bakiye yetersiz.');
+    eq(str_contains($B::explain(400, -1013, 'Filter failure: NOTIONAL'), 'en küçük'), true);
+    eq(str_contains($B::explain(451, 0, ''), 'kabul etmedi'), true);
+});
+
+check('bots: keys that may not be kept, weights, and the orders that bring a bot to them', function (): void {
+    $T = \FinSent\Services\TradeBots::class;
+    eq($T::refuseKey(['enableSpotAndMarginTrading' => true, 'enableWithdrawals' => false]), '');
+    eq(str_contains($T::refuseKey(['enableSpotAndMarginTrading' => true, 'enableWithdrawals' => true]), 'para çekme'), true);
+    eq(str_contains($T::refuseKey(['enableSpotAndMarginTrading' => true, 'enableInternalTransfer' => true]), 'aktarabiliyor'), true);
+    eq(str_contains($T::refuseKey(['enableSpotAndMarginTrading' => false]), 'spot işlem'), true);
+    eq([$T::baseOf('BTCUSDT'), $T::baseOf('1000PEPEUSDT'), $T::baseOf('BTCTRY'), $T::baseOf('USDT')], ['BTC', '1000PEPE', null, null]);
+    $syms = ['BTCUSDT', 'ETHUSDT'];
+    eq($T::cleanTargets(['ETHUSDT' => 0.3, 'BTCUSDT' => 0.5], $syms), ['BTCUSDT' => 0.5, 'ETHUSDT' => 0.3]);
+    eq($T::cleanTargets(['BTCUSDT' => 0], $syms), []);
+    eq($T::cleanTargets([], $syms), []);
+    eq($T::cleanTargets(['XRPUSDT' => 0.1], $syms), null);                             // not the bot's coin
+    eq($T::cleanTargets(['BTCUSDT' => 0.7, 'ETHUSDT' => 0.6], $syms), null);           // more than the whole
+    eq($T::cleanTargets(['BTCUSDT' => -0.1], $syms), null);
+    eq($T::cleanTargets(['BTCUSDT' => 'NAN'], $syms), null);
+    eq($T::cleanTargets('x', $syms), null);
+    eq($T::signalDay(strtotime('2026-12-06 00:30:00 UTC')), '2026-12-05');
+    $rule = fn($b) => ['base' => $b, 'quote' => 'USDT', 'step' => '0.00010000', 'min_qty' => 0.0001, 'min_notional' => 5.0, 'trading' => true, 'quote_market' => true];
+    $rules = ['BTCUSDT' => $rule('BTC'), 'ETHUSDT' => $rule('ETH')];
+    $px = ['BTCUSDT' => 50000.0, 'ETHUSDT' => 2500.0];
+    // a new bot with 1000 USDT: half in BTC, a quarter in ETH; no sells; buys capped by the largest order
+    eq($T::plan('sell', ['BTCUSDT' => 0.5, 'ETHUSDT' => 0.25], [], 1000, $px, $rules, ['USDT' => 5000], 300), []);
+    $b = $T::plan('buy', ['BTCUSDT' => 0.5, 'ETHUSDT' => 0.25], [], 1000, $px, $rules, ['USDT' => 5000], 300);
+    eq(array_map(fn($o) => [$o['symbol'], $o['side'], $o['quote']], $b), [['BTCUSDT', 'buy', '300.00'], ['ETHUSDT', 'buy', '250.00']]);
+    // never more than the account's free USDT, whatever the bot's cash says
+    $b = $T::plan('buy', ['BTCUSDT' => 1.0], [], 1000, $px, $rules, ['USDT' => 100], 1000);
+    eq($b[0]['quote'], '99.80');
+    // the strategy leaves BTC: everything the bot bought is sold, but never more than the account holds
+    $s = $T::plan('sell', [], ['BTCUSDT' => 0.01], 0, $px, $rules, ['BTC' => 0.0079], 1000);
+    eq(array_map(fn($o) => [$o['symbol'], $o['qty']], $s), [['BTCUSDT', '0.0079']]);
+    // a small difference (under 1 % of the bot's value and Binance's minimum) is left alone
+    eq($T::plan('buy', ['BTCUSDT' => 0.5], ['BTCUSDT' => 0.0099], 505, $px, $rules, ['USDT' => 5000], 1000), []);
+    // too big a position is cut back to its weight
+    $s = $T::plan('sell', ['BTCUSDT' => 0.5], ['BTCUSDT' => 0.02], 0, $px, $rules, ['BTC' => 1], 1000);
+    eq([$s[0]['qty'], $s[0]['why']], ['0.0100', 'hedef ağırlığın üstünde']);
+    // a coin that does not trade, or has no price, is skipped
+    $rules['ETHUSDT']['trading'] = false;
+    eq($T::plan('buy', ['ETHUSDT' => 0.5], [], 1000, $px, $rules, ['USDT' => 5000], 1000), []);
+    eq($T::plan('buy', ['BTCUSDT' => 0.5], [], 1000, [], $rules, ['USDT' => 5000], 1000), []);
+    eq($T::engineConfig([], '2025-01-01')['lotSize'], 1e-6);
+    eq(\FinSent\JobToken::keyFor('basket-follow'), 'job_token');
+    eq(\FinSent\JobToken::keyFor('bots-run'), 'job_token:bots-run');
+    $routes = array_column(\FinSent\Routes::build()->routes(), null, 'pattern');
+    eq($routes['/api/exchange']['shared'], false);
+    eq(isset($routes['/api/jobs/bots-run']), false);                                  // answered before the router, with its token
 });
 
 echo "\n$passed passed, $failed failed\n";

@@ -590,3 +590,95 @@ CREATE TABLE IF NOT EXISTS api_cache (
     created_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     KEY idx_cache_created (created_at)
 ) ENGINE=InnoDB;
+
+-- what the assistant keeps of each person (MemoryController): its conversation, on every device, and the short facts
+-- the person asked it to remember. Personal rows: never exported, never pushed.
+CREATE TABLE IF NOT EXISTS user_memory (
+    id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+    owner       VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+    text        VARCHAR(400) NOT NULL,
+    source      VARCHAR(8)   NOT NULL DEFAULT 'user',
+    created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_user_memory_owner (owner, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS agent_history (
+    owner       VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    payload     MEDIUMTEXT   NOT NULL,
+    updated_at  TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (owner)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- a person's own Binance account (ExchangeController, TradeBots): the API key and secret encrypted with the copy's
+-- FINSENT_VAULT_KEY (never in this database), the strategies that trade it (bots), what each bot holds, the weights of
+-- each day (one row per bot and day: a day is traded once), and every order. Personal rows: never exported, never pushed.
+CREATE TABLE IF NOT EXISTS exchange_keys (
+    id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+    owner       VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    exchange    VARCHAR(16)  NOT NULL DEFAULT 'binance',
+    network     VARCHAR(8)   NOT NULL,
+    key_enc     TEXT         NOT NULL,
+    secret_enc  TEXT         NOT NULL,
+    key_hint    VARCHAR(16)  NOT NULL,
+    permissions JSON         NULL,
+    created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    checked_at  TIMESTAMP    NULL,
+    UNIQUE KEY uq_exchange_keys (owner, exchange, network)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS trade_bots (
+    id             BIGINT AUTO_INCREMENT PRIMARY KEY,
+    owner          VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    key_id         BIGINT       NOT NULL,
+    strategy_id    BIGINT       NOT NULL,
+    name           VARCHAR(120) NOT NULL,
+    symbols        VARCHAR(400) NOT NULL,
+    budget_usdt    DOUBLE       NOT NULL,
+    cash_usdt      DOUBLE       NOT NULL,
+    max_order_usdt DOUBLE       NOT NULL,
+    status         VARCHAR(10)  NOT NULL DEFAULT 'active',
+    last_as_of     DATE         NULL,
+    last_status    VARCHAR(400) NULL,
+    last_run_at    TIMESTAMP    NULL,
+    created_at     TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_trade_bots_owner (owner),
+    KEY idx_trade_bots_status (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS bot_positions (
+    bot_id      BIGINT       NOT NULL,
+    symbol      VARCHAR(20)  NOT NULL,
+    qty         DOUBLE       NOT NULL,
+    cost_usdt   DOUBLE       NOT NULL DEFAULT 0,
+    PRIMARY KEY (bot_id, symbol)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS bot_signals (
+    id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+    bot_id      BIGINT       NOT NULL,
+    as_of       DATE         NOT NULL,
+    targets     JSON         NOT NULL,
+    status      VARCHAR(10)  NOT NULL DEFAULT 'running',
+    result      JSON         NULL,
+    created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_bot_signals (bot_id, as_of)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS exchange_orders (
+    id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+    owner       VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    key_id      BIGINT       NOT NULL,
+    network     VARCHAR(8)   NOT NULL,
+    bot_id      BIGINT       NULL,
+    symbol      VARCHAR(20)  NOT NULL,
+    side        VARCHAR(4)   NOT NULL,
+    qty         DOUBLE       NULL,
+    quote_usdt  DOUBLE       NULL,
+    price       DOUBLE       NULL,
+    status      VARCHAR(16)  NOT NULL,
+    order_id    VARCHAR(32)  NULL,
+    note        VARCHAR(255) NULL,
+    created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_exchange_orders_owner (owner, id),
+    KEY idx_exchange_orders_bot (bot_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

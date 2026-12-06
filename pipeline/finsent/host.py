@@ -88,7 +88,7 @@ from .storage import Lake
 log = logging.getLogger(__name__)
 
 JOBS = ("live-bist", "live-us", "live-crypto", "live-instrument", "daily-bist", "daily-world", "daily-instrument", "kap-now",
-        "research", "evening", "follow", "funds-returns", "funds-reports", "x-now", "gold", "morning", "research-weekly", "watch",
+        "research", "evening", "follow", "bots", "funds-returns", "funds-reports", "x-now", "gold", "morning", "research-weekly", "watch",
         "bootstrap")
 # The jobs that live in a module of their own: job -> (module, function). Each is one function
 # (settings, now) -> a flat dict with "ok" and a few short facts. The module is imported when the
@@ -101,6 +101,7 @@ MODULE_JOBS = {
     "funds-reports":   ("host_funds", "reports"),        # newly filed fund reports
     "x-now":           ("host_social", "discover"),      # which stocks X talks about most (one call)
     "follow":          ("host_follow", "run"),           # the copy trades the portfolios that follow the model basket
+    "bots":            ("host_bots", "run"),             # people's strategies trade their own Binance accounts (run here in a sandbox, traded by the copy)
     "watch":           ("host_watch", "run"),            # freshness and job results into app_settings; no outside request
 }
 STATE_KEY = "state/host.json"     # what this host remembers: the target it was primed for, the days with a complete pass, a pending mark

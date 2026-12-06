@@ -57,25 +57,33 @@ final class StrategyController
     public static function data(): array
     {
         $symbols = self::parseSymbols(Http::query('symbols'));
+        return self::dataFor($symbols, strtoupper(Http::query('currency', 'TRY')), Http::dateQuery('from'), Http::dateQuery('to'),
+            Http::intQuery('warmup_days', self::WARMUP_DAYS, 30, 6000), Http::query('sentiment', '1') !== '0', Http::query('benchmark'));
+    }
+
+    /**
+     * The same answer for any caller (the page above; the Binance follower's job, TradeBots::jobs).
+     * @param list<string> $symbols
+     * @return array<string,mixed>
+     */
+    public static function dataFor(array $symbols, string $currency, ?string $from, ?string $to, int $warm, bool $withSentiment, ?string $benchmark): array
+    {
         // the market of the first symbol decides the calendar and the default benchmark (crypto trades every day)
         $market = Markets::of($symbols[0]);
         $bench = Markets::info($market)['benchmark'];
-        $currency = strtoupper(Http::query('currency', 'TRY'));
         if ($currency === 'NATIVE') {      // what a portfolio of that market holds: TL for BIST, dollars for crypto and US stocks
             $currency = Markets::info($market)['currency'];
         }
         if (!in_array($currency, ['TRY', 'USD'], true)) {
             throw new HttpError(400, 'currency: TRY|USD|NATIVE');
         }
-        $to = Http::dateQuery('to') ?? (Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE symbol = ?', [$bench])['d'] ?? date('Y-m-d'));
-        $from = Http::dateQuery('from') ?? (new \DateTimeImmutable($to))->modify('-5 years')->format('Y-m-d');
+        $to = $to ?? (Db::one('SELECT MAX(trade_date) AS d FROM market_daily WHERE symbol = ?', [$bench])['d'] ?? date('Y-m-d'));
+        $from = $from ?? (new \DateTimeImmutable($to))->modify('-5 years')->format('Y-m-d');
         if ($from >= $to) {
             throw new HttpError(400, 'from must be before to');
         }
         // weekly / monthly strategies need more history before the start for their indicators
-        $warm = Http::intQuery('warmup_days', self::WARMUP_DAYS, 30, 6000);
         $warmFrom = (new \DateTimeImmutable($from))->modify('-' . $warm . ' days')->format('Y-m-d');
-        $withSentiment = Http::query('sentiment', '1') !== '0';
 
         $series = [];
         $missing = [];
@@ -105,7 +113,7 @@ final class StrategyController
         }
 
         $benchmark = null;
-        $bmSym = strtoupper(Http::query('benchmark', $bench));
+        $bmSym = strtoupper($benchmark ?? $bench);
         if ($bmSym !== 'NONE' && preg_match('/^[A-Z0-9]{1,12}$/', $bmSym)) {
             try {
                 $b = MarketController::loadBars($bmSym, '1d', 'all', $currency, $warmFrom, $to)['bars'];

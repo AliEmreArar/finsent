@@ -2023,6 +2023,7 @@ const ROUTES = { piyasa: pageMarket, hisse: pageStock, cift: (v, a) => pagePair(
   portfoy: (v, a) => window.pagePaper(v, a),
   model: (v) => window.pageModel(v), takas: (v, a) => window.pageTakas(v, a), akd: (v, a) => window.pageAkd(v, a), fonlar: (v, a) => window.pageFunds(v, a),
   madenler: (v) => window.pageMetals(v),
+  binance: (v) => window.pageBinance(v),
   tarama: (v) => window.pageScan(v) };
 async function route() {
   const [, name = 'piyasa', arg] = location.hash.split('/');

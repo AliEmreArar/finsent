@@ -1186,3 +1186,33 @@ kopyaya gerçek çağrısı, Docker'lı `share_selftest.py` (yeni giriş, iş ka
 eklendi, çalıştırılmadı), TiDB istek birimi tüketimi. **Açık.** Kalan Kasım fon raporları; ilk hafta
 içi akşamından sonra `durum.sh` ve Sistem sayfası kontrol edilmeli; masaüstü push'u kullanıcı kapatacak.
 
+## 32. Kalıcı çizimler, asistan hafızası, Binance botları (2026-12-06, kullanıcı isteği)
+
+İstek: "coin kısmına Binance API bağlayarak insanların kendi stratejilerine göre işlem açabilmesini sağlayan bir şey yaz;
+uygulamada memory mantığı olsun, sohbette de memory yok, her kullanıcının kendi db'si olabilir; grafik üstüne çizdikleri
+şeyler kaybolmasın." Kullanıcı Binance anahtarlarının sunucuda şifreli tutulmasını seçti (7/24 bot).
+
+- **Çizimler** (`assets/draw.js`): sunucuya zaten kaydediliyordu; ama okuma başarısız olunca (oturum, ağ) liste boş
+  sayılıyor ve sonraki çizim sunucudaki listenin yerine yazılıyordu. Artık sunucunun listesi okunmadan sunucuya yazılmaz
+  (`synced`); her sembolün listesi tarayıcıda da tutulur, sunucuya ulaşılamazken orada birikir ve bağlantı gelince yalnızca
+  eksik çizimler eklenir. Bekleyen kayıt, sembol değişince kendi sembolüne gider (eskiden yeni sembolün listesi eski sembole
+  yazılabiliyordu).
+- **Asistan hafızası** (`MemoryController`, tablolar `user_memory`, `agent_history`): sohbet her cihazda aynı açılır
+  (GET/POST `/api/agent/history`); asistan `remember_memory` / `forget_memory` araçlarıyla kalıcı bilgi yazar (yalnızca
+  kullanıcının kendi mesajı isterse; şifre, anahtar, IBAN, kart gibi şeyleri `forbidden()` reddeder), liste her sohbetin
+  bağlamının başına konur. Panelde "Hafıza" düğmesi: gör, ekle, sil. Her satır `Auth::owner()` ile kişiye bağlı.
+- **Binance** (`#/binance`, `ExchangeController`, `Services/Binance.php`, `Services/TradeBots.php`, `Vault.php`):
+  anahtar Binance'e sorularak denenir; gerçek hesapta para çekme ya da hesaplar arası aktarım izni varsa reddedilir (her
+  emirde yeniden bakılır). Anahtar ve gizli anahtar AES-256-GCM ile, Render'daki `FINSENT_VAULT_KEY`'den türetilen anahtarla
+  şifrelenir; bağlam (sahip, ağ, alan) şifreye bağlıdır. Bu anahtar yoksa sayfa kapalı kalır. Elle piyasa emri; strateji
+  botları (bütçe, tek emir sınırı, en çok 5 bot × 10 parite, yalnızca günlük mum, yalnızca USDT pariteleri).
+  Akış: sunucu `bots` işi (03:50) -> `POST /api/jobs/bots-plan` (tek kullanımlık jeton, `app_settings['job_token:bots-plan']`)
+  -> kod + günlük mumlar (dün, UTC) -> `strategy-runner/runner.js --stdin` korumalı alanda -> `apply.targetWeights` ile
+  hedef ağırlıklar -> `POST /api/jobs/bots-run` -> kopya ağırlıkları yeniden doğrular, `bot_signals`'a gün başına bir satır
+  yazar (ikinci istek bir şey yapmaz; yarıda kalan gün "running" kalır, kendiliğinden tekrar denenmez), önce satar sonra alır.
+  Bot yalnızca kendi bütçesini ve kendi aldığı coinleri yönetir; hesabın serbest bakiyesini ve tek emir sınırını aşmaz.
+- Testler: `run.php` (hafıza, kasa, Binance imzası/adım/kurallar/dolum, bot planı, iş kapısı), `runner.test.js`
+  (`targetWeights`), `test_host_bots.py` (korumalı alandan kaçış, sonsuz döngü, korumalı alan yoksa hiçbir strateji çalışmaz).
+- Yapılacak: kullanıcı Render'a `FINSENT_VAULT_KEY` ekleyecek (en az 32 karakter rastgele metin, sonradan değiştirilmez).
+  Gerçek bir testnet anahtarıyla uçtan uca deneme henüz yapılmadı (anahtar kullanıcıda).
+
