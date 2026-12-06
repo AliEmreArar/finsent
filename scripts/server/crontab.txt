@@ -67,6 +67,14 @@
 50       20     *   *   1-5   @JOB@ research --if-not-done
 30       21     *   *   1-5   @JOB@ evening --if-not-done
 
+# --- late evening --------------------------------------------------------------------------------
+# companies' newly filed financial statements: the companies that filed with KAP today or lately
+# (read from what kap-now stored), the late filers of a quarter whose deadlines passed, and a few
+# older quarters a company lacks; İş Yatırım three seconds apart, then the US companies whose next
+# 10-Q or 10-K is due (SEC). Most evenings outside the filing windows it asks nothing. Every day:
+# companies file at weekends too. No version of its own.
+20       22     *   *   *     @JOB@ financials
+
 # --- the night -----------------------------------------------------------------------------------
 # newly filed fund reports (KAP, 3 s between pages: long in the first week of a month). Tuesday
 # to Saturday: what was filed on the weekday before. No version of its own.

@@ -1,0 +1,53 @@
+{
+"ok": true,
+"errorCode": null,
+"errorDescription": null,
+"transactionId": "trimmed-for-tests",
+"value": [
+{
+"itemCode": "1BL",
+"itemDescTr": "TOPLAM VARLIKLAR",
+"itemDescEng": "TOTAL ASSETS",
+"value1": "10648885985",
+"value2": "7911234715",
+"value3": null,
+"value4": null
+},
+{
+"itemCode": "2N",
+"itemDescTr": "Özkaynaklar",
+"itemDescEng": "SHAREHOLDERS EQUITY",
+"value1": "3747406984",
+"value2": "2986587096",
+"value3": null,
+"value4": null
+},
+{
+"itemCode": "3C",
+"itemDescTr": "Satış Gelirleri",
+"itemDescEng": "Net Sales",
+"value1": "8422771140",
+"value2": "6123174209",
+"value3": null,
+"value4": null
+},
+{
+"itemCode": "3L",
+"itemDescTr": "DÖNEM KARI (ZARARI)",
+"itemDescEng": "NET PROFIT AFTER TAXES",
+"value1": "286443361",
+"value2": "1134226211",
+"value3": null,
+"value4": null
+},
+{
+"itemCode": "3Z",
+"itemDescTr": "Ana Ortaklık Payları",
+"itemDescEng": "Parent Shares",
+"value1": "286443361",
+"value2": "1134226211",
+"value3": null,
+"value4": null
+}
+]
+}

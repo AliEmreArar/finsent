@@ -14,6 +14,7 @@ use FinSent\Controllers\DisclosureController;
 use FinSent\Controllers\DrawingController;
 use FinSent\Controllers\ExchangeController;
 use FinSent\Controllers\FeedbackController;
+use FinSent\Controllers\FinancialsController;
 use FinSent\Controllers\FundController;
 use FinSent\Controllers\HostController;
 use FinSent\Controllers\InstrumentController;
@@ -154,6 +155,8 @@ final class Routes
         $router->shared('/api/funds/stock/{symbol}', [FundController::class, 'stock']);
         $router->shared('/api/funds/founder/{key}', [FundController::class, 'founder']);
         $router->shared('/api/funds/{code}', [FundController::class, 'show']);
+        // companies' financial statements (Borsa İstanbul from the reports filed with KAP, US stocks from SEC), written by the host
+        $router->shared('/api/financials/{symbol}', [FinancialsController::class, 'show']);
         return $router;
     }
 }

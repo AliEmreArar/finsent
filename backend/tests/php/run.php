@@ -1261,5 +1261,57 @@ check('live and AI bots: the new-bot form is checked before anything is kept', f
     eq(isset($routes['/api/jobs/live-run']) || isset($routes['/api/jobs/live-plan']), false);
 });
 
+check('financials: price ratios, the lines a company uses, single quarters, the source link', function () {
+    $F = \FinSent\Controllers\FinancialsController::class;
+    $s = $F::numbers(['net_profit_ttm' => '146218895515', 'equity' => '1135117000000', 'shares' => '1380000000', 'roe' => null, 'fin_group' => 'XI_29']);
+    eq([$s['shares'], $s['roe'], $s['fin_group'], $s['cash']], [1380000000.0, null, 'XI_29', null]);
+    $r = $F::ratios(300.0, $s);
+    eq($r['market_cap'], 414000000000.0);                               // price x paid-in capital (one lira nominal a share)
+    eq(round($r['pe'], 6), round(414000000000.0 / 146218895515, 6));
+    eq(round($r['pb'], 6), round(414000000000.0 / 1135117000000, 6));
+    $loss = $F::ratios(300.0, ['net_profit_ttm' => -5.0, 'equity' => -1.0, 'shares' => 10.0]);
+    eq([$loss['market_cap'], $loss['pe'], $loss['pb']], [3000.0, null, null]);       // a loss or a negative equity has no ratio
+    eq($F::ratios(null, $s), ['price' => null, 'market_cap' => null, 'pe' => null, 'pb' => null]);
+    eq($F::ratios(300.0, ['net_profit_ttm' => 5.0, 'equity' => 1.0, 'shares' => null])['market_cap'], null);
+    $periods = [['items' => $F::items('{"1BL":2583379000000,"3C":981030000000,"1BM":0}')], ['items' => $F::items(['3C' => 585069000000.0, 'x' => 'yazı'])]];
+    eq($periods[0]['items'], ['1BL' => 2583379000000.0, '3C' => 981030000000.0, '1BM' => 0.0]);
+    eq($periods[1]['items'], ['3C' => 585069000000.0]);
+    eq($F::items('not json'), []);
+    $lines = [['code' => '1BL', 'statement' => 'bs', 'depth' => '0', 'label' => 'TOPLAM VARLIKLAR'], ['code' => '1BM', 'statement' => 'bs', 'depth' => 0, 'label' => 'KAYNAKLAR'],
+              ['code' => '3C', 'statement' => 'is', 'depth' => 1, 'label' => 'Satış Gelirleri'], ['code' => '4C', 'statement' => 'cf', 'depth' => 0, 'label' => 'İşletme']];
+    $used = $F::usedLines($lines, $periods);
+    eq(array_column($used, 'code'), ['1BL', '3C']);                       // a line at zero or without a figure everywhere is not sent
+    eq([$used[0]['depth'], $used[1]['label'], $used[1]['statement']], [0, 'Satış Gelirleri', 'is']);
+    $by = ['2026-9' => ['items' => ['3C' => 981.0]], '2026-6' => ['items' => ['3C' => 585.0]], '2026-3' => ['items' => ['3C' => 258.0]], '2025-12' => ['items' => ['3C' => 1188.0]]];
+    eq($F::quarter($by, 2026, 9, '3C'), 396.0);                           // nine months less six
+    eq($F::quarter($by, 2026, 3, '3C'), 258.0);                           // the first quarter is its own
+    eq($F::quarter($by, 2025, 12, '3C'), null);                           // the nine months of 2025 are not there
+    eq($F::quarter($by, 2026, 9, '3Z'), null);
+    // a company that leaves the parent / minority split empty: no 3Z in the serving copy (its zero is left out), the total in 3L
+    $solo = ['2026-9' => ['items' => ['3L' => 90.0]], '2026-6' => ['items' => ['3L' => 60.0]], '2026-3' => ['items' => ['3Z' => 25.0, '3L' => 30.0]]];
+    eq($F::quarter($solo, 2026, 9, '3Z|3L'), 30.0);
+    eq($F::quarter($solo, 2026, 3, '3Z|3L'), 25.0);                       // the parent's share first where there is one
+    eq([$F::pick(['3L' => 7.0], '3Z|3L'), $F::pick(['3Z' => 4.0, '3L' => 7.0], '3Z|3L'), $F::pick([], '3Z|3L'), $F::pick(['3C' => 1.0], '3C')], [7.0, 4.0, null, 1.0]);
+    $keys = \FinSent\Services\AgentTools::FIN_KEYS;
+    eq([isset($keys['XI_29']['3Z|3L']), isset($keys['UFRS_K']['3ZA|3Z'])], [true, true]);
+    eq([$F::BASIS['XI_29']['equity'], $F::BASIS['UFRS_K']['net'], str_starts_with($F::BASIS['UFRS_K']['equity'], 'toplam'), str_starts_with($F::BASIS['UFRS']['net'], 'toplam')],
+       ['ana ortaklık payı', 'ana ortaklık payı', true, true]);
+    eq(array_values(array_diff(array_keys($F::GROUPS), array_keys($F::BASIS))), []);         // every layout says what its equity is
+    eq(str_ends_with($F::source('THYAO', 'bist')['url'], 'hisse=THYAO'), true);
+    eq(str_starts_with($F::source('AAPL', 'us')['url'], 'https://www.sec.gov/') && str_ends_with($F::source('AAPL', 'us')['url'], 'CIK=AAPL'), true);
+    eq(isset($F::GROUPS['XI_29'], $F::GROUPS['UFRS_K'], $F::GROUPS['UFRS'], $F::GROUPS['US_GAAP']), true);
+});
+
+check('financials: a kept answer per company, read by the page and by the assistant', function () {
+    $routes = array_column(\FinSent\Routes::build()->routes(), null, 'pattern');
+    eq($routes['/api/financials/{symbol}']['shared'], true);
+    eq($routes['/api/financials/{symbol}']['handler'], [\FinSent\Controllers\FinancialsController::class, 'show']);
+    $tools = array_column(array_filter(\FinSent\Services\AgentTools::definitions(), fn($t) => isset($t['name'])), null, 'name');
+    eq(isset($tools['get_financials']), true);
+    eq($tools['get_financials']['parameters']['required'], ['symbol']);
+    eq(str_contains((string) file_get_contents(dirname(__DIR__, 2) . '/public/assets/agent.js'), "get_financials: 'Mali tablolar'"), true);
+    eq(str_contains((string) file_get_contents(dirname(__DIR__, 2) . '/public/app.html'), '/assets/financials.js'), true);
+});
+
 echo "\n$passed passed, $failed failed\n";
 exit($failed ? 1 : 0);

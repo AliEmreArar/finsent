@@ -63,7 +63,12 @@ LIVE = "market_live"                   # the latest delayed quotes (live.py), wr
 # straight into each database and the copy adds its own searches to the ledger. A push sends a table
 # without parts whole (every row there replaced by this machine's), which would remove both: never sent.
 X_LISTS = {"social_trending", "social_spend"}
-SKIP = snapshot.PERSONAL | {STATE, CACHE, LIVE} | X_LISTS
+# Companies' financial statements (financials.py): only the always-on host's store holds them, and
+# it writes them straight into the database it serves. Another machine's database has these tables
+# empty (schema.sql makes them) or holds an older copy, and a push sends a table without parts whole:
+# it would empty them there. Never sent.
+FINANCIALS = {"financial_periods", "financial_lines", "financial_summary"}
+SKIP = snapshot.PERSONAL | {STATE, CACHE, LIVE} | X_LISTS | FINANCIALS
 BATCH = 500
 # A few values in the cloud database's app_settings that the copy and this module leave for each other.
 SETTINGS = "app_settings"

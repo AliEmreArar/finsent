@@ -76,7 +76,7 @@ scripts/server/install-cron.sh --uninstall
 ```
 
 Yalnızca iki işaret satırı arasındaki bloğu yazar; crontab'daki başka satırlara dokunmaz. Depo
-güncellenip `scripts/server/crontab.txt` değiştiğinde yeniden çalıştırılır (şu an 19 satır).
+güncellenip `scripts/server/crontab.txt` değiştiğinde yeniden çalıştırılır (şu an 29 satır).
 
 **4. Dosya izinleri ve saat.** `.env` ve `grok` dosyaları bu makinenin başka hesaplarınca
 okunabiliyorsa kurulum betiği uyarır: `chmod 600 .env grok` (Docker kurulumunu aynı klasörden
@@ -102,6 +102,7 @@ Saatler İstanbul saatidir. Her iş `scripts/server/finsent-job.sh <iş>` ile ç
 | `follow` | Hafta içi 20:15 | Model sepetini izleyen sanal portföyleri kopyada sepete getirir (tek kullanımlık anahtarla) | Yok |
 | `bots` | Her gün 03:50, 10:50 | Binance botları: kopyadan işleri alır, stratejileri ağsız, sırsız ve dosya erişimsiz bir korumalı alanda (`unshare --net` + Node `--permission`) çalıştırır, yalnızca hedef ağırlıkları kopyaya geri verir; emirleri kopya verir | Yok |
 | `bots-live` | Her dakika başlatılır, durdurulana kadar çalışır | Canlı botlar (1 saniyeden 4 saate mumlar, Grok'un karar verdiği yapay zekâ botları): Binance'in herkese açık mumlarını websocket'ten izler, her kapanan mumda stratejiyi bot başına ayrı, kalıcı bir korumalı süreçte (`runner.js --serve`) ya da Grok'la değerlendirir; ağırlıklar değişince kopyaya gönderir, emirleri kopya verir. Ayrıntı ve durdurma aşağıda | Yok |
+| `financials` | Her gün 22:20 | Mali tablolar: son on günde KAP'a finansal rapor veren şirketler (`kap-now`'un yazdığı bildirimlerden okunur, KAP'a ayrıca gidilmez), son tarihi geçmiş çeyreği eksik olanlar, yeni şirketler ve son beş yılın eksik çeyrekleri; İş Yatırım'a 3 sn arayla en çok 300 istek, ardından sırası gelen en çok 40 ABD şirketi (SEC). Dönem dışında çoğu akşam hiç istek atmaz | Borç bırakır |
 | `funds-reports` | Salı–cumartesi 00:30 | KAP'taki yeni fon portföy raporları, OCR, saklama, fon ve ay başına ekleyerek yükleme | Borç bırakır |
 | `daily-world` | Her gün 03:20 | Kripto ve ABD'nin bir önceki günü | Bir sürüm (bekleyenler dahil), ısıtma |
 | `daily-instrument` | Salı–cumartesi 08:35 | Madenlerin ve dövizin bir önceki günü | Borç bırakır |
@@ -136,10 +137,10 @@ Bilmen gerekenler:
 - **Aynı iş iki kez başlamaz; aynı kaynağa iki iş birden gitmez.** İş başına bir kilit, kaynak
   başına (Yahoo, Binance, KAP, takas servisi) ortak bir kilit vardır. Her işin bir süre sınırı
   vardır (canlı fiyatlar 2–5 dakika, `kap-now` 14 dakika, `daily-bist` 30 dakika, `daily-world`
-  60 dakika, `evening` 90 dakika, `morning` 120 dakika).
+  60 dakika, `financials` 60 dakika, `evening` 90 dakika, `morning` 120 dakika).
 - **Bulut dosyası yokken** (hedef yerel veritabanı) cron'dan yalnızca ücretsiz işler çalışır
   (`live-*`, `daily-*`, `research`, `research-weekly`, `gold`, `watch`); `kap-now`, `evening`,
-  `morning`, `x-now`, `funds-*`, `follow` ve `bots` "atlandı" yazıp çıkar. `.env`'de
+  `morning`, `x-now`, `funds-*`, `financials`, `follow` ve `bots` "atlandı" yazıp çıkar. `.env`'de
   `FINSENT_LOCAL_ALL_JOBS=1` hepsini çalıştırır.
 - **Canlı botlar (`bots-live`).** Bir iş değil, sürekli çalışan bir süreçtir (`pipeline/finsent/host_live.py`).
   Cron her dakika başlatmayı dener; çalışırken bu sessizce hiçbir şey yapmaz (tek kopya), çökerse ya da makine
@@ -254,6 +255,11 @@ Hepsi `.env`'de, hepsinin çalışan bir varsayılanı var (`.env.example` açı
 | `FINSENT_AI_BOT_DAILY_CALLS` | `300` | Bir Grok botunun UTC günde en çok kaç çağrı yapacağı |
 | `FINSENT_AI_BOT_NEWS_MINUTES` | `60` | Haber izni olan Grok botunun iki arama arasında en az kaç dakika bekleyeceği |
 | `FINSENT_AI_BOT_MODEL` | `XAI_MODEL` | Grok botlarının modeli |
+| `FINSENT_FINANCIALS_BUDGET`, `FINSENT_FINANCIALS_US_PER_RUN` | `300`, `40` | `financials` işinin bir akşamda İş Yatırım'a ve SEC'e en çok kaç istek atacağı |
+| `FINSENT_FINANCIALS_INTERVAL_S`, `FINSENT_SEC_INTERVAL_S` | `3`, `1` | İki istek arasındaki saniye (İş Yatırım, SEC) |
+| `FINSENT_FINANCIALS_MINUTES` | `40` | `financials` işinin kaç dakika istek atacağı: İş Yatırım bitimden on dakika önce, SEC bitimde durur; sonrası sunucu veritabanına yüklemedir (işin sınırı 60 dakika) |
+| `FINSENT_FINANCIALS_USER_AGENT` | `finsent/1.0 (personal research project)` | İş Yatırım'a giden isteklerin tarayıcı adı; genel bir ad, kişisel bilgi yok |
+| `FINSENT_SEC_USER_AGENT` | `finsent/1.0 (personal research project)` | SEC bir gün genel adı reddederse buraya bir iletişim adresi eklenebilir (SEC'in adil kullanım kuralı bunu ister); varsayılan kişisel bilgi göndermez |
 
 `.env` düz metin olarak (ANAHTAR=DEĞER) okunur, kabuk kodu olarak çalıştırılmaz; değerin
 çevresindeki tırnaklar atılır. `MYSQL_HOST`, `MYSQL_TLS`, `FINSENT_LAKE_DIR`, `FINSENT_TARGET` gibi

@@ -231,7 +231,7 @@ def main(argv: list[str] | None = None) -> None:
     bn.add_argument("--force", action="store_true", help="also when the session has its brief already")
     hj = sub.add_parser("host", help="a job of the always-on host (scripts/server/finsent-job.sh), its status table, or a check of the target")
     hj.add_argument("job", choices=["live-bist", "live-us", "live-crypto", "live-instrument", "daily-bist", "daily-world", "daily-instrument",
-                                    "kap-now", "research", "evening", "follow", "bots", "funds-returns", "funds-reports", "x-now", "gold",
+                                    "kap-now", "research", "evening", "follow", "bots", "funds-returns", "funds-reports", "financials", "x-now", "gold",
                                     "morning", "research-weekly", "watch", "bootstrap", "schema",
                                     "status", "check"])     # host.JOBS, the schema step, and the two that only look
     hj.add_argument("--reprime", action="store_true", help="bootstrap: write the lake's index and last month again from the serving database")
@@ -282,6 +282,15 @@ def main(argv: list[str] | None = None) -> None:
     fl.add_argument("--since", help="with --months: the first month written, YYYY-MM (default: funds.HOST_FROM)")
     sub.add_parser("funds-status", help="what the local fund store holds")
 
+    fb = sub.add_parser("financials-backfill", help="companies' financial statements (İş Yatırım for BIST, SEC for US) into the local store; resumable, politely spaced")
+    fb.add_argument("--market", default="bist", choices=["bist", "us"])
+    fb.add_argument("--symbols", help="comma-separated; default: every symbol of the market with recent bars in the serving database")
+    fb.add_argument("--years", type=int, default=5, help="quarters of this many years (BIST); US company facts hold the whole history")
+    fb.add_argument("--budget", type=int, default=3000, help="at most this many requests in this run")
+    fb.add_argument("--load", action="store_true", help="then write the store into the serving database (what the host's financials job does)")
+    sub.add_parser("financials-load", help="write the financial statements of the local store into the serving database (new and changed only)")
+    sub.add_parser("financials-status", help="what the local financial statements store holds")
+
     args = ap.parse_args(argv)
     settings = get_settings()
 
@@ -312,6 +321,25 @@ def main(argv: list[str] | None = None) -> None:
                 out = funds.load_serving_db(settings, force=args.force)
         else:
             out = funds.status(settings)
+        print(json.dumps(out, indent=2, default=str, ensure_ascii=False))
+        return
+
+    if args.cmd.startswith("financials-"):
+        from . import financials
+        if args.cmd == "financials-backfill":
+            if args.symbols:
+                symbols = sorted({x.strip().upper() for x in args.symbols.split(",") if x.strip()})
+            else:
+                from . import host_financials
+                bist, us, _filers = host_financials.serving_inputs(settings, date.today())
+                symbols = bist if args.market == "bist" else us
+            out = financials.backfill(settings, args.market, symbols, years=args.years, budget=args.budget)
+            if args.load:
+                out["load"] = financials.load_serving(settings)
+        elif args.cmd == "financials-load":
+            out = financials.load_serving(settings)
+        else:
+            out = financials.status(settings)
         print(json.dumps(out, indent=2, default=str, ensure_ascii=False))
         return
 

@@ -15,6 +15,7 @@
     propose_alerts: 'Alarm planı hazırlanıyor', open_app_page: 'Sayfa açılıyor', data_catalog: 'Veri kataloğu', get_study: 'Kayıtlı çalışma', get_world_market: 'Piyasa görünümü',
     get_takas: 'Takas', get_akd: 'Aracı kurum dağılımı', get_broker_trades: 'Kurumun işlemleri', get_model_basket: 'Model sepeti', funds_overview: 'Fonların genel görünümü', search_funds: 'Fon taraması', get_fund: 'Fon portföyü',
     get_fund_holders: 'Hisseyi tutan fonlar', get_fund_company: 'Portföy şirketi', analyze_fund_basket: 'Fon sepeti analizi',
+    get_financials: 'Mali tablolar',
   };
   const SUGGEST = {
     hisse: (s) => [`${s} için destek ve direnç seviyelerini bul, grafiğe çiz`, `${s}'da RSI ve MACD ne söylüyor? Trend güçlü mü?`,

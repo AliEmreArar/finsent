@@ -643,6 +643,7 @@ async function pageStock(v, sym) {
     <div class="card reveal" id="tk-card" style="margin-top:16px;animation-delay:.09s"><div class="card-head"><h2>Takas: hisse kimde duruyor?</h2><span class="hint"></span></div><div id="tk">${skel(220)}</div></div>
     <div class="card reveal" id="akd-card" style="margin-top:16px;animation-delay:.095s"><div class="card-head"><h2>Aracı kurum dağılımı: kim aldı, kim sattı?</h2><span class="hint"></span></div><div id="akd">${skel(220)}</div></div>
     <div class="card reveal" id="fh-card" style="margin-top:16px;animation-delay:.1s"><div class="card-head"><h2>Bu hisseyi tutan fonlar</h2><span class="hint"></span></div><div id="fh">${skel(160)}</div></div>
+    <div class="card reveal" id="fin-card" style="margin-top:16px;animation-delay:.1s"><div class="card-head"><h2>Mali tablolar: bilanço, gelir tablosu, nakit akışı</h2><span class="hint"></span></div><div id="fin">${skel(240)}</div></div>
     <div class="grid g-2" style="margin-top:16px">
      <div class="stack fill">
       <div class="card reveal" style="animation-delay:.1s"><div class="card-head"><h2>Yapay zekâ yorumu</h2><button class="btn" id="ins-go">
@@ -724,6 +725,8 @@ async function pageStock(v, sym) {
   Live.every(() => loadQuote(sym, m.stats, m.usd_quoted ? '$' : '', m));
   if (market !== 'bist') {   // crypto / US: none of the Borsa İstanbul cards (KAP, custody, broker distribution, funds, the model)
     ['fc-card', 'tk-card', 'akd-card', 'fh-card', 'kap-key'].forEach((id) => document.getElementById(id)?.remove());
+    if (market === 'us' && !INSTRUMENTS.has(sym)) window.loadFinancials?.(sym);        // US companies' statements come from SEC
+    else document.getElementById('fin-card')?.remove();
     document.querySelectorAll('#soc-go, #ins-go').forEach((b) => b.closest('.grid')?.remove());
     document.getElementById('sig')?.closest('.grid')?.remove();
     window.renderWorldAsset?.(sym, m);
@@ -738,6 +741,7 @@ async function pageStock(v, sym) {
     document.getElementById('tk-card')?.remove();
     document.getElementById('akd-card')?.remove();
     document.getElementById('fh-card')?.remove();
+    document.getElementById('fin-card')?.remove();
     if (METALS.has(sym)) {       // the range model exists for gold and silver; platinum and palladium say plainly that they have none
       $('#gold-card').insertAdjacentHTML('beforebegin', `<div class="card reveal" id="gfc-card" style="margin-top:16px"><div class="card-head"><h2>Sırada ne olabilir?</h2>
         <span class="hint">${GOLD_FC.has(sym) ? 'Oynaklık modeli · 2012–2026 ileri yürüyen testte kalibre' : ''}</span></div><div id="gfc">${skel(GOLD_FC.has(sym) ? 220 : 60)}</div></div>`);
@@ -751,6 +755,7 @@ async function pageStock(v, sym) {
   window.loadTakas?.(sym);
   window.loadAkd?.(sym);
   window.loadFundHolders?.(sym);
+  window.loadFinancials?.(sym);
   loadNewsAlert(sym);
   loadSocial(sym);
   $('#soc-go').onclick = () => runSocial(sym);

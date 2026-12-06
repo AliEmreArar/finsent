@@ -41,7 +41,7 @@ bootstrap   once on a new target: the target must already hold data; the tables 
             the last month of disclosures are written from the target, so that nothing already
             there is fetched or scored again; the local store of crypto and US bars is built
             when missing; and this host's name is left as the database's writer.
-research, research-weekly, gold, funds-returns, funds-reports, x-now, follow, watch
+research, research-weekly, gold, funds-returns, funds-reports, financials, x-now, follow, watch
             each lives in a module of its own (``MODULE_JOBS``; one function ``(settings, now)``
             that answers with a flat result) and is imported when it is started, so one that is
             missing or broken fails alone. Before the watch module looks at the data, the watch
@@ -88,7 +88,7 @@ from .storage import Lake
 log = logging.getLogger(__name__)
 
 JOBS = ("live-bist", "live-us", "live-crypto", "live-instrument", "daily-bist", "daily-world", "daily-instrument", "kap-now",
-        "research", "evening", "follow", "bots", "funds-returns", "funds-reports", "x-now", "gold", "morning", "research-weekly", "watch",
+        "research", "evening", "follow", "bots", "funds-returns", "funds-reports", "financials", "x-now", "gold", "morning", "research-weekly", "watch",
         "bootstrap")
 # The jobs that live in a module of their own: job -> (module, function). Each is one function
 # (settings, now) -> a flat dict with "ok" and a few short facts. The module is imported when the
@@ -99,6 +99,7 @@ MODULE_JOBS = {
     "gold":            ("host_research", "gold"),        # the gold and silver forecast
     "funds-returns":   ("host_funds", "returns"),        # the funds' return table
     "funds-reports":   ("host_funds", "reports"),        # newly filed fund reports
+    "financials":      ("host_financials", "run"),       # companies' newly filed financial statements (İş Yatırım, SEC)
     "x-now":           ("host_social", "discover"),      # which stocks X talks about most (one call)
     "follow":          ("host_follow", "run"),           # the copy trades the portfolios that follow the model basket
     "bots":            ("host_bots", "run"),             # people's strategies trade their own Binance accounts (run here in a sandbox, traded by the copy)

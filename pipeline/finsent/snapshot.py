@@ -48,6 +48,11 @@ log = logging.getLogger(__name__)
 TABLES = ["companies", "market_daily", "disclosures", "disclosure_sentiment", "event_returns", "patterns",
           "forecasts", "llm_insights", "social_sentiment", "market_briefs", "research_results",
           "model_evaluations", "pipeline_runs", "dq_reports"]
+# Left out on purpose, like custody, broker distribution and funds: companies' financial statements
+# (financial_periods, financial_lines, financial_summary, financials.py). Public company data, but the
+# Borsa İstanbul tables come from İş Yatırım's unofficial answer whose terms of reuse are unknown, so
+# they are shown in the app with their source and not republished as a data set. Not personal either:
+# they are not in PERSONAL below.
 # Never exported: what belongs to a person. The owner's alarms and drawings, and since the app is
 # shared with invited people (docs/paylasim.md) their portfolios, strategies and messages, with
 # their e-mail addresses in the `owner` column. TABLES above is the whole list of what is published.

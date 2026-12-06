@@ -1,7 +1,7 @@
 # FinSent: agent devir dosyası (handoff)
 
 > Bu dosya, projeyi devralacak bir yapay zekâ ajanı ya da geliştirici için yazıldı. Projede ne var, neler yapıldı, neler denendi ve tutmadı, açık işler neler ve nelere dokunulmamalı, hepsi burada.
-> Son güncelleme: 2026-12-06 (§31: sunucu kopyanın tek yazarı; KAP dakikalar içinde ve hafta sonu da, X'te en çok konuşulanlar, tahmin/model sepeti/altın/fonlar sunucuda, Veri tazeliği, sepet takibi kopyada, onaylı adreslerin her cihazdan girişi, tek harfli ABD sembolleri. §30: hep açık sunucu veriyi doğrudan ve yalnızca ekleyerek yazıyor, 15 dakika gecikmeli canlı fiyat, kıymetli madenler sayfası, "Özgür Demirtaş'a sor" asistanı ve onay kartları, yeni logo, yerleşim, arama; §2'de üç yeni kural; §3 test sayıları ve Docker'sız çalıştırma; §10, §11, §12 güncellendi). Önceki: 2026-12-03 (§29d: hep açık kopya kuruldu, saklanan cevaplar), 2026-12-01 (§29–§29c: paylaşım), 2026-11-30 (§27, §28), 2026-11-29 (aracı kurum dağılımı §26; fonlar §25: Ağustos–Eylül raporları ve Ekim'de her fon türü, altı düzen ve OCR, fiyatla tarihleme, bedelsiz düzeltmesi, muafiyet durumu). Önceki: 2026-11-28 (model sepeti §20, takas ve takas sinyalleri §21, eksik gün tamamlama ve gün içi KAP akışı §22, Kronos §23, tek parametreli kural sepeti §24, fonlar §25), 2026-11-26 (§14–§18).
+> Son güncelleme: 2026-12-06 (§33: şirketlerin mali tabloları: İş Yatırım ve SEC, gece işi `financials`, hisse sayfasında kart, asistanda `get_financials`. §31: sunucu kopyanın tek yazarı; KAP dakikalar içinde ve hafta sonu da, X'te en çok konuşulanlar, tahmin/model sepeti/altın/fonlar sunucuda, Veri tazeliği, sepet takibi kopyada, onaylı adreslerin her cihazdan girişi, tek harfli ABD sembolleri. §30: hep açık sunucu veriyi doğrudan ve yalnızca ekleyerek yazıyor, 15 dakika gecikmeli canlı fiyat, kıymetli madenler sayfası, "Özgür Demirtaş'a sor" asistanı ve onay kartları, yeni logo, yerleşim, arama; §2'de üç yeni kural; §3 test sayıları ve Docker'sız çalıştırma; §10, §11, §12 güncellendi). Önceki: 2026-12-03 (§29d: hep açık kopya kuruldu, saklanan cevaplar), 2026-12-01 (§29–§29c: paylaşım), 2026-11-30 (§27, §28), 2026-11-29 (aracı kurum dağılımı §26; fonlar §25: Ağustos–Eylül raporları ve Ekim'de her fon türü, altı düzen ve OCR, fiyatla tarihleme, bedelsiz düzeltmesi, muafiyet durumu). Önceki: 2026-11-28 (model sepeti §20, takas ve takas sinyalleri §21, eksik gün tamamlama ve gün içi KAP akışı §22, Kronos §23, tek parametreli kural sepeti §24, fonlar §25), 2026-11-26 (§14–§18).
 > Kavramların açıklamalı eğitim versiyonu [docs/EGITIM.md](docs/EGITIM.md) dosyasındadır. Hep açık sunucudaki işlerin kılavuzu: [docs/sunucu.md](docs/sunucu.md); paylaşım kılavuzu: [docs/paylasim.md](docs/paylasim.md).
 
 ---
@@ -1216,6 +1216,129 @@ uygulamada memory mantığı olsun, sohbette de memory yok, her kullanıcının 
 - Yapılacak: kullanıcı Render'a `FINSENT_VAULT_KEY` ekleyecek (en az 32 karakter rastgele metin, sonradan değiştirilmez).
   Gerçek bir testnet anahtarıyla uçtan uca deneme henüz yapılmadı (anahtar kullanıcıda).
 
+
+## 33. Mali tablolar (bilanço) (2026-12-06, kullanıcı isteği)
+
+İstek: "bilançoları ekle, şirketlerin bilançoları da olsun." Hisse sayfasında bir **Mali tablolar** kartı (bilanço, gelir
+tablosu, nakit akışı; çeyreklik / yıllık), birkaç oran (son 12 ay net kâr, F/K, PD/DD, net borç, marjlar, özkaynak kârlılığı),
+asistanda `get_financials` aracı ve bunları dolduran sunucu işi `financials`. Borsa İstanbul ve ABD (S&P 500) için.
+
+**Kaynaklar ve neden onlar** (araştırma 2026-12-06, örnekler ve sınama `pipeline/tests/fixtures/financials/` altında):
+
+- **Borsa İstanbul: İş Yatırım `MaliTablo`** (`.../_layouts/15/IsYatirim.Website/Common/Data.aspx/MaliTablo?companyCode=THYAO&exchange=TRY&financialGroup=XI_29&year1=2026&period1=9&…year4=2025&period4=12`).
+  Şirket ve dört çeyrek başına ~28 KB tek JSON; üç tablo ve birkaç dipnot (amortisman, yurt içi/dışı satış, net döviz
+  pozisyonu, yatırım harcaması, serbest nakit akışı); 2008'e kadar geçmiş. Rakamlar KAP'a bildirilenlerdir: MANAS 2026/9
+  dönen varlık, toplam varlık, özkaynak, satış, net kâr ve işletme nakit akışı KAP'ın XBRL tablosuyla liraya kadar tuttu.
+  Düzen ("financial group") şirket türüne göre değişir: `XI_29` şirketler, `UFRS_K` bankalar, `UFRS` sigorta şirketleri; aynı
+  kalem kodu her düzende **başka bir kalemdir** (XI_29'da `2N` özkaynak, UFRS_K'da satış amaçlı varlık yükümlülüğü), bu yüzden
+  kod her yerde düzenle birlikte saklanır. Yanlış düzen `ok` ve boş liste döner; düzenler bu sırayla denenir ve şirket başına
+  hatırlanır (`company.grp`; hiçbiri değilse `''`, 90 gün sonra yeniden denenir).
+  **Kullanım koşulu riski:** resmî bir API değildir ve `robots.txt` bu yolu kapatır (`Disallow: /_layouts/`). Bu yüzden: 3 sn
+  aralık, tutulan dönem bir daha istenmez, yalnızca yeni rapor verenler sorulur (dönem dışında çoğu akşam sıfır istek), kaynak
+  kartta adıyla ve bağlantısıyla gösterilir, tablolar herkese açık veri paketine (`snapshot.TABLES`) **girmez** (takas ve fonlar
+  gibi; kişisel de değildir, `PERSONAL`'da da yok). Kaynak kesilirse yedek yol KAP'ın kendi sayfasıdır (`/tr/Bildirim/{idx}`,
+  XBRL etiketli tablolar, `general_role_*` / bankalarda `banks_role_*` satırları): resmî ama bildirim başına 5 MB ve iki dönem,
+  bankalar için ayrı ayrıştırıcı ister; yazılmadı.
+- **ABD: SEC EDGAR XBRL "company facts"** (`data.sec.gov/api/xbrl/companyfacts/CIK##########.json`, kod → CIK için
+  `www.sec.gov/files/company_tickers.json`). Resmî, ücretsiz; şirket başına bir istekte 2009'dan bugüne her rakam. Genel
+  User-Agent kabul edildi; SEC'in adil kullanım kuralı iletişim bilgisi ister, gerekirse `FINSENT_SEC_USER_AGENT` ile eklenir
+  (varsayılan kişisel bilgi göndermez). Kavram adları şirkete göre değişir: `financials.US_LINES` her kalem için sırayla aday
+  kavramları dener (Apple'ın satışı 2018'den beri `RevenueFromContractWithCustomerExcludingAssessedTax`). Mali yıl, 12 aylık
+  sürelerin bitişlerinden bulunur (10-Q'nun `fy`/`fp` alanları dosyayı anlatır, dönemi değil); bir dönemin akış rakamı o mali
+  yılın başından dönem sonuna giden süredir; birden çok kez verilmişse en son dosyalananınki alınır. Dolaşımdaki pay sayısı kapak
+  sayfasından (`dei:EntityCommonStockSharesOutstanding`) en yeni döneme konur; birden çok pay sınıfı olan şirketin (Alphabet,
+  Meta) aynı dosyadaki sınıf rakamları toplanır (`cover_shares`; Berkshire'ın A ve B'si bire bir sayılır). Kısa vadeli finansal
+  borç `DebtCurrent` yoksa parçaların toplamıdır: uzun vadeli borcun kısa vadeli kısmı + kısa vadeli borçlanmalar (yoksa ticari
+  senet) (`short_debt`). Sunucu veritabanı sınıf paylarını tiresiz tutar (BRKB, BFB): SEC'te `live.US_YAHOO` ile BRK-B olarak,
+  listede olmayan biri tiresiz biçimiyle aranır. Bankalar ve sigortacılar dönen varlık vermez: onlarda net borç hesaplanmaz.
+- Yahoo `fundamentals-timeseries` yalnızca ~5 çeyrek ve kullanım koşulları kısıtlı: kullanılmadı.
+
+**Tek şekil.** Her şirket ve dönem için bir belge: `{kalem kodu: tutar}`, dönemin uzunluğu (`months` 3/6/9/12, mali yıl
+başından), `fiscal_year` (bittiği takvim yılının adıyla), `period_end`. Gelir tablosu ve nakit akışı raporlandığı gibi
+**kümülatiftir**; tek çeyrek iki belgenin farkıdır (sayfa `financials.js` `finColumns`, asistan `FinancialsController::quarter`).
+Dönem anahtarı `YYYY-MM` (dönemin bittiği ay).
+
+**Yerel depo** (`financials.db`; sunucuda `~/finsent-data/market/financials.db`, `env.sh` `FINSENT_FINANCIALS_DB`): `raw` (her
+yanıt zlib'li; ABD'de şirket başına yalnızca en yenisi), `period` (belgeler), `line` (düzenlerin kalemleri, sırası, tablosu
+`bs/is/cf/ex`, girintisi, Türkçe adı), `company` (düzen, son bakış), `gap` (istenip yanıtta olmayan dönem; kaç kez), `failed`,
+`sec_ticker`.
+
+**Sunucu işi `financials`** (`host_financials.run`; her gün 22:20; kilit yok: İş Yatırım'a ve SEC'e başka iş gitmez, işin kendi
+koşu kilidi tek akış sağlar; KAP'a gitmez, `kap-now`'un yazdığı `disclosures` satırlarından okur; yerel hedefte atlanır). Plan
+(`financials.plan_bist`, saf, test edilir), önem sırasıyla, en çok `FINSENT_FINANCIALS_BUDGET` (300) istek:
+1. **filed**: son 10 günde KAP'a "Finansal Rapor" veren (`disclosure_class = 'FR'`) ve raporun ait olduğu çeyreği (rapor gününden
+   bir hafta önce bitmiş en yeni çeyrek, `latest_period`: 2 Ekim'de verilen geç rapor Haziran'ındır) depoda olmayan şirket; günde bir kez (İş Yatırım bir iki gün geç ekleyebilir), en yeni rapor önce;
+2. **sweep**: bütün son tarihleri geçmiş çeyreği (çeyrek sonundan 75–180 gün) eksik bilinen şirket: KAP listesinin kaçırdığı
+   geç rapor; 14 günde bir, en çok 3 kez;
+3. **new**: hiç sorulmamış şirket (yeni halka arz, ya da yeni bir sunucunun ilk akşamları): son dört çeyrek, düzen denenerek;
+4. **history**: son beş yılın eksik çeyrekleri (180 günden eski), dörder dörder, her şirketin en yeni boşluğu herkesin eskisinden
+   önce. Son tarihinden çok sonra sorulup yanıtta olmayan dönem (şirket o zaman borsada değildi) bir daha sorulmaz. İş Yatırım
+   halka arzdan önceki dört çeyreğe yanlış düzene verdiği boş yanıtı verir (`value: []`): bilinen düzende `history` isteği (ya da
+   şirketin en eski döneminden eski çeyrekler) boş gelirse düzen unutulmaz, o dönemlere `gap` yazılır (yoksa her tur düzeni yeniden
+   bulup aynı yılları her akşam isterdi).
+İsteği başarısız olan şirket o gün yeniden sorulmaz, 7 günde 3 kez başarısız olan dinlenir (`resting`, `failed` tablosundan).
+Bütçe ve süre her istekten önce bakılır (düzeni bilinmeyen şirket üç istek tutabilir); istemci koşu boyunca tektir (aralık turlar
+arasında da korunur). İş Yatırım `FINSENT_FINANCIALS_MINUTES` (40) bitmeden on dakika önce, SEC bitimde durur: yükleme her zaman
+işin 60 dakikalık sınırından önce zaman bulur.
+Turlar halinde (en çok 4; bir turda düzen bulunur, sonrakinde geçmiş istenir), sonra yeni raporu beklenen en çok 40 ABD şirketi
+(`plan_us`: son dönemi 125 günden eskiyse haftada bir, 200 günden eskiyse ayda bir). 403/429 o kaynağı o koşu için durdurur
+(`stopped`), art arda 5 hata da (`aborted`); ikisi de `host.finished_today`'in okuduğu adlarla sonuca yazılır.
+
+**Sunucu veritabanı** (`backend/sql/schema.sql`, `financials.SERVING_DDL` aynası): `financial_periods` (son beş yılın belgeleri,
+sıfırlar atılmış JSON, `digest`), `financial_lines`, `financial_summary` (şirket başına: son 12 ay satış / brüt / faaliyet /
+net kâr (ana ortaklık; sigortacıda toplam) / FAVÖK, toplam varlık, özkaynak (ana ortaklık; banka ve sigortacıda azınlık payları
+dahil toplam: düzende ana ortaklık satırı yok ya da kodu bilinmiyor, kart ve API `basis` ile söyler), nakit, finansal borç, net borç, ödenmiş sermaye, pay
+sayısı, marjlar, ROE). `load_serving` ekler ve düzeltir: belge `digest`'i farklıysa ya da yoksa yazılır, satır okunup geri
+yazılmaz; hiçbir şey silinmez; yazdıysa `mark_pending("financials")`. `cloud.SKIP`'te (`cloud.FINANCIALS`): yalnızca sunucunun
+deposunda vardır, başka makineden bir push boş kopyasını parçasız gönderip silerdi.
+
+**Oranlar.** Son 12 ay = bu yılın ayları + geçen yıl − geçen yılın aynı ayları (yıl sonunda yılın kendisi). Ana ortaklık
+satırı 0 olan şirkette (bölünmeyi boş bırakan, çoğu solo raporlayan) toplam kullanılır: `3Z` → `3L`, `2O` → `2N` (`_first`;
+PHP'de `FinancialsController::pick`, `'3Z|3L'`). ROE = son 12 ay
+net kâr / dönem sonu ana ortaklık özkaynağı. Net borç (şirketler, ABD) = finansal borçlar (XI_29: `2AA + 2AAG + 2BA + 2BB`,
+kiralama yükümlülükleri dahil) − nakit (`1AA`) − kısa vadeli finansal yatırımlar (`1AB`). F/K ve PD/DD backend'de, en yeni
+kapanışla: piyasa değeri = kapanış × pay sayısı (BIST'te ödenmiş sermaye: pay başına 1 TL nominal); zararda ya da negatif
+özkaynakta oran yok (null). Uyarılar kartın ve aracın notundadır: **TMS 29** (enflasyon muhasebesi) uygulayan şirketlerde her
+rapor kendi dönem sonunun satın alma gücüyle yazılır, çeyrek farkları ve son 12 ay toplamları yaklaşıktır; dönem sonundan
+sonraki **bedelsiz** sermaye artırımı F/K ve PD/DD'yi olduğundan düşük gösterir.
+
+**Arayüz ve API.** `GET /api/financials/{symbol}` (paylaşılan, `FinancialsController::show`): dönemler (en çok 21, yeniden
+eskiye), kullanılan kalemler, özet, oranlar, kaynak adı ve bağlantısı, not; yoksa 404 "… için mali tablo yok" / "Mali tablolar
+henüz yüklenmedi". Kart (`assets/financials.js`, `#fin-card`) ekrana yaklaşınca istenir; BIST ve ABD hisselerinde var, kripto
+ve emtia/endekslerde yok. Tutarlar tablo başına tek birimde (milyon / bin TL ya da dolar), hisse başına kazanç olduğu gibi.
+Asistan: `get_financials` (milyon birimde özet, son beş mali yıl, son altı çeyreğin tek çeyrek satış ve kârı, istenirse bir
+tablonun bütün kalemleri); `data_catalog`'ta `financial_statements`; "veride yok" listesinden mali tablolar çıkarıldı; sistem
+isteminde bir satır.
+
+**Geçmişi doldurmak.** Hiçbir şey yapılmasa da gece işi ilk akşamlarda her şirketin son dört çeyreğini, sonraki akşamlarda
+eskilerini alır (300 istek/akşam: ~550 şirket × ~6 istek ≈ 11 akşam). Hızlandırmak için sunucuda bir kez (yaklaşık 3 saat,
+3 sn arayla; kesilirse kaldığı yerden sürer):
+
+```bash
+cd ~/Desktop/ali/finsent && bash -c '. scripts/server/env.sh && cd pipeline && "$FINSENT_PY" -m finsent.cli financials-backfill --market bist --years 5 --budget 4000 --load'
+bash -c '. scripts/server/env.sh && cd pipeline && "$FINSENT_PY" -m finsent.cli financials-backfill --market us --budget 600 --load'
+bash -c '. scripts/server/env.sh && cd pipeline && "$FINSENT_PY" -m finsent.cli financials-status'
+```
+
+`--symbols THYAO,AKBNK` yalnızca o şirketleri alır (sunucu veritabanına sormadan). `financials-load` depoyu yeniden yazar
+(yalnızca değişenleri).
+
+**Denendi.** Gerçek kaynaklarla geçici bir depoda (`/tmp`, sunucu veritabanına dokunmadan): THYAO, AKBNK (banka), AKGRT
+(sigorta), MANAS iki yıl (11 istek, 32 dönem; düzenler bulundu) ve AAPL, MSFT (Haziran mali yılı), JPM (banka) SEC'ten (4
+istek). Testler: `test_financials.py` (iki kaynağın ayrıştırıcısı, depo, plan kuralları, düzen bulma, durdurma, geri doldurma,
+sunucuya yalnızca değişeni yazma, şema aynası), `test_host_financials.py` (iş uçtan uca: ilk akşam yazar ve borç bırakır, ikinci
+akşam hiç istek atmaz), `test_host_core.py` / `test_host_watch.py` (kayıt, kilit, süre, kapı, cron satırı, "Veri tazeliği"nde
+"Mali tablolar" satırı), `financials.test.js` (çeyrek farkı, birimler), `run.php` (oranlar, kalem süzme, çeyrek, rota, araç).
+
+**Açık / bilinen.**
+- THYAO'nun yıl sonu TL rakamları İş Yatırım'da yuvarlak değil (ör. 2025/12 toplam varlık 2.482.297.808.574; çeyrekler milyon
+  yuvarlak). THYAO'nun işlevsel para birimi dolar; büyük olasılıkla İş Yatırım'ın kendi çevrimi. KAP'ın yıllık raporuyla
+  karşılaştırılmadı; yıl sonu rakamları liraya kadar gösterilmeden önce bakılmalı.
+- İş Yatırım bir dönemi ilk bildirildiği gibi tutar; KAP'ın sonraki raporundaki yeniden düzenlenmiş karşılaştırmalı rakam (MANAS
+  2025/12: 2.191.285.910 / KAP 2.191.261.532) buraya gelmez.
+- ABD'de evren bugünkü S&P 500; şirket başına SEC yanıtı yaklaşık 4 MB (sıkıştırılmış ~300 KB). Mali yılı 52/53 hafta olan
+  şirketlerde dönem anahtarı bitiş ayıdır.
+- KAP sayfasından yedek ayrıştırıcı (resmî kaynak) yazılmadı; İş Yatırım kesilirse gerekir.
 
 ## 34. Canlı Binance botları (1 sn – 4 saat) ve Grok botları (2026-12-06, kullanıcı isteği)
 
