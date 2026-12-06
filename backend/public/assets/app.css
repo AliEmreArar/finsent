@@ -41,7 +41,6 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
   display: flex; flex-direction: column; gap: 26px; z-index: 20;
 }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; letter-spacing: -.01em; padding: 0 8px; }
-.brand-mark { width: 22px; height: 22px; border-radius: 7px; background: linear-gradient(135deg, var(--accent), #6b4a12); box-shadow: 0 0 24px rgba(191,138,46,.35); }
 .sidebar nav { display: flex; flex-direction: column; gap: 2px; }
 .sidebar nav a[hidden] { display: none; }
 .market-seg { display: flex; margin: 0 4px; }
@@ -303,6 +302,7 @@ body.agent-open .shell { margin-right: 420px; }
 .agent-input .btn { padding: 9px 11px; }
 .typing { display: inline-flex; gap: 4px; } .typing i { width: 5px; height: 5px; border-radius: 50%; background: var(--muted); animation: blink 1.2s infinite; }
 .typing i:nth-child(2) { animation-delay: .2s; } .typing i:nth-child(3) { animation-delay: .4s; }
+.typing-s { margin-left: 8px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
 
 .topbar-right { display: flex; align-items: center; gap: 10px; }
@@ -324,11 +324,14 @@ body.agent-open .shell { margin-right: 420px; }
 .fc .p .num { display: block; font-size: 13px !important; margin-top: 2px; }
 
 .tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
-@media (max-width: 1100px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 1100px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } .tiles > :last-child:nth-child(odd) { grid-column: 1 / -1; } }      /* five tiles two abreast: the fifth takes the row, not half of it */
 .tile { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; display: flex; flex-direction: column; gap: 4px;
         transition: border-color .2s var(--ease), transform .2s var(--ease); min-width: 0; }
 .tile:hover { border-color: var(--line-2); transform: translateY(-2px); }
 .t-top, .t-bot { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.t-top { align-items: baseline; }
+.t-top > span { white-space: nowrap; flex: none; }                                          /* "▼ -0,48%" is one word; in a narrow tile a long name takes a second line instead */
+.t-top > span:first-child { flex: 0 1 auto; min-width: 0; white-space: normal; line-height: 1.3; }
 .t-val { font-size: 19px; font-weight: 650; letter-spacing: -.01em; }
 
 .draw-bar { display: flex; align-items: center; gap: 4px; margin: -4px 0 10px; flex-wrap: wrap; }
@@ -573,3 +576,240 @@ dialog.dlg::backdrop { background: rgba(0,0,0,.62); }
   .agent-toggle svg { width: 16px; height: 16px; }
   .sysbar { top: 8px; }
 }
+
+/* ---------------------------------------------------------------- A1: the assistant ("Özgür Demirtaş'a sor"), its answers and sources */
+.agent-sub { font-size: 11px; color: var(--muted); margin-top: 3px; line-height: 1.35; }
+.msg.bot b { font-weight: 600; }
+.msg.bot hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
+.msg.bot blockquote { margin: 6px 0 10px; padding: 2px 0 2px 12px; border-left: 2px solid var(--accent); color: var(--text-2); }
+.msg.bot s { color: var(--muted); }
+.msg.bot li.sub { margin-left: 16px; list-style-type: circle; }
+.msg.bot a.cite-n { font-size: 10px; vertical-align: super; line-height: 0; padding: 0 2px; text-decoration: none; }
+.msg.bot .md-table { overflow-x: auto; margin: 6px 0 10px; }
+.msg.bot .md-table table { margin: 0; }
+.msg.bot pre.md-code { margin: 6px 0 10px; padding: 9px 11px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; font-size: 12px; line-height: 1.5; }
+.msg.bot pre.md-code code { background: none; padding: 0; border-radius: 0; white-space: pre; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.cites { align-items: center; }
+.msg.bot .cites a { color: var(--text-2); }
+.cites-h { font-size: 11px; color: var(--muted); margin-right: 2px; }
+
+/* ---------------------------------------------------------------- F1: precious metals page (#/madenler), live prices, search */
+.live-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: 1px; }
+.line-key.live-candle { width: 6px; height: 9px; background: rgba(53,173,110,.45); border-radius: 1px; }
+.mt-label { margin: 0 0 8px 2px; }
+.tiles + .mt-label { margin-top: 16px; }
+.mt-missing { opacity: .65; }
+.mt-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: -2px 0 10px; font-size: 12.5px; color: var(--text-2); }
+.mt-legend a { display: inline-flex; align-items: center; gap: 7px; }
+.mt-legend i { width: 14px; height: 3px; border-radius: 2px; }
+.mt-legend b { font-weight: 600; }
+/* the forecast block sits in a column here, not across the page: it folds by its own width */
+.mt-fc { container-type: inline-size; }
+#mt-fc-seg, #mt-range { flex-wrap: wrap; max-width: 100%; }
+#mt-table td { white-space: nowrap; }                 /* a price never breaks before its currency sign; the table scrolls sideways on a phone */
+@container (max-width: 780px) { .mt-fc .gfc-row { grid-template-columns: 84px minmax(0, 1fr) 190px; } .mt-fc .gfc-c { grid-column: 2 / -1; margin-top: -8px; } }
+@container (max-width: 520px) { .mt-fc .gfc-row { grid-template-columns: 1fr; gap: 6px; } .mt-fc .gfc-c { grid-column: auto; margin-top: 0; } }
+/* search: results beyond what fits scroll inside the box; a small pill says what a row is (another market, a metal, a page) */
+.search-results { max-height: min(62vh, 440px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.search-results a { align-items: center; }
+/* the box is as wide as its rows need, not as narrow as the input on a phone or beside the assistant; app.js (searchBox) keeps it inside the top bar */
+.search-results { right: auto; width: max(100%, min(420px, calc(100vw - 24px))); }
+/* the symbol is never cut: when a row is short of room, the long name gives way */
+.search-results .sr-name { display: flex; align-items: baseline; gap: 6px; flex: 1 1 auto; min-width: 0; white-space: nowrap; }
+.search-results .sr-name b { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.search-results .sr-name .muted { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* the row the arrow keys are on */
+.search-results a.hl { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+.search-results .sr-side { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.search-results .sr-side .pill { font-size: 11px; padding: 1px 7px; }
+.search-results .sr-none { padding: 12px 14px; color: var(--muted); font-size: 13px; }
+/* the sidebar on a short screen: it has one more item now; it scrolls inside itself rather than run over its footer */
+@media (min-width: 901px) {
+  .sidebar { overflow-y: auto; scrollbar-width: none; }
+  .sidebar::-webkit-scrollbar { display: none; }
+  .sidebar > * { flex: none; }
+}
+@media (min-width: 901px) and (max-height: 860px) { .sidebar { gap: 14px; padding-top: 16px; padding-bottom: 12px; } .sidebar nav a { padding: 7px 10px; } }
+@media (min-width: 901px) and (max-height: 720px) { .sidebar nav a { padding: 5px 10px; } }
+
+/* ---------------------------------------------------------------- layout pass (F2): the page uses the screen, columns end together, long lists scroll in their own box */
+/* Breakpoints here follow the width the page really has (@container view), not the window: the assistant panel takes 420px of it. */
+.view { max-width: 1760px; container: view / inline-size; }
+html { scrollbar-color: var(--line-2) transparent; }
+.view * { scrollbar-width: thin; }
+@supports not (scrollbar-color: auto) {
+  .view ::-webkit-scrollbar { width: 8px; height: 8px; }
+  .view ::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 99px; }
+  .view ::-webkit-scrollbar-track { background: transparent; }
+}
+.price-chart { height: clamp(440px, 52vh, 620px); }
+.view p.note, .view .callout, .view ul.clean { max-width: 120ch; }      /* prose keeps a readable line on a wide card */
+
+/* a card that takes its neighbour's height: its list scrolls inside instead of running on below a short column.
+   It is never taller than the screen: beside a column longer than that it stays in sight (sticky) while the column
+   scrolls past, so the whole list can be read without the box running off the screen. At either end of the list the
+   wheel goes on to the page (no overscroll containment: a pointer resting on the list must not stop the page). */
+.card.follow { display: flex; flex-direction: column; min-height: min(70vh, 560px); max-height: calc(100vh - 100px); position: sticky; top: 84px; }
+.card.follow > .card-head { flex: none; }
+.card.follow.low { min-height: 380px; }
+.card.follow.tall { min-height: max(380px, calc(100vh - 318px)); }      /* the list is the page: it takes the rest of the screen, and the page itself has nothing left to scroll */
+.fill-scroll { flex: 1 1 0; min-height: 0; overflow-y: auto; padding-right: 10px; margin-right: -10px; }
+/* a card whose chart takes whatever height the row leaves, so it never ends above its neighbour */
+.col { display: flex; flex-direction: column; min-width: 0; }
+.chart-fill { position: relative; flex: 1 1 auto; min-height: 190px; }
+.chart-fill > canvas { position: absolute; inset: 0; }
+.col > .grow { flex: 1 1 auto; }
+.push-down { margin-top: auto; }
+/* a column of cards beside a taller neighbour: the last card takes the slack, so the column never ends in a hole */
+.stack.fill { display: flex; flex-direction: column; }
+.stack.fill > :last-child { flex: 1 1 auto; }
+/* a long table on its own: bounded, the header stays in sight; the page still scrolls on past it */
+.tbl-wrap.scroll { max-height: min(72vh, 660px); overflow: auto; }
+.tbl-wrap.scroll th, .fill-scroll th { position: sticky; top: 0; z-index: 1; background: var(--panel); box-shadow: inset 0 -1px 0 var(--line); }
+/* lists in two columns when the page is wide enough */
+.news-cols, .cols-2 { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 36px; }
+.news-cols > :not(.news), .rows.cols-2 > :not(.row) { grid-column: 1 / -1; }
+.g-side { grid-template-columns: minmax(0, 1fr); }
+.g-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.g-4 .card-head { flex-wrap: wrap; row-gap: 2px; }
+@container view (min-width: 1040px) {
+  .news-cols, .cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .news-cols > .news:nth-child(2) { border-top: 0; padding-top: 0; }
+  .cols-2 > .row:nth-child(2), .cols-2 > .check:nth-child(2) { border-top: 0; }
+  .cols-2.wide { grid-template-columns: minmax(0, 1fr); }
+  .cols-2.wide > .row:nth-child(2) { border-top: 1px solid var(--line); }
+}
+@container view (min-width: 1100px) { .g-side { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container view (min-width: 1500px) {
+  .cols-2.wide { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cols-2.wide > .row:nth-child(2) { border-top: 0; }
+  .g-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+/* the page is narrow although the window is not (assistant open, small laptop): one column, as on a phone */
+@container view (max-width: 760px) {
+  .g-2, .g-3, .g-4, .g-hero, .lab-top { grid-template-columns: minmax(0, 1fr); }
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tiles > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .card.follow, .card.follow.low, .card.follow.tall { display: block; min-height: 0; max-height: none; position: static; }
+  .fill-scroll { overflow: visible; padding-right: 0; margin-right: 0; }
+  .tbl-wrap.fill-scroll { overflow-x: auto; }
+  .sticky { position: static; }
+}
+@container view (min-width: 761px) and (max-width: 980px) { .g-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 900px) {
+  .g-4 { grid-template-columns: minmax(0, 1fr); }
+  .card.follow, .card.follow.low, .card.follow.tall { display: block; min-height: 0; max-height: none; position: static; }
+  .fill-scroll { overflow: visible; padding-right: 0; margin-right: 0; }
+  .tbl-wrap.fill-scroll { overflow-x: auto; }
+  .sticky { position: static; }
+}
+/* a phone: stat strips written for four or five cells go two abreast, list rows give the text the room */
+@media (max-width: 640px) {
+  .view .stats[style*="grid-template-columns"] { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+  .view .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .view .stats > .stat:last-child:nth-child(odd) { grid-column: 1 / -1; }      /* an odd cell out takes the row: no empty grey cell beside it */
+  .tile { padding: 12px 10px; }
+  .t-top { gap: 4px; }
+  .tile .live-dot { margin-right: 4px; }
+  .view .row { gap: 8px; }
+  .view .row .sym { min-width: 54px; }
+  .view .row .px { min-width: 0; }
+}
+/* ---------------------------------------------------------------- end of layout pass */
+
+/* ---------------------------------------------------------------- keyboard and selection, numbers in tables, a forecast of an earlier close */
+/* the text selection in the app's own colour (the browser's default is blue) and a ring on whatever the Tab key is on;
+   text boxes keep their own focus border */
+::selection { background: rgba(191, 138, 46, .35); color: var(--text); }
+a:focus-visible, button:focus-visible, summary:focus-visible, select:focus-visible, [tabindex]:focus-visible,
+input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible, input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* a number and its sign or unit are one word */
+table.tbl td.num, .chg { white-space: nowrap; }
+/* a long list of assets (crypto, US): the symbol stays in sight while the table moves sideways, and on a narrow page the
+   long name leaves so that symbol, price and change are on screen at once */
+table.tbl.wl th:first-child, table.tbl.wl td:first-child { position: sticky; left: 0; background: var(--panel); }
+table.tbl.wl th:first-child { z-index: 2; }
+table.tbl.wl td:first-child { z-index: 0; box-shadow: inset -1px 0 0 var(--line); }
+@container view (max-width: 620px) { table.tbl.wl .c-name { display: none; } }
+/* a table of many short columns scrolls sideways on a phone; its rows do not fold into tall ones */
+table.tbl.flat th, table.tbl.flat td { white-space: nowrap; }
+table.tbl.flat td.wrap { white-space: normal; min-width: 160px; }
+/* a forecast computed from an earlier close than the prices beside it (app.js: fcAge) */
+.fc-old { border: 1px solid rgba(191,138,46,.45); border-left: 3px solid var(--accent); border-radius: 10px; padding: 10px 14px; margin: 0 0 16px; font-size: 13px; line-height: 1.55; color: var(--text-2); background: var(--accent-soft); max-width: 120ch; }
+.fc-old b { color: var(--accent-text); font-weight: 600; }
+.gfc-row.past, .fc.past { opacity: .5; }                                                     /* a horizon whose day has already come */
+.gfc-track .last, .sw.last { background: none; border: 2px solid var(--text); border-radius: 50%; }      /* the price now, beside the close the forecast started from */
+.gfc-track .last { width: 12px; height: 12px; top: 1px; margin-left: -6px; }
+.sw.last { width: 9px; height: 9px; }
+
+/* ---------------------------------------------------------------- L: the brand mark
+   The drawing is inline SVG, static in the pages and redrawn by assets/brand-mark.js (the F's
+   crossbar is the BIST 100's last 20 closes, the tile at its tip is today). These rules only place
+   it and move today's tile. `stroke: none` undoes the outline every other <svg> of the app gets. */
+.brand-slot { display: inline-flex; flex: none; line-height: 0; }
+.brand-mark { display: block; flex: none; stroke: none; }
+.brand-today { animation: brand-in .45s ease-out both; }                           /* today's tile takes its colour */
+.brand-mark.is-open .brand-today { animation: brand-in .45s ease-out both, brand-breathe 2.6s ease-in-out .45s infinite; }   /* the session is open */
+@keyframes brand-in { from { opacity: 0; } }
+@keyframes brand-breathe { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) {
+  .brand-today, .brand-mark.is-open .brand-today { animation: none; }
+}
+/* the mark's box is wider than its ink (4 px of air on the left of the 22 px grid): pull it to the menu's edge */
+.brand .brand-slot { margin: 0 -2px; }
+.brand { line-height: 26px; }      /* 22 px of drawing in a 26 px line: the mark's pixel grid lands on whole pixels */
+.agent-title .brand-slot { margin: 1px -1px 0 -3px; }      /* the 14 px grid: on whole pixels in the 21 px line, its ink in line with the text under it */
+/* phones: the sidebar is the bottom bar and has no room for the name, so the mark alone opens the top bar */
+.brand-top { display: none; }
+@media (max-width: 900px) {
+  .brand-top { display: inline-flex; flex: none; align-items: center; margin: 0 -4px; padding: 4px 0 5px; }     /* 31 px in the 41 px bar: whole pixels again */
+}
+@media (max-width: 359px) { .brand-top { display: none; } }      /* the narrowest phones: the search box needs the room more */
+/* ---------------------------------------------------------------- end of L */
+
+/* ---------------------------------------------------------------- assistant: plan cards (A2: what the assistant proposes and the user confirms) */
+.plans { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.plans:empty { display: none; }
+.plan-card { border: 1px solid var(--line-2); border-radius: 12px; background: var(--bg); overflow: hidden; font-size: 12.5px; line-height: 1.45; }
+/* the fade-in belongs to a card's first appearance only: the card is drawn again on every step of its plan */
+.plan-card.is-new { animation: viewIn .25s var(--ease); }
+.plan-card.is-pending, .plan-card.is-checking, .plan-card.is-applying { border-color: rgba(191,138,46,.45); }
+.plan-card.is-cancelled, .plan-card.is-expired { opacity: .72; }
+.pl-head { padding: 11px 12px 9px; border-bottom: 1px solid var(--line); background: var(--panel-2); }
+.pl-kind { display: block; font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--accent-text); margin-bottom: 2px; }
+.pl-title { display: block; font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
+.pl-sub { color: var(--muted); font-size: 11.5px; margin-top: 2px; overflow-wrap: anywhere; }
+.pl-rows { max-height: 292px; overflow: auto; }
+.msg.bot table.pl-table { margin: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.msg.bot .pl-table th, .msg.bot .pl-table td { padding: 5px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.msg.bot .pl-table th:first-child, .msg.bot .pl-table td:first-child { padding-left: 12px; }
+.msg.bot .pl-table th { position: sticky; top: 0; z-index: 1; background: var(--bg); color: var(--muted); font-weight: 500; font-size: 11px; box-shadow: inset 0 -1px 0 var(--line); border-bottom: 0; }
+.msg.bot .pl-table .r { text-align: right; }
+.msg.bot .pl-table td.st, .msg.bot .pl-table th:last-child:empty { width: 22px; text-align: center; padding-right: 10px; }
+.pl-table tr.bad td { color: var(--muted); }
+.pl-table tbody tr:last-child td { border-bottom: 0; }
+.msg.bot .pl-table td:has(> .pl-dim) { white-space: normal; }
+.pl-ok { color: var(--up); font-weight: 700; }
+.pl-bad { color: var(--down); font-weight: 700; cursor: help; }
+.pl-dim { color: var(--muted); font-size: 11.5px; font-weight: 400; }
+.plan-card > .pl-dim { padding: 6px 12px 0; }
+.pl-sums { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 9px 12px; border-top: 1px solid var(--line); background: var(--panel-2); }
+.pl-sums > div { display: flex; flex-direction: column; min-width: 0; }
+.pl-sums span { font-size: 10.5px; color: var(--muted); }
+.pl-sums b { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pl-sums i { font-style: normal; font-weight: 400; color: var(--muted); }
+.msg.bot ul.pl-list { list-style: none; margin: 0; padding: 8px 12px 0; }
+.msg.bot ul.pl-list li { margin: 0 0 3px; padding-left: 12px; position: relative; overflow-wrap: anywhere; }
+.pl-list li::before { content: ''; position: absolute; left: 0; top: .62em; width: 5px; height: 5px; border-radius: 50%; background: var(--line-2); }
+.pl-list.warn li { color: var(--accent-text); } .pl-list.warn li::before { background: var(--accent); }
+.pl-list.bad li { color: var(--text-2); } .pl-list.bad li::before { background: var(--down); }
+.pl-drop { padding-top: 8px; } .pl-drop > span { display: block; padding: 0 12px; font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.msg.bot .pl-drop ul.pl-list { padding-top: 3px; color: var(--text-2); }
+.pl-notes { padding: 8px 12px 0; color: var(--muted); font-size: 11.5px; }
+.pl-foot { padding: 10px 12px 12px; }
+.pl-note { margin-bottom: 8px; color: var(--accent-text); }
+.pl-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.pl-state + .pl-actions, .pl-list + .pl-actions { margin-top: 8px; }
+.pl-state { color: var(--text-2); }
+.pl-state.good { color: var(--up); } .pl-state.bad { color: var(--down); } .pl-state.part { color: var(--accent-text); }
+.pl-foot .pl-list { padding: 4px 0 0; }

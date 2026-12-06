@@ -10,6 +10,7 @@ ini_set('log_errors', '1');
 require dirname(__DIR__) . '/vendor/autoload.php';
 
 use FinSent\Auth;
+use FinSent\Brand;
 use FinSent\Cache;
 use FinSent\Controllers\AccessController;
 use FinSent\Http;
@@ -112,9 +113,10 @@ try {
         http_response_code($e->status);
         header('Content-Type: text/html; charset=utf-8');
         header('Cache-Control: no-store');
-        echo '<!doctype html><html lang="tr"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>FinSent</title>',
-            '<body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#0b0b0c;color:#e8e8ea;font:15px/1.5 system-ui,sans-serif">',
-            '<div style="max-width:420px;padding:24px;text-align:center"><h1 style="font-size:20px;margin:0 0 8px">FinSent</h1><p style="margin:0;color:#a0a0a8">',
+        echo '<!doctype html><html lang="tr"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>FinSent</title>', Brand::HEAD,
+            '<body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#0a0a0b;color:#f4f4f2;font:15px/1.5 system-ui,sans-serif">',
+            '<div style="max-width:420px;padding:24px;text-align:center"><h1 style="display:flex;align-items:center;justify-content:center;gap:8px;font-size:20px;line-height:26px;letter-spacing:-.01em;margin:0 0 10px">',
+            Brand::MARK, 'FinSent</h1><p style="margin:0;color:#a3a29d">',
             htmlspecialchars($e->getMessage(), ENT_QUOTES), ' Bu sayfa yalnızca davet edilen kişilere açık.</p></div></body></html>';
     }
     return;

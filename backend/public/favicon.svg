@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" role="img" aria-label="FinSent">
+  <!-- FinSent favicon: the 16 px grid of assets/brand-mark.js (exact at 16, 32 and 48). scripts/brand/icons.html writes it. -->
+  <style>.a{fill:#dcae57}.b{fill:#bf8a2e}.c{fill:#6b4a12}.d{fill:#f1d595}@media (prefers-color-scheme:light){.a{fill:#c18b2b}.b{fill:#9c6d1d}.c{fill:#573b0b}.d{fill:#d7a33c}}</style>
+  <polygon class="a" points="5.5,5.5 5.5,5.9 14,1.65 14,1.25 11.5,0 3,4.25"/>
+  <polygon class="c" points="5.5,15.5 5.9,15.3 5.9,5.3 5.5,5.5 3,4.25 3,14.25"/>
+  <polygon class="a" points="8,11 14,6.75 12.5,6 6.5,10.25"/>
+  <polygon class="d" points="11.5,8.52 14,6.75 12.5,6 10,7.77"/>
+  <polygon class="b" points="8,11 14,6.75 14,8 8,12.25"/>
+  <polygon class="b" points="5.5,15.5 8,14.25 8,6.75 14,3.75 14,1.25 5.5,5.5"/>
+</svg>

@@ -103,13 +103,15 @@
         <div><div class="note" style="margin-bottom:6px;color:var(--text)">Net alan kurumlar</div>${side(d.buyers, 1)}</div>
         <div><div class="note" style="margin-bottom:6px;color:var(--text)">Net satan kurumlar</div>${side(d.sellers, -1)}</div>
       </div>
-      ${lead ? `<div class="note" style="margin:18px 0 6px;color:var(--text)">Biriken net lot · son ${num(lead.dates.length, 0)} işlem gününde en çok alan ve en çok satan üçer kurum</div>
-        <div id="akd-legend" class="note" style="display:flex;flex-wrap:wrap;gap:6px 16px;margin-bottom:8px"></div><div style="height:230px"><canvas id="akd-chart"></canvas></div>` : ''}
-      ${hist.length > 1 ? `<div class="note" style="margin:16px 0 6px;color:var(--text)">Gün gün: en çok alan ve en çok satan kurum</div>
+      <div class="grid ${lead && hist.length > 1 ? 'g-side' : ''}" style="margin-top:18px;gap:16px 28px">
+      ${lead ? `<div class="col"><div class="note" style="margin:0 0 6px;color:var(--text)">Biriken net lot · son ${num(lead.dates.length, 0)} işlem gününde en çok alan ve en çok satan üçer kurum</div>
+        <div id="akd-legend" class="note" style="display:flex;flex-wrap:wrap;gap:6px 16px;margin-bottom:8px"></div><div class="chart-fill" style="min-height:230px"><canvas id="akd-chart"></canvas></div></div>` : ''}
+      ${hist.length > 1 ? `<div style="min-width:0"><div class="note" style="margin:0 0 6px;color:var(--text)">Gün gün: en çok alan ve en çok satan kurum</div>
         <div class="tbl-wrap"><table class="tbl"><tr><th>Gün</th><th>Hacim</th><th title="Kurumlar arasında el değiştiren lotların hacme oranı">El değiştiren</th><th>En çok alan</th><th>Net alımı</th><th>En çok satan</th><th>Net satışı</th></tr>
         ${hist.map((x) => `<tr><td>${fdate(x.trade_date)}</td><td class="num">${money(Number(x.value))}</td><td class="num">${share(Number(x.net_lots) / Number(x.lots) * 100, 0)}</td>
           <td>${x.top_buyer ? brokerLink(x.top_buyer, x.top_buyer_name) : '–'}</td><td class="num up">${none(x.top_buyer_value) ? '–' : money(Number(x.top_buyer_value))}</td>
-          <td>${x.top_seller ? brokerLink(x.top_seller, x.top_seller_name) : '–'}</td><td class="num down">${none(x.top_seller_value) ? '–' : money(Math.abs(Number(x.top_seller_value)))}</td></tr>`).join('')}</table></div>` : ''}
+          <td>${x.top_seller ? brokerLink(x.top_seller, x.top_seller_name) : '–'}</td><td class="num down">${none(x.top_seller_value) ? '–' : money(Math.abs(Number(x.top_seller_value)))}</td></tr>`).join('')}</table></div></div>` : ''}
+      </div>
       <p class="note" style="margin:12px 0 0">${esc(d.note)} Takas kartı payların nerede durduğunu, bu kart o günlerde kimin alıp sattığını gösterir.</p>`;
     onSwitch('akd-win', () => window.loadAkd(sym));
     if (lead) drawLeaders(lead);
@@ -136,7 +138,7 @@
         <div class="card reveal" style="animation-delay:.12s"><div class="card-head"><h2>Satışı tek kurumda toplanan hisseler</h2><span class="hint">kurumun net satışı ÷ hissenin hacmi</span></div>${pairs(d.one_seller, 'pct')}</div>
       </div>
       <div class="card reveal" style="margin-top:16px"><div class="card-head"><h2>Kurumlar</h2><span class="hint">${span(d.window)} · ${num(d.stocks, 0)} hisse · toplam ${money(d.value)}</span></div>
-        <div class="tbl-wrap"><table class="tbl"><tr><th>Kurum</th><th title="Dönemde işlem gören tutarın (alış + satış) içindeki payı">İşlem payı</th><th>Alış</th><th>Satış</th><th title="Alış eksi satış">Net</th><th>Hisse</th></tr>
+        <div class="tbl-wrap scroll"><table class="tbl"><tr><th>Kurum</th><th title="Dönemde işlem gören tutarın (alış + satış) içindeki payı">İşlem payı</th><th>Alış</th><th>Satış</th><th title="Alış eksi satış">Net</th><th>Hisse</th></tr>
           ${d.brokers.map((x) => `<tr><td><b>${brokerLink(x.broker, x.name)}</b></td><td class="num">${share(Number(x.share_pct))}</td><td class="num">${money(Number(x.buy_value))}</td>
             <td class="num">${money(Number(x.sell_value))}</td><td class="num ${dirCls(Number(x.net_value))}">${money(Number(x.net_value))}</td><td class="num">${num(x.stocks, 0)}</td></tr>`).join('')}</table></div></div>
       <div class="card reveal" style="margin-top:16px" id="akd-study"></div>

@@ -1,0 +1,105 @@
+// Small rules of the pages that are easy to get wrong and cheap to pin: how a series of close-only bars is drawn,
+// how old a forecast is, what the header says after a quote, how many decimals an instrument's price has.
+// node --test backend/tests/js
+// app.js is a browser script, so each rule is cut out of it by its first line and the line after it, as in search.test.js.
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const src = fs.readFileSync(path.join(__dirname, '../../public/assets/app.js'), 'utf8');
+function cut(first, next, names) {
+  const from = src.indexOf(first), to = src.indexOf(next, from + 1);
+  assert.ok(from > 0 && to > from, `"${first}" is where the test looks for it`);
+  return new Function(`${src.slice(from, to)}; return { ${names} };`)();
+}
+const { candleBars } = cut('const CLOSE_ONLY_SHARE = ', 'const OVERLAY_COLOR = ', 'candleBars');
+const { weekdaysBetween, fcAge, hzName, FC_KEEP } = cut('const HZ_NAME = ', 'const fcDay = ', 'weekdaysBetween, fcAge, hzName, FC_KEEP');
+const { quoteLag } = cut('const QUOTE_STALE_MIN = ', 'async function loadQuote(', 'quoteLag');
+const { instDec } = cut('const instDec = ', '\n', 'instDec');
+const { xTicks } = cut('const xTicks = ', '\n', 'xTicks');
+
+const bar = (o, h, l, c) => ({ open: o, high: h, low: l, close: c });
+const flat = (c) => bar(c, c, c, c);
+
+test('a series of close-only bars is drawn from close to close; real bars in it are left alone', () => {
+  // platinum futures: most days carry the settlement alone
+  const rows = candleBars([flat(100), flat(104), bar(104, 108, 103, 107), flat(101), flat(101)]);
+  assert.deepEqual(rows[0], { open: 100, high: 100, low: 100, close: 100, only: false });      // nothing before the first bar
+  assert.deepEqual(rows[1], { open: 100, high: 104, low: 100, close: 104, only: true });       // up from the previous close
+  assert.deepEqual(rows[2], { open: 104, high: 108, low: 103, close: 107, only: false });      // a bar the source filled
+  assert.deepEqual(rows[3], { open: 107, high: 107, low: 101, close: 101, only: true });       // down from the previous close
+  assert.deepEqual(rows[4], { open: 101, high: 101, low: 101, close: 101, only: true });       // unchanged: still one price
+});
+
+test('a few flat days in a series of real bars stay as the source gave them', () => {
+  // a stock locked at its limit for a day opened there: it is not redrawn from the previous close
+  const real = Array.from({ length: 9 }, (_, i) => bar(10 + i, 11 + i, 9 + i, 10.5 + i));
+  const rows = candleBars([...real, flat(22)]);
+  assert.ok(rows.every((r) => !r.only));
+  assert.deepEqual(rows.at(-1), { open: 22, high: 22, low: 22, close: 22, only: false });
+  assert.deepEqual(candleBars([flat(5)]), [{ open: 5, high: 5, low: 5, close: 5, only: false }]);
+  assert.deepEqual(candleBars([]), []);
+});
+
+test('bars come as strings and with holes: a missing open is the close, high and low hold the body', () => {
+  const rows = candleBars([{ open: '10.0', high: '12.0', low: '9.0', close: '11.0' }, { open: null, high: null, low: null, close: '12.5' },
+    { open: '12', high: '11', low: '13', close: '12.5' }, { open: '12', high: '14', low: '11', close: '13' }]);
+  assert.deepEqual(rows[1], { open: 12.5, high: 12.5, low: 12.5, close: 12.5, only: false });   // one flat bar of four: left alone
+  assert.deepEqual(rows[2], { open: 12, high: 12.5, low: 12, close: 12.5, only: false });       // a high below the body is lifted to it
+});
+
+test('the age of a forecast is counted in weekdays from its close to the last price day', () => {
+  assert.equal(weekdaysBetween('2026-12-04', '2026-12-04'), 0);
+  assert.equal(weekdaysBetween('2026-12-03', '2026-12-04'), 1);
+  assert.equal(weekdaysBetween('2026-12-04', '2026-12-07'), 1);          // Friday to Monday: the weekend is no session
+  assert.equal(weekdaysBetween('2026-12-04', '2026-12-05'), 0);          // Friday to Saturday (a weekend FX row)
+  assert.equal(weekdaysBetween('2026-11-06', '2026-12-04'), 20);         // the case the review found: four weeks
+  assert.equal(weekdaysBetween('2026-12-04', '2026-11-06'), 0);          // a forecast newer than the prices is not old
+  assert.equal(weekdaysBetween('2026-12-04 18:10:00', '2026-12-07T10:00:00'), 1);
+  assert.equal(weekdaysBetween(null, '2026-12-04'), 0);
+  assert.equal(weekdaysBetween('2026-12-04', undefined), 0);
+});
+
+test('a forecast of an earlier close loses "Yarın"; past a few sessions it is out of date', () => {
+  assert.deepEqual(fcAge('2026-12-04', '2026-12-04'), { age: 0, old: false, asOf: '2026-12-04' });
+  assert.equal(fcAge('2026-12-03', '2026-12-04').old, false);
+  assert.equal(fcAge('2026-11-27', '2026-12-04').age, FC_KEEP);
+  assert.equal(fcAge('2026-11-27', '2026-12-04').old, false);            // a week of sessions: still shown, with its date
+  assert.equal(fcAge('2026-11-26', '2026-12-04').old, true);
+  assert.equal(fcAge('2026-11-06', '2026-12-04').old, true);
+  assert.equal(fcAge('2026-12-04', null).age, 0);                        // the page does not know its last price day: as before
+  assert.equal(hzName(1), 'Yarın');
+  assert.equal(hzName(1, 1), '1 gün');
+  assert.equal(hzName(5, 3), '1 hafta');
+  assert.equal(hzName(20, 0), '1 ay');
+  assert.equal(hzName(10, 2), '10 gün');
+});
+
+test('a quote from a session that is over is not called 15 minutes late', () => {
+  assert.equal(quoteLag('Yahoo Finance (gecikmeli)', 'bist', 16), '15 dk gecikmeli');
+  assert.equal(quoteLag('Yahoo Finance (gecikmeli)', 'bist', 60 * 30), 'seans kapalı');     // Sunday, Friday night's price
+  assert.equal(quoteLag('Yahoo Finance (gecikmeli)', 'us', 5), 'gecikmeli olabilir');
+  assert.equal(quoteLag('Yahoo Finance', 'us', 600), 'seans kapalı');
+  assert.equal(quoteLag('Binance', 'crypto', 0.2), 'canlı');
+  assert.equal(quoteLag('Binance', 'crypto', 900), '');                                     // a coin has no session to be over
+  assert.equal(quoteLag('Yahoo Finance', 'bist', NaN), 'seans kapalı');                     // a time that cannot be read is not called fresh
+});
+
+test('an instrument has one number of decimals wherever it is printed', () => {
+  assert.equal(instDec('USDTRY', 50.9624), 4);
+  assert.equal(instDec('EURTRY', 55.1637), 4);
+  assert.equal(instDec('GUMUS', 75.572), 2);
+  assert.equal(instDec('ALTIN', 6198.86), 2);
+  assert.equal(instDec('XAGUSD', 9.512), 3);
+  assert.equal(instDec('XAUUSD', '3783.30'), 2);
+});
+
+test('a narrow chart gets three dates along the bottom, never more than it was given', () => {
+  assert.equal(xTicks(900), 6);
+  assert.equal(xTicks(320), 3);
+  assert.equal(xTicks(320, 4), 3);
+  assert.equal(xTicks(900, 4), 4);
+  assert.equal(xTicks(0), 6);          // not laid out yet: the wide answer, corrected on the first resize
+});

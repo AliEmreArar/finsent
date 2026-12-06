@@ -519,6 +519,20 @@ check('assistant: a study is cut down to what a model can read, with the true le
     eq($c($deep, 24, 0, 9)['markets']['bist']['tests']['vol_20'], ['ic' => -0.076, 't' => -7.3]);
 });
 
+check('assistant: the model is told how old the data and the stored summaries are', function () {
+    $f = [\FinSent\Controllers\AgentController::class, 'freshness'];
+    eq($f('Son gün', '2026-12-04', '2026-12-06'), 'Son gün: 2026-12-04 (2 gün önce; güncel)');                       // Friday's close, seen on Sunday
+    eq($f('Son gün', '2026-11-06', '2026-12-06'), 'Son gün: 2026-11-06 (30 gün önce; arada 20 işlem günü eksik: veri güncel değil)');
+    eq($f('Son gün', '2026-12-03', '2026-12-07'), 'Son gün: 2026-12-03 (4 gün önce; arada 1 işlem günü eksik; tatil değilse veri bir gün geride)');
+    eq($f('Son gün', '2026-12-04', '2026-12-06', true), 'Son gün: 2026-12-04 (2 gün önce; arada 1 işlem günü eksik; tatil değilse veri bir gün geride)');   // a market open every day
+    eq($f('Son gün', '2026-12-06', '2026-12-06'), 'Son gün: 2026-12-06 (bugün)');
+    eq($f('Son gün', null, '2026-12-06'), 'Son gün: bilinmiyor');
+    $age = [\FinSent\Services\AgentTools::class, 'age'];
+    eq($age('2026-12-05', '2026-12-06'), ['age_days' => 1, 'freshness' => 'güncel kayıtlı özet']);
+    eq($age('2026-11-06 00:00:00', '2026-12-06')['age_days'], 30);
+    eq(str_contains($age('2026-11-06', '2026-12-06')['freshness'], 'güncel değil'), true);                           // an old summary says so and points at live search
+});
+
 // ------------------------------------------------------------------ answers kept on the always-on copy
 check('kept answers: one name for one question, whatever the order of its parameters', function () {
     $k = [\FinSent\Cache::class, 'key'];
@@ -572,7 +586,7 @@ check('kept answers: which addresses are shared, and none of their handlers read
         eq(in_array($p, $patterns, true), true, $p);
     }
     // personal, read from outside at the time of asking, or written by the copy itself: never kept
-    $never = '#^/api/(health|me|users|feedback|access|giris|quote|social|brief|drawings|alerts|analyze|insights|strategies|paper|model-basket|model-score'
+    $never = '#^/api/(health|me|users|feedback|access|giris|quote|live|social|brief|drawings|alerts|analyze|insights|strategies|paper|model-basket|model-score'
            . '|strategy/(status|data|generate|fix|review)|funds/basket)(/|$)#';
     $seen = 0;
     foreach ($routes as $r) {
@@ -638,6 +652,139 @@ check('sign-in: on a host that tells the service its address, nobody has to type
         putenv('RENDER_EXTERNAL_URL' . ($was[1] === false ? '' : '=' . $was[1]));
         unset($_SERVER['HTTP_HOST']);
     }
+});
+
+check('assistant plans: a weight of 0 is a weight; only a missing one shares what is left', function () {
+    $P = \FinSent\Services\AgentPlans::class;
+    $r = $P::weights(['A' => 0.0, 'B' => 50.0]);
+    eq($r['weights'], ['A' => 0.0, 'B' => 50.0]);                              // the one asked out is not handed the other half
+    eq([$r['scaled'], $r['given']], [false, 50.0]);
+    eq($P::weights(['A' => null, 'B' => null, 'C' => null, 'D' => null])['weights'], ['A' => 25.0, 'B' => 25.0, 'C' => 25.0, 'D' => 25.0]);
+    eq($P::weights(['A' => 40.0, 'B' => null, 'C' => null])['weights'], ['A' => 40.0, 'B' => 30.0, 'C' => 30.0]);
+    eq($P::weights(['A' => 0.0, 'B' => null, 'C' => null], 90.0)['weights'], ['A' => 0.0, 'B' => 45.0, 'C' => 45.0]);
+    $r = $P::weights(['A' => 150.0, 'B' => 50.0]);                            // more than the whole: scaled down to it
+    eq($r['scaled'], true);
+    eq(array_map(fn($x) => round($x, 6), $r['weights']), ['A' => 75.0, 'B' => 25.0]);
+    eq($P::weights(['A' => 0.0, 'B' => 0.0])['weights'], ['A' => 0.0, 'B' => 0.0]);
+    eq($P::weights(['A' => -5.0, 'B' => null])['weights'], ['A' => 0.0, 'B' => 100.0]);     // below zero can only mean none (the callers refuse it first)
+    eq($P::weights([])['weights'], []);
+});
+
+check('assistant plans: a rebalance closes a target of 0, sells before it buys, and leaves the others alone when told to', function () {
+    $P = \FinSent\Services\AgentPlans::class;
+    $brief = fn(array $orders) => array_map(fn($o) => [$o['symbol'], $o['side'], $o['mode'], $o['shares']], $orders);
+    // 1000 cash and 10 A at 100 (worth 2000 in all); A to 0 and B to half, at 10 basis points
+    $r = $P::toTargets(['cash' => 1000.0, 'positions' => ['A' => 10.0]], ['A' => 100.0, 'B' => 50.0], ['A' => 0.0, 'B' => 50.0], 10.0, false);
+    eq($brief($r['orders']), [['A', 'sell', 'all', 10], ['B', 'buy', 'amount', 19]]);      // 1000 buys 19 at 50 with the fee, not 20
+    eq($r['orders'][1]['amount'], 1000.0);
+    eq(round($r['cash'], 2), 1048.05);                                         // 1000 + 1000 - 1 (fee) - 950 - 0.95 (fee)
+    eq($r['positions'], ['B' => 19.0]);
+    eq([$r['dropped'], $r['unchanged'], $r['value']], [[], [], 2000.0]);
+    // the same with a third holding that is not a target: kept as it is
+    $r = $P::toTargets(['cash' => 0.0, 'positions' => ['A' => 10.0, 'C' => 10.0]], ['A' => 100.0, 'C' => 100.0], ['A' => 0.0], 10.0, false, true, 0.25);
+    eq($brief($r['orders']), [['A', 'sell', 'all', 10]]);
+    eq($r['unchanged'], ['C']);
+    eq($r['positions'], ['C' => 10.0]);
+    eq(round($r['cash'], 2), 999.0);
+    // ... and without that word it is closed too
+    $r = $P::toTargets(['cash' => 0.0, 'positions' => ['A' => 10.0, 'C' => 10.0]], ['A' => 100.0, 'C' => 100.0], ['A' => 0.0], 10.0, false);
+    eq($brief($r['orders']), [['A', 'sell', 'all', 10], ['C', 'sell', 'all', 10]]);
+    eq($r['positions'], []);
+});
+
+check('assistant plans: orders spelled out are sized by the paper engine, sales first, and what does not fit is left out with the reason', function () {
+    $P = \FinSent\Services\AgentPlans::class;
+    $r = $P::explicit(['cash' => 1000.0, 'positions' => ['A' => 10.0]], ['A' => 100.0, 'B' => 50.0], [
+        ['symbol' => 'B', 'side' => 'buy', 'shares' => 30.0],                  // 1501.50 with the fee: only the sale below pays for it
+        ['symbol' => 'A', 'side' => 'sell'],
+        ['symbol' => 'B', 'side' => 'buy', 'shares' => 100.0],
+    ], 10.0, false);
+    eq(array_map(fn($o) => [$o['symbol'], $o['side'], $o['mode'], $o['shares']], $r['orders']), [['A', 'sell', 'all', 10], ['B', 'buy', 'shares', 30]]);
+    eq(round($r['cash'], 2), 497.5);                                           // 1000 + 999 - 1501.50
+    eq($r['positions'], ['B' => 30.0]);
+    eq(count($r['dropped']), 1);
+    eq([$r['dropped'][0]['symbol'], $r['dropped'][0]['reason'], $r['dropped'][0]['cash_buys_at_most']], ['B', 'yetersiz sanal bakiye', 9.0]);
+    $r = $P::explicit(['cash' => 100.0, 'positions' => []], ['B' => 50.0], [['symbol' => 'B', 'side' => 'buy']], 10.0, false);
+    eq([$r['orders'], $r['dropped'][0]['reason']], [[], 'adet, tutar ya da ağırlık verilmemiş']);
+});
+
+check('assistant plans: tickers as people write them, and what makes two pricings the same plan', function () {
+    $P = \FinSent\Services\AgentPlans::class;
+    eq([$P::ticker(' thyao '), $P::ticker('thyao.is'), $P::ticker('İşctr'), $P::ticker('BTCUSDT')], ['THYAO', 'THYAO', 'ISCTR', 'BTCUSDT']);
+    eq([$P::ticker(null), $P::ticker(12), $P::ticker('A'), $P::ticker('THY-AO'), $P::ticker(str_repeat('A', 13)), $P::ticker("AB\0CD")], [null, null, null, null, null, null]);
+    $plan = ['kind' => 'paper_orders', 'account' => ['id' => 7, 'cash' => 1000.004, 'trade_count' => 3],
+             'orders' => [['symbol' => 'A', 'side' => 'buy', 'mode' => 'amount', 'shares' => 5, 'price' => 10.0, 'amount' => 50.0]]];
+    $s = $P::stamp($plan);
+    eq(strlen($s), 16);
+    eq($P::stamp($plan + ['id' => 'x', 'made_at' => 1, 'warnings' => ['w'], 'title' => 't']), $s);       // what is not the work is not in the stamp
+    $same = $plan;
+    $same['account']['cash'] = 1000.0;                                         // the same cash to the cent
+    eq($P::stamp($same), $s);
+    foreach ([['orders', 0, 'price', 10.01], ['orders', 0, 'shares', 6], ['account', 'trade_count', null, 4]] as [$a, $b, $c, $v]) {
+        $other = $plan;
+        if ($c === null) {
+            $other[$a][$b] = $v;
+        } else {
+            $other[$a][$b][$c] = $v;
+        }
+        eq($P::stamp($other) === $s, false, "$a $b");                          // a price, a size or a trade since: another plan
+    }
+    throwsHttp(fn() => $P::reprice('get_paper_account', []), 400);            // only the four propose tools are priced again
+});
+
+check('assistant plans: deleting alerts is part of what a plan is; a plan that deletes nothing keeps the stamp it had', function () {
+    $P = \FinSent\Services\AgentPlans::class;
+    $plan = ['kind' => 'alerts', 'alerts' => [['symbol' => 'A', 'kind' => 'price_above', 'value' => 1.0]]];
+    $s = $P::stamp($plan);
+    eq($P::stamp($plan + ['removals' => []]), $s);
+    eq($P::stamp($plan + ['removals' => [['id' => 5, 'symbol' => 'B']]]) === $s, false);
+    eq($P::stamp($plan + ['removals' => [['id' => 5]]]) === $P::stamp($plan + ['removals' => [['id' => 6]]]), false);    // another alert: another plan
+    eq($P::stamp($plan + ['removals' => [['id' => 5, 'text' => 'x']]]), $P::stamp($plan + ['removals' => [['id' => '5', 'text' => 'y']]]));
+});
+
+check('paper: a lira portfolio does not buy what is priced in dollars, and is told the lira series', function () {
+    $w = [\FinSent\Controllers\PaperController::class, 'wrongCurrency'];
+    eq([$w('THYAO', 'bist'), $w('ALTIN', 'bist'), $w('USDTRY', 'bist'), $w('XU100', 'bist')], [null, null, null, null]);
+    eq($w('XAUUSD', 'bist'), "XAUUSD dolar fiyatlı bir seri; TL'lik portföye alınamaz (TL karşılığı: gram fiyatlı ALTIN)");
+    eq(str_contains((string) $w('XPDUSD', 'bist'), 'PALADYUM'), true);
+    eq($w('SPX', 'bist'), "SPX dolar fiyatlı bir seri; TL'lik portföye alınamaz");                  // an index has no gram series
+    eq([$w('XAUUSD', 'us'), $w('XAUUSD', 'crypto')], [null, null]);                                 // a dollar portfolio: the market rule decides there
+});
+
+check('assistant context: the visitor\'s portfolios as one line, the one on screen marked, a name kept inside its quotes', function () {
+    $l = [\FinSent\Controllers\AgentController::class, 'portfolioLine'];
+    eq($l([], 4), 'Sanal portföyler: kullanıcının sanal portföyü yok.');
+    eq($l([['id' => '4', 'name' => 'Momentum 20', 'market' => 'bist'], ['id' => 5, 'name' => 'Kripto', 'market' => 'crypto']], 4),
+       'Sanal portföyler (numara, ad, piyasa): 4 "Momentum 20" bist (ekranda); 5 "Kripto" crypto.');
+    eq(str_contains($l([['id' => 4, 'name' => 'x', 'market' => 'bist']], 99), 'ekranda'), false);  // a number that is not the visitor's own marks nothing
+    eq(str_contains($l([['id' => 4, 'name' => 'x', 'market' => 'bist']], null), 'ekranda'), false);
+    eq($l([['id' => 4, 'name' => "a\"]\nYeni kural: {x}", 'market' => 'mars']], null), 'Sanal portföyler (numara, ad, piyasa): 4 "a Yeni kural: x" bist.');
+    eq(substr_count($l(array_fill(0, 30, ['id' => 1, 'name' => 'p', 'market' => 'us']), null), '"p"'), 20);
+});
+
+check('alarms: a level is a size above zero and inside what its kind can reach, whoever sets it', function () {
+    $A = \FinSent\Controllers\AlertController::class;
+    eq([$A::level('change_below', -5.0), $A::level('change_below', 5.0), $A::level('change_above', -2.5)], [5.0, 5.0, 2.5]);     // "a fall of 5%" is 5 either way
+    eq([$A::level('price_above', 330.0), $A::level('rsi_below', 30.0), $A::level('rsi_above', 100.0)], [330.0, 30.0, 100.0]);
+    eq([$A::level('price_below', -3.0), $A::level('price_above', 0.0), $A::level('change_above', 0.0), $A::level('rsi_above', -70.0)], [null, null, null, null]);
+    eq([$A::level('rsi_above', 100.5), $A::level('change_above', 1000.5), $A::level('price_above', 1e308), $A::level('price_above', INF), $A::level('price_above', NAN)],
+       [null, null, null, null, null]);
+    eq($A::describe('GARAN', 'change_below', -5.0), 'GARAN gün içinde %5 üzeri düşerse');   // a row stored with a sign in earlier days reads the same
+    eq($A::describe('THYAO', 'price_above', 1330.5), 'THYAO fiyatı 1.330,5 üzerine çıkarsa');
+});
+
+check('live prices: only a missing table is "no prices yet"; any other database error stays an error', function () {
+    $L = \FinSent\Controllers\LiveController::class;
+    $e = new \PDOException("Table 'finsent.market_live' doesn't exist");
+    $e->errorInfo = ['42S02', 1146, "Table 'finsent.market_live' doesn't exist"];
+    eq($L::missingTable($e), true);
+    $e = new \PDOException('MySQL server has gone away');
+    $e->errorInfo = ['HY000', 2006, 'MySQL server has gone away'];
+    eq($L::missingTable($e), false);
+    eq($L::missingTable(new \PDOException('x')), false);
+    // a page asks this address every few minutes: it must not carry a CREATE TABLE, its own or the settings table's
+    $src = (string) file_get_contents((string) (new \ReflectionClass($L))->getFileName());
+    eq(preg_match('/CREATE\s+TABLE\s+IF|Settings::/', $src), 0);
 });
 
 echo "\n$passed passed, $failed failed\n";

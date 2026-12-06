@@ -21,13 +21,16 @@ final class MarketController
             return self::worldSymbols($market, $q);
         }
         $params = [];
-        $where = "WHERE m.source NOT IN ('crypto', 'us')";
+        // The list is Borsa İstanbul's stocks only. Gold, FX and the indices used to be in it and, with no
+        // disclosures and no market value, sorted last: past the limit, so the search never found them.
+        // The pages keep their own short list of them (app.js SEARCH_EXTRA); a prefix search still finds them here.
+        $where = 'WHERE ' . Markets::bistRows('m');
         if ($q !== null) {
-            $where .= ' AND m.symbol LIKE ?';
+            $where = "WHERE m.source NOT IN ('crypto', 'us') AND m.symbol LIKE ?";
             $params[] = strtoupper($q) . '%';
         }
         return Db::all(
-            "SELECT m.symbol, c.title, m.close, m.pct_change, m.trade_date,
+            "SELECT m.symbol, c.title, m.close, m.pct_change, m.trade_date, m.volume_try,
                     COALESCE(ds.n, 0) AS disclosures, ds.avg_score
                FROM market_daily m
                JOIN (SELECT symbol, MAX(trade_date) AS d FROM market_daily GROUP BY symbol) last
@@ -38,7 +41,7 @@ final class MarketController
                            GROUP BY d.symbol) ds ON ds.symbol = m.symbol
                $where
               ORDER BY disclosures DESC, m.market_cap_try DESC
-              LIMIT 600",
+              LIMIT 1000",
             $params
         );
     }
@@ -105,7 +108,7 @@ final class MarketController
             'day_low' => $m['regularMarketDayLow'] ?? null,
             'volume' => $m['regularMarketVolume'] ?? null,
             'market_time' => isset($m['regularMarketTime']) ? date('c', (int) $m['regularMarketTime']) : null,
-            'name' => $m['longName'] ?? $m['shortName'] ?? null,
+            'name' => self::NAMES[$symbol] ?? $m['longName'] ?? $m['shortName'] ?? null,
             'source' => Markets::of($symbol) === 'us' ? 'Yahoo Finance' : 'Yahoo Finance (gecikmeli)',
             'intraday' => $points,
         ];
@@ -169,11 +172,18 @@ final class MarketController
     }
 
     /** Non-equity instruments (gold, silver, FX, indices): Yahoo tickers and derived gram prices. */
-    public const YAHOO = ['XAUUSD' => 'GC=F', 'XAGUSD' => 'SI=F', 'USDTRY' => 'USDTRY=X', 'EURTRY' => 'EURTRY=X', 'XU100' => 'XU100.IS',
-                          'SPX' => '^GSPC'];
-    public const DERIVED = ['ALTIN' => ['XAUUSD', 'USDTRY'], 'GUMUS' => ['XAGUSD', 'USDTRY']];
-    public const USD_QUOTED = ['XAUUSD', 'XAGUSD', 'SPX'];
-    private const OZ = 31.1034768;
+    public const YAHOO = ['XAUUSD' => 'GC=F', 'XAGUSD' => 'SI=F', 'XPTUSD' => 'PL=F', 'XPDUSD' => 'PA=F',
+                          'USDTRY' => 'USDTRY=X', 'EURTRY' => 'EURTRY=X', 'XU100' => 'XU100.IS', 'SPX' => '^GSPC'];
+    public const DERIVED = ['ALTIN' => ['XAUUSD', 'USDTRY'], 'GUMUS' => ['XAGUSD', 'USDTRY'],
+                            'PLATIN' => ['XPTUSD', 'USDTRY'], 'PALADYUM' => ['XPDUSD', 'USDTRY']];
+    public const USD_QUOTED = ['XAUUSD', 'XAGUSD', 'XPTUSD', 'XPDUSD', 'SPX'];
+    /** What the instruments are called on screen (a future's own name at the source is "Gold Feb 27"). */
+    public const NAMES = [
+        'ALTIN' => 'Gram altın (TL)', 'GUMUS' => 'Gram gümüş (TL)', 'PLATIN' => 'Gram platin (TL)', 'PALADYUM' => 'Gram paladyum (TL)',
+        'XAUUSD' => 'Ons altın (USD)', 'XAGUSD' => 'Ons gümüş (USD)', 'XPTUSD' => 'Platin ons (USD)', 'XPDUSD' => 'Paladyum ons (USD)',
+        'USDTRY' => 'Dolar / TL', 'EURTRY' => 'Euro / TL', 'XU100' => 'BIST 100 endeksi', 'SPX' => 'S&P 500 endeksi',
+    ];
+    public const OZ = 31.1034768;       // grams in a troy ounce
 
     public static function isInstrument(string $symbol): bool
     {
@@ -223,7 +233,7 @@ final class MarketController
         return ['meta' => $res['meta'], 'rows' => $raw];
     }
 
-    /** Rows for any symbol; gram gold/silver = ounce x USD/TRY / 31.1 on matching timestamps. */
+    /** Rows for any symbol; a gram price (gold, silver, platinum, palladium) = ounce x USD/TRY / 31.1 on matching timestamps. */
     private static function rowsFor(string $symbol, string $yInt, string $yRange, int $ttl = 600): array
     {
         if (!isset(self::DERIVED[$symbol])) {
@@ -248,12 +258,20 @@ final class MarketController
         }
         $meta = $a['meta'];
         $fxNow = (float) ($b['meta']['regularMarketPrice'] ?? end($fxRows)[4]);
-        foreach (['regularMarketPrice', 'chartPreviousClose', 'previousClose', 'regularMarketDayHigh', 'regularMarketDayLow'] as $f) {
+        // Yesterday's gram price is yesterday's ounce at yesterday's rate. Scaling both ends by today's
+        // rate, as this once did, left the dollar's own move out of the day's change.
+        $fxPrev = (float) ($b['meta']['chartPreviousClose'] ?? $b['meta']['previousClose'] ?? 0) ?: $fxNow;
+        foreach (['regularMarketPrice' => $fxNow, 'regularMarketDayHigh' => $fxNow, 'regularMarketDayLow' => $fxNow,
+                  'chartPreviousClose' => $fxPrev, 'previousClose' => $fxPrev] as $f => $rate) {
             if (isset($meta[$f])) {
-                $meta[$f] = $meta[$f] * $fxNow / self::OZ;
+                $meta[$f] = $meta[$f] * $rate / self::OZ;
             }
         }
-        $meta['longName'] = $symbol === 'ALTIN' ? 'Gram altın (TL)' : 'Gram gümüş (TL)';
+        unset($meta['regularMarketChangePercent']);        // the ounce's own, if the source sent one
+        if (!empty($meta['chartPreviousClose']) && isset($meta['regularMarketPrice'])) {
+            $meta['regularMarketChangePercent'] = ($meta['regularMarketPrice'] / $meta['chartPreviousClose'] - 1) * 100;
+        }
+        $meta['longName'] = self::NAMES[$symbol] ?? $symbol;
         return ['meta' => $meta, 'rows' => $rows];
     }
 

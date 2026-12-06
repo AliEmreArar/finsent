@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace FinSent\Controllers;
 
 use FinSent\Auth;
+use FinSent\Brand;
 use FinSent\Config;
 use FinSent\Http;
 use FinSent\HttpError;
@@ -219,11 +220,12 @@ final class AccessController
         header('Cache-Control: no-store');
         header('Referrer-Policy: no-referrer');       // the address of this page is the key to it
         echo '<!doctype html><html lang="tr"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">',
-            '<title>FinSent</title><style>body{margin:0;display:grid;place-items:center;min-height:100vh;background:#0a0a0b;color:#f4f4f2;font:15px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}',
+            '<title>FinSent</title>', Brand::HEAD, '<style>body{margin:0;display:grid;place-items:center;min-height:100vh;background:#0a0a0b;color:#f4f4f2;font:15px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}',
             '.c{max-width:460px;margin:16px;padding:26px;background:#121214;border:1px solid #232326;border-radius:14px}h1{font-size:20px;margin:0 0 10px}p{margin:0 0 14px;color:#a3a29d}',
             'table{border-collapse:collapse;margin:0 0 18px;font-size:14px}td{padding:4px 14px 4px 0;vertical-align:top}td:first-child{color:#8a8a84;white-space:nowrap}',
             'form{display:flex;flex-wrap:wrap;gap:8px}button{font:inherit;padding:9px 16px;border-radius:10px;border:1px solid #2e2e32;background:#18181b;color:#f4f4f2;cursor:pointer}',
-            'button.go{background:#bf8a2e;border-color:#bf8a2e;color:#140e03;font-weight:600}.b{font-weight:700;margin-bottom:16px}</style>',
-            '<body><div class="c"><div class="b">FinSent</div><h1>', $title, '</h1>', $body, '</div></body></html>';
+            'button.go{background:#bf8a2e;border-color:#bf8a2e;color:#140e03;font-weight:600}',
+            '.b{display:flex;align-items:center;gap:8px;font-weight:700;font-size:17px;line-height:26px;letter-spacing:-.01em;margin-bottom:16px}.b svg{flex:none;margin-left:-4px}</style>',
+            '<body><div class="c"><div class="b">', Brand::MARK, 'FinSent</div><h1>', $title, '</h1>', $body, '</div></body></html>';
     }
 }

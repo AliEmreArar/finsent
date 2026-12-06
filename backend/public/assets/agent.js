@@ -1,4 +1,5 @@
-// Grok agent panel: streams the server-side tool loop and applies chart actions.
+// The assistant panel ("Özgür Demirtaş'a sor": a joke name for an AI assistant; the engine is Grok):
+// streams the server-side tool loop and applies chart actions.
 'use strict';
 (function () {
   const $a = (s) => document.querySelector(s);
@@ -7,8 +8,11 @@
     get_price_history: 'Fiyat geçmişi', get_technical_indicators: 'İndikatörler', find_support_resistance: 'Destek / direnç',
     get_patterns: 'Formasyonlar', get_kap_disclosures: 'KAP bildirimleri', news_impact_study: 'Haber etki analizi',
     get_forecast: 'Model tahmini', get_social_sentiment: 'X duygusu', compare_stocks: 'Hisse karşılaştırma',
-    screen_stocks: 'Hisse taraması', backtest_strategy: 'Strateji testi', market_overview: 'Piyasa özeti', chart_actions: 'Grafiğe çizim', get_user_drawings: 'Çizimlerin okunuyor', create_alert: 'Alarm kuruluyor', list_alerts: 'Alarmlar', delete_alert: 'Alarm siliniyor',
+    screen_stocks: 'Hisse taraması', backtest_strategy: 'Strateji testi', market_overview: 'Piyasa özeti', chart_actions: 'Grafiğe çizim', get_user_drawings: 'Çizimlerin okunuyor', create_alert: 'Alarm kuruluyor', list_alerts: 'Alarmlar',
     open_strategy_lab: 'Strateji Laboratuvarı açılıyor', get_saved_strategies: 'Kayıtlı stratejiler', get_paper_portfolio: 'Sanal portföy',
+    list_paper_accounts: 'Sanal portföylerin', get_paper_account: 'Portföy ayrıntısı', rank_stocks: 'Varlık sıralaması',
+    propose_paper_portfolio: 'Portföy planı hazırlanıyor', propose_paper_orders: 'Emir planı hazırlanıyor', propose_paper_change: 'Portföy işlemi hazırlanıyor',
+    propose_alerts: 'Alarm planı hazırlanıyor', open_app_page: 'Sayfa açılıyor', data_catalog: 'Veri kataloğu', get_study: 'Kayıtlı çalışma', get_world_market: 'Piyasa görünümü',
     get_takas: 'Takas', get_akd: 'Aracı kurum dağılımı', get_broker_trades: 'Kurumun işlemleri', get_model_basket: 'Model sepeti', funds_overview: 'Fonların genel görünümü', search_funds: 'Fon taraması', get_fund: 'Fon portföyü',
     get_fund_holders: 'Hisseyi tutan fonlar', get_fund_company: 'Portföy şirketi', analyze_fund_basket: 'Fon sepeti analizi',
   };
@@ -16,8 +20,11 @@
     hisse: (s) => [`${s} için destek ve direnç seviyelerini bul, grafiğe çiz`, `${s}'da RSI ve MACD ne söylüyor? Trend güçlü mü?`,
       `${s}'ın son KAP haberleri fiyatı nasıl etkiledi?`, `${s}'da 50/200 SMA kesişim stratejisi son 5 yılda al-tut'u yener miydi?`,
       `${s}'ı 4 saatlik ve dolar bazında göster, ne görüyorsun?`],
-    default: () => ['Bugün piyasada ne oldu? Öne çıkan hisseler hangileri?', 'RSI 35 altında ama 200 günlük ortalamanın üzerinde olan likit hisseleri bul',
-      'Olumsuz KAP haberlerinden sonra hisseler ortalama ne kadar düşüyor?', 'PGSUS ile THYAO ne kadar birlikte hareket ediyor?'],
+    default: () => ['Bugün piyasada ne oldu? Öne çıkan hisseler hangileri?', 'Sitedeki verilere göre en iyi 20 hisseden eşit ağırlıklı 100.000 TL\'lik bir sanal portföy oluştur',
+      'RSI 35 altında ama 200 günlük ortalamanın üzerinde olan likit hisseleri bul', 'Olumsuz KAP haberlerinden sonra hisseler ortalama ne kadar düşüyor?',
+      'Model sepetindeki her hisse için %5 düşüş alarmı hazırla'],
+    portfoy: () => ['Sanal portföyüm nasıl gidiyor? En çok kazandıran ve kaybettiren pozisyonlar hangileri?', 'Portföyümü eşit ağırlığa göre yeniden dengele',
+      'Son 3 ayda en çok yükselen 10 likit hisseden yeni bir sanal portföy kur, %10 nakitte kalsın', 'Portföyümdeki hisseler birlikte mi hareket ediyor, yeterince çeşitli mi?'],
     fon: (f) => [`${f} fonunun risk analizini yap: yoğunlaşma, likidite, takastaki payları`, `${f} fonu benzer fonlara göre nasıl gitmiş?`,
       `${f} fonunun en büyük hisselerinde son KAP haberleri neler?`, `${f} ile benzer hisseleri tutan başka fonlar var mı?`],
     fonlar: (basket) => [...(basket.length ? [`Fon sepetimin (${basket.join(', ')}) risk analizini yap: yoğunlaşma, örtüşme, likidite`] : []),
@@ -40,6 +47,7 @@
       if (dr.length) ctx.drawings = dr;
     }
     if (page === 'cift') ctx.pair = [a, b];
+    if (page === 'portfoy' && /^\d{1,9}$/.test(a || '')) ctx.account_id = Number(a);      // the portfolio on screen: "bu portföy"
     if (page === 'fonlar') {                       // the fund, the management company or the fund basket on screen
       if (a === 'sirket' && b) ctx.fund_company = decodeURIComponent(b);
       else if (a) ctx.fund = decodeURIComponent(a).toUpperCase();
@@ -51,61 +59,147 @@
   function renderCtx() {
     const c = context();
     const parts = [c.drawings?.length ? `${c.drawings.length} çizim` : null, c.symbol, c.interval && { '15m': '15dk', '1h': '1S', '4h': '4S', '1d': 'Günlük', '1w': 'Haftalık', '1mo': 'Aylık' }[c.interval],
-      c.currency === 'USD' ? 'USD' : c.symbol ? 'TL' : null, c.pair && c.pair.join(' / '),
+      c.currency === 'USD' ? 'USD' : c.symbol ? 'TL' : null, c.pair && c.pair.join(' / '), c.account_id && 'ekrandaki sanal portföy',
       c.fund && `${c.fund} fonu`, c.fund_company && 'portföy şirketi', c.page === 'fonlar' && !c.fund && !c.fund_company ? 'fonlar' : null,
       c.fund_basket && `sepet: ${c.fund_basket.map((x) => x.code).join(', ')}`].filter(Boolean);
     $a('#agent-ctx').textContent = parts.length ? `Bağlam: ${parts.join(' · ')}` : 'Bağlam: piyasa geneli';
   }
 
-  // ---------------------------------------------------------------- tiny markdown
-  function md(src) {
-    const e = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-    const inline = (s) => e(s)
-      .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-      .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*([^*]+)\*/g, '$1<i>$2</i>').replace(/`([^`]+)`/g, '<code>$1</code>');
-    const lines = src.replace(/\r/g, '').split('\n');
-    let html = '', list = null, table = [];
-    const flushList = () => { if (list) { html += `</${list}>`; list = null; } };
-    const flushTable = () => {
-      if (!table.length) return;
-      const rows = table.filter((r) => !/^\s*\|?\s*:?-{2,}/.test(r)).map((r) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => inline(c.trim())));
-      html += `<table><thead><tr>${rows[0].map((c) => `<th>${c}</th>`).join('')}</tr></thead><tbody>${rows.slice(1).map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
-      table = [];
-    };
-    for (const raw of lines) {
-      const l = raw.trimEnd();
-      if (/^\s*\|.*\|\s*$/.test(l)) { flushList(); table.push(l); continue; }
-      flushTable();
-      let m;
-      if ((m = l.match(/^\s*[-*•]\s+(.*)/))) { if (list !== 'ul') { flushList(); html += '<ul>'; list = 'ul'; } html += `<li>${inline(m[1])}</li>`; continue; }
-      if ((m = l.match(/^\s*\d+[.)]\s+(.*)/))) { if (list !== 'ol') { flushList(); html += '<ol>'; list = 'ol'; } html += `<li>${inline(m[1])}</li>`; continue; }
-      flushList();
-      if ((m = l.match(/^#{1,4}\s+(.*)/))) { html += `<h4>${inline(m[1])}</h4>`; continue; }
-      if (l.trim()) html += `<p>${inline(l)}</p>`;
-    }
-    flushList(); flushTable();
-    return html;
-  }
+  // ---------------------------------------------------------------- markdown and sources (agent-md.js, tested under node)
+  const md = (s) => window.AgentMd.md(s);
+  // The chips under an answer. The list is worked out once, when the answer arrives, and kept with it in the history,
+  // so the chips are still there when the panel is drawn again (closed and opened, or the page reloaded).
+  const cites = (list) => (Array.isArray(list) && list.length ? `<div class="cites"><span class="cites-h">Kaynaklar</span>${list.filter((c) => /^https?:\/\//i.test(String(c && c.url))).map((c) =>
+    `<a href="${esc(c.url)}" target="_blank" rel="noopener" title="${esc(c.title)}">${esc(c.label)}</a>`).join('')}</div>` : '');
 
   // ---------------------------------------------------------------- rendering
   const body = () => $a('#agent-body');
   function scroll() { body().scrollTop = body().scrollHeight; }
+
+  // ---------------------------------------------------------------- plans: the assistant proposes, the user confirms (agent-plan.js)
+  // A plan comes from the server as an event of the answer stream (never from the answer's text), is kept with the
+  // answer in the history, and is carried out here, by the ordinary endpoints, when its button is pressed.
+  const P = window.AgentPlan;
+  const SESSION = Math.random().toString(36).slice(2);      // cards received by this page load; older ones are shown but cannot be applied
+  const running = new Set();                                 // plans being checked or applied right now: a second press does nothing
+  let live = [];                                             // the plans of the answer being written (not in the history yet)
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const planOf = (id) => [...history.flatMap((h) => h.plans || []), ...live].find((r) => r.plan.id === id) || null;
+  const plansHtml = (list) => (list && list.length ? `<div class="plans">${list.map((r) => P.card(r, SESSION)).join('')}</div>` : '');
+  // What the model reads of earlier turns: the text, and for an answer that carried a card, what became of the card.
+  const forModel = (list) => list.map((h) => ({ role: h.role,
+    content: h.role === 'assistant' && h.plans?.length ? `${h.content}\n\n${h.plans.map((r) => P.historyNote(r, SESSION)).join('\n')}` : h.content }));
+  // Keep the line being worked on inside the table's own scroll box (a long plan shows nine lines at a time).
+  function follow(rows) {
+    const marked = rows.querySelectorAll('tbody tr.ok, tbody tr.bad');
+    const last = marked[marked.length - 1];
+    const cur = last ? last.nextElementSibling || last : null;
+    if (!cur) return;
+    const head = rows.querySelector('thead')?.offsetHeight || 0, top = cur.offsetTop, bottom = top + cur.offsetHeight;
+    if (bottom > rows.scrollTop + rows.clientHeight) rows.scrollTop = bottom - rows.clientHeight;
+    else if (top - head < rows.scrollTop) rows.scrollTop = Math.max(0, top - head);
+  }
+  // A card is drawn again on every step of its plan. The new element does not fade in (that is for a card's first
+  // appearance: the .is-new class the 'plan' event adds), the table keeps its place, and when the card changes state
+  // its foot (the result, the note, the buttons) is brought into view: the answer text above can push it below the fold.
+  function paint(rec) {
+    const el = body().querySelector(`.plan-card[data-plan="${rec.plan.id}"]`);
+    if (!el) return;                                         // the panel was redrawn or cleared: the record still holds the truth
+    const top = el.querySelector('.pl-rows')?.scrollTop || 0;
+    el.outerHTML = P.card(rec, SESSION);
+    const card = body().querySelector(`.plan-card[data-plan="${rec.plan.id}"]`);
+    const rows = card && card.querySelector('.pl-rows');
+    const stepping = rec.state === 'applying' && (rec.results || []).length > 0;
+    if (rows) { rows.scrollTop = top; if (stepping) follow(rows); }
+    if (card && !stepping) card.querySelector('.pl-foot')?.scrollIntoView({ block: 'nearest' });
+  }
+  const reprice = async (rec) => (await api('/agent/plan', { method: 'POST', body: JSON.stringify(rec.plan.request) })).plan;
+  async function applyPlan(rec) {
+    if (P.view(rec, SESSION) !== 'pending' || running.has(rec.plan.id)) return;
+    running.add(rec.plan.id);
+    try {
+      // the same plan priced now: if a price or the portfolio moved since the card was drawn, the user sees the new one first
+      rec.state = 'checking'; rec.note = null; paint(rec);
+      let fresh;
+      try { fresh = await reprice(rec); } catch (e) {
+        if (e.status === 409 || e.status === 400) { rec.state = 'failed'; rec.error = `plan artık geçerli değil (${e.message})`; } else { rec.state = 'pending'; rec.note = `Şu an denetlenemedi: ${e.message}`; }
+        save(); paint(rec); return;
+      }
+      if (fresh.stamp !== rec.plan.stamp) {
+        rec.plan = { ...fresh, id: rec.plan.id }; rec.state = 'pending';
+        rec.note = 'Fiyatlar ya da portföy değişti; plan güncellendi. Tabloya bakıp yeniden onayla.';
+        save(); paint(rec); return;
+      }
+      rec.state = 'applying'; rec.results = []; save(); paint(rec);
+      const steps = P.steps(rec.plan);
+      let id = rec.plan.account ? rec.plan.account.id : null;
+      for (let i = 0; i < steps.length; i++) {
+        const s = steps[i];
+        if (s.path.includes('{id}') && id === null) { rec.results[i] = { ok: false, error: 'portföy açılamadı' }; continue; }
+        try {
+          const d = await api(s.path.replace('{id}', id), { method: 'POST', body: JSON.stringify(s.body) });
+          if (s.key === 'create') { id = d.id; rec.accountId = d.id; }
+          rec.results[i] = { ok: true, ...(d.shares !== undefined ? { shares: d.shares, price: d.price, total: d.total } : {}) };
+        } catch (e) {
+          rec.results[i] = { ok: false, error: e.message };
+          if (s.key === 'create' || s.key === 'manage') break;      // nothing to trade in, nothing more to do
+        }
+        save(); paint(rec);
+        if (i < steps.length - 1) await wait(150);                  // one order at a time, unhurried: each asks for a price
+      }
+      const o = P.outcome(rec);
+      rec.state = o.ok > 0 || (!o.rows && !o.errors.length) ? 'done' : 'failed';
+      if (rec.state === 'failed') rec.error = o.errors[0] || null;
+      save(); paint(rec);
+      if (rec.plan.kind === 'alerts') window.dispatchEvent(new Event('finsent:alerts'));
+      else if (location.hash.startsWith('#/portfoy')) window.dispatchEvent(new HashChangeEvent('hashchange'));     // the page on screen shows the old state
+    } finally { running.delete(rec.plan.id); }
+  }
+  async function renewPlan(rec) {
+    if (running.has(rec.plan.id)) return;
+    running.add(rec.plan.id);
+    try {
+      const fresh = await reprice(rec);
+      Object.assign(rec, P.record({ ...fresh, id: rec.plan.id }, SESSION), { note: 'Plan bugünkü fiyatlarla yeniden hesaplandı.' });
+    } catch (e) { rec.note = `Plan yenilenemedi: ${e.message}`; }
+    running.delete(rec.plan.id);
+    save(); paint(rec);
+  }
+  async function goTo(hash, market) {
+    if (market && typeof MARKET === 'string' && market !== MARKET && typeof setMarket === 'function') await setMarket(market, false);
+    if (location.hash !== hash) location.hash = hash; else window.dispatchEvent(new HashChangeEvent('hashchange'));
+  }
+  $a('#agent-body').addEventListener('click', (e) => {
+    const btn = e.target.closest('.plan-card [data-act]');
+    const rec = btn && planOf(btn.closest('.plan-card').dataset.plan);
+    if (!rec) return;
+    const act = btn.dataset.act;
+    if (act === 'apply') applyPlan(rec);
+    else if (act === 'renew') renewPlan(rec);
+    else if (act === 'cancel' && !running.has(rec.plan.id)) { rec.state = 'cancelled'; save(); paint(rec); }
+    else if (act === 'open') goTo(`#/portfoy/${rec.accountId || rec.plan.account?.id}`, rec.plan.market);
+  });
   function renderHistory() {
     body().innerHTML = '';
     if (!history.length) {
       const c = context();
       const list = c.page === 'hisse' && c.symbol ? SUGGEST.hisse(c.symbol) : c.page === 'fonlar' && c.fund ? SUGGEST.fon(c.fund)
-        : c.page === 'fonlar' ? SUGGEST.fonlar((c.fund_basket || []).map((x) => x.code)) : SUGGEST.default();
-      body().innerHTML = `<div class="msg bot"><p>Merhaba! Grafik, indikatörler, KAP haberleri, model tahmini, takas, fonların portföyleri ve geçmiş verilerle strateji testleri hakkında soru sorabilirsin.
-        Gerekirse grafiğe seviye çizerim, web ve X'te güncel haber ararım.</p></div>
-        <div class="suggest">${list.map((q) => `<button type="button">${q}</button>`).join('')}</div>`;
+        : c.page === 'fonlar' ? SUGGEST.fonlar((c.fund_basket || []).map((x) => x.code)) : c.page === 'portfoy' ? SUGGEST.portfoy() : SUGGEST.default();
+      body().innerHTML = `<div class="msg bot"><p>Merhaba. Ben FinSent'in yapay zekâ asistanıyım; paneldeki isim bir şaka, gerçek Özgür Demirtaş'la bir ilgim yok.</p>
+        <p>Bir hisseyi, altını, fonları ya da piyasanın genelini sorabilirsin. Fiyata ve göstergelere, KAP haberlerine, takasa ve model tahminine bakarım;
+        gerekirse grafiğe seviye çizer, web'de ve X'te güncel haber ararım.</p>
+        <p>İş de yaptırabilirsin: sitedeki verilerle hisse seçip sanal portföy kurarım, portföyünü yeniden dengelerim, toplu alarm hazırlarım, istediğin sayfayı açarım.
+        Verini değiştiren işleri (portföy açma, emir, sıfırlama, silme, toplu alarm) önce bir kartta gösteririm; sen onaylamadan hiçbiri yapılmaz.
+        Tek istisna, senin istediğin tek bir alarm: onu doğrudan kurarım. Yazdıklarım yatırım tavsiyesi değildir.</p></div>
+        <div class="suggest">${list.map((q) => `<button type="button">${esc(q)}</button>`).join('')}</div>`;
       body().querySelectorAll('.suggest button').forEach((btn) => btn.onclick = () => send(btn.textContent));
       return;
     }
     for (const h of history) {
       const d = document.createElement('div');
       d.className = `msg ${h.role === 'user' ? 'user' : 'bot'}`;
-      if (h.role === 'user') d.textContent = h.content; else d.innerHTML = md(h.content) + (h.meta ? `<div class="meta-line">${h.meta}</div>` : '');
+      if (h.role === 'user') d.textContent = h.content;
+      else d.innerHTML = md(h.content) + cites(h.sources) + plansHtml(h.plans) + (h.meta ? `<div class="meta-line">${h.meta}</div>` : '');
       body().appendChild(d);
     }
     scroll();
@@ -134,11 +228,17 @@
     history.push({ role: 'user', content: text });
     const u = document.createElement('div'); u.className = 'msg user'; u.textContent = text; body().appendChild(u);
     const bot = document.createElement('div'); bot.className = 'msg bot';
-    bot.innerHTML = '<div class="steps"></div><div class="answer"><span class="typing"><i></i><i></i><i></i></span></div>';
+    bot.innerHTML = '<div class="steps"></div><div class="answer"><span class="typing"><i></i><i></i><i></i></span><span class="typing-s"></span></div><div class="plans"></div>';
     body().appendChild(bot); scroll();
-    const steps = bot.querySelector('.steps'), answer = bot.querySelector('.answer');
-    const stepEls = {};
+    const steps = bot.querySelector('.steps'), answer = bot.querySelector('.answer'), plans = bot.querySelector('.plans');
+    const stepEls = {};                                        // tool name -> its rows still running, oldest first
+    live = [];
     const t0 = performance.now();
+    // a planning turn can take half a minute or more: past the first seconds the wait is counted beside the dots
+    const tick = setInterval(() => {
+      const el = answer.querySelector('.typing-s'), secs = Math.round((performance.now() - t0) / 1000);
+      if (el && secs >= 5) el.textContent = `${secs} sn`;
+    }, 1000);
     try {
       let image = null;
       if (snap && typeof lw !== 'undefined' && lw) {
@@ -146,7 +246,7 @@
         snap = false; $a('#agent-snap').classList.remove('on');
       }
       const res = await fetch('/api/agent', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text, context: context(), history: history.slice(0, -1).slice(-10), image }) });
+        body: JSON.stringify({ message: text, context: context(), history: forModel(history.slice(0, -1).slice(-10)), image }) });
       if (!res.ok || !res.body) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || res.statusText);
@@ -164,15 +264,28 @@
           const ev = JSON.parse(line);
           if (ev.type === 'tool') {
             const label = ev.label || TOOL[ev.name] || ev.name;
-            const arg = ev.args ? [ev.args.symbol, ev.args.a && `${ev.args.a}/${ev.args.b}`, ev.args.interval, ev.args.strategy].filter(Boolean).join(' · ') : '';
+            const a = ev.args || {}, n = (x) => (Array.isArray(x) && x.length ? x.length : 0);
+            const arg = [a.symbol, a.a && `${a.a}/${a.b}`, a.interval, a.strategy,
+              ev.name === 'rank_stocks' && [{ bist: 'BIST', crypto: 'kripto', us: 'ABD' }[a.market || 'bist'], a.limit && `ilk ${a.limit}`].filter(Boolean).join(' · '),
+              n(a.positions) && `${n(a.positions)} varlık`, n(a.orders) && `${n(a.orders)} emir`, n(a.targets) && `${n(a.targets)} hedef`, n(a.alerts) && `${n(a.alerts)} alarm`,
+              ev.name === 'open_app_page' && a.page].filter(Boolean).join(' · ');
             const el = document.createElement('div'); el.className = 'step';
             el.innerHTML = `<span class="s-ic"><span class="spinner" style="width:10px;height:10px;border-width:1.5px"></span></span><span>${esc(label)}</span><span class="s-arg">${esc(arg)}</span>`;
-            steps.appendChild(el); stepEls[ev.name] = el; scroll();
+            steps.appendChild(el); (stepEls[ev.name] = stepEls[ev.name] || []).push(el); scroll();
             if (ev.server) setTimeout(() => { el.classList.add('done'); el.querySelector('.s-ic').textContent = '✓'; }, 400);
           } else if (ev.type === 'tool_done') {
-            if (ev.name === 'create_alert' || ev.name === 'delete_alert') window.dispatchEvent(new Event('finsent:alerts'));
-            const el = stepEls[ev.name];
+            if (ev.name === 'create_alert') window.dispatchEvent(new Event('finsent:alerts'));
+            const el = (stepEls[ev.name] || []).shift();
             if (el) { el.classList.add(ev.ok ? 'done' : 'fail'); el.querySelector('.s-ic').textContent = ev.ok ? '✓' : '!'; }
+          } else if (ev.type === 'plan' && ev.plan && ev.plan.id) {
+            const rec = P.record(ev.plan, SESSION);                 // drawn at once: the user reads the card while the summary is written
+            live.push(rec);
+            plans.insertAdjacentHTML('beforeend', P.card(rec, SESSION));
+            plans.lastElementChild.classList.add('is-new');         // fades in once; later redraws of the card do not
+            scroll();
+          } else if (ev.type === 'nav') {
+            const to = P.navTarget(ev);
+            if (to) goTo(to.hash, to.market);
           } else if (ev.type === 'lab') {
             window.__labHandoff = { description: ev.description, symbols: ev.symbols, from: ev.from, to: ev.to };
             if (location.hash.startsWith('#/strateji') && window.labReceive) window.labReceive();
@@ -181,12 +294,12 @@
             applyChart(ev.symbol, ev.actions || []);
           } else if (ev.type === 'answer') {
             const secs = ((performance.now() - t0) / 1000).toFixed(0);
-            const meta = `${ev.usage?.tool_calls || 0} araç · ${secs} sn · ${ev.model || 'Grok'}`;
-            answer.innerHTML = md(ev.text) + (ev.citations?.length ? `<div class="cites">${ev.citations.slice(0, 6).map((c) => {
-              let host = c.url; try { host = new URL(c.url).hostname.replace('www.', ''); } catch { /* keep url */ }
-              return /^https?:\/\//i.test(c.url || '') ? `<a href="${esc(c.url)}" target="_blank" rel="noopener" title="${esc(c.title || '')}">${esc(host)}</a>` : ''; }).join('')}</div>` : '')
-              + `<div class="meta-line">${meta}</div>`;
-            history.push({ role: 'assistant', content: ev.text, meta }); save();
+            const meta = `${ev.usage?.tool_calls || 0} araç · ${secs} sn · yapay zekâ · ${esc(ev.model || 'Grok')}`;      // the engine, named plainly
+            const sources = window.AgentMd.sources(ev.citations, ev.text);
+            answer.innerHTML = md(ev.text) + cites(sources);
+            bot.insertAdjacentHTML('beforeend', `<div class="meta-line">${meta}</div>`);
+            history.push({ role: 'assistant', content: ev.text, meta, ...(sources.length ? { sources } : {}), ...(live.length ? { plans: live } : {}) }); save();
+            live = [];
             done = true;
           } else if (ev.type === 'error') {
             throw new Error(ev.text);
@@ -196,8 +309,12 @@
       if (!done) throw new Error('Bağlantı yanıt gelmeden kapandı.');
     } catch (e) {
       answer.innerHTML = `<div class="msg err">${String(e.message || e).replace(/</g, '&lt;')}</div>`;
-      history.pop(); save();
+      // a card that was already shown stays a card (it can still be confirmed); without one the turn is forgotten
+      if (live.length) history.push({ role: 'assistant', content: 'Plan hazırlandı ama yanıt tamamlanamadı.', plans: live }); else history.pop();
+      live = [];
+      save();
     }
+    clearInterval(tick);
     busy = false;
     $a('#agent-send').disabled = false;
     scroll();
@@ -211,7 +328,7 @@
     try { localStorage.setItem('finsent.agent.open', document.body.classList.contains('agent-open') ? '1' : '0'); } catch { /* ignore */ }
     window.dispatchEvent(new Event('resize'));
   }
-  // Pages hand a ready question to the panel ("Grok'a sor" buttons): open it, then ask.
+  // Pages hand a ready question to the panel (their "ask" buttons): open it, then ask.
   window.askAgent = (text) => { toggle(true); send(text); };
   $a('#agent-toggle').onclick = () => toggle();
   $a('#agent-close').onclick = () => toggle(false);

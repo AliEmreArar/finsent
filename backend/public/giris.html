@@ -5,11 +5,23 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>FinSent · Giriş</title>
+<meta name="theme-color" content="#0a0a0b">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/assets/app.css">
+<script src="/assets/brand-mark.js"></script>
 <style>
   body { display: grid; place-items: center; min-height: 100vh; margin: 0; padding: 16px; }
   .door { width: min(420px, 100%); }
-  .door .brand { padding: 0; margin-bottom: 18px; }
+  /* the mark at its large size, above the name: the one place it is drawn with all its faces and folds */
+  .door-brand { display: grid; justify-items: center; gap: 10px; margin-bottom: 26px; }
+  .door-brand .brand-mark { filter: drop-shadow(0 10px 26px rgba(191, 138, 46, .24)); }
+  .door-name { font-size: 34px; font-weight: 700; letter-spacing: -.02em; line-height: 1.1; }
+  @media (max-height: 760px) { .door-brand { margin-bottom: 18px; } .door-brand .brand-mark { width: 96px; height: 96px; } .door-name { font-size: 28px; } }
   .door h1 { font-size: 20px; margin-bottom: 6px; }
   .door form { display: grid; gap: 10px; margin-top: 16px; }
   .door label { font-size: 12px; color: var(--muted); display: grid; gap: 5px; }
@@ -26,9 +38,14 @@
 </head>
 <body>
 <main class="door">
+  <!-- The drawing below is what assets/brand-mark.js draws at this size with no data (the resting line). With the
+       script it is drawn again with its entrance: the ribbon runs out of the stem once. Nobody is signed in here,
+       so the mark is fed no prices. -->
+  <a class="door-brand" href="/"><span class="brand-slot" data-brand="120"><svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="bm1t" gradientUnits="userSpaceOnUse" x1="49" y1="4.5" x2="15" y2="21.5"><stop stop-color="#e7bf6f"/><stop offset="1" stop-color="#d8a850"/></linearGradient><linearGradient id="bm1s" gradientUnits="userSpaceOnUse" x1="15" y1="21.5" x2="15" y2="59.5"><stop stop-color="#7b5617"/><stop offset="1" stop-color="#5c3f0e"/></linearGradient><linearGradient id="bm1f" gradientUnits="userSpaceOnUse" x1="25" y1="21.5" x2="25" y2="59.5"><stop stop-color="#cb983c"/><stop offset="1" stop-color="#ad7b25"/></linearGradient></defs><polygon fill="url(#bm1t)" stroke="url(#bm1t)" stroke-width=".3" stroke-linejoin="round" points="20,24 54,7 44,2 10,19"/><polygon fill="url(#bm1s)" stroke="url(#bm1s)" stroke-width=".3" stroke-linejoin="round" points="20,62 20,24 10,19 10,57"/><polygon fill="#e3bc6d" stroke="#e3bc6d" stroke-width=".3" stroke-linejoin="round" points="51,27.5 54,26 47,22.5 44,24"/><polygon fill="#f1d595" stroke="#f1d595" stroke-width=".3" stroke-linejoin="round" points="43.26,36.57 51,27.5 44,24 36.26,33.07"/><polygon fill="#af863c" stroke="#af863c" stroke-width=".3" stroke-linejoin="round" points="36.63,37.48 43.26,36.57 36.26,33.07 29.63,33.98"/><polygon fill="#f0d392" stroke="#f0d392" stroke-width=".3" stroke-linejoin="round" points="30,45 36.63,37.48 29.63,33.98 23,41.5"/><polygon fill="#bf8a2e" stroke="#bf8a2e" stroke-width=".3" stroke-linejoin="round" points="30,45 36.63,37.48 43.26,36.57 51,27.5 54,26 54,29.4 51,30.9 43.26,39.97 36.63,40.88 30,48.4"/><polygon fill="url(#bm1f)" stroke="url(#bm1f)" stroke-width=".3" stroke-linejoin="round" points="20,62 30,57 30,29 54,17 54,7 20,24"/><g fill="none" stroke="#f1d595" stroke-width="0.7" stroke-linejoin="round" stroke-linecap="round"><polyline points="20.2,24.1 53.8,7.3"/><polyline stroke="#d3a147" points="20.2,24.3 20.2,61.7"/><polyline class="brand-line" points="30,45 36.63,37.48 43.26,36.57 51,27.5 54,26"/></g></svg></span><span class="door-name">FinSent</span></a>
+  <script>
+    try { document.querySelectorAll('[data-brand]').forEach(function (el) { window.BrandMark.mount(el, { size: Number(el.dataset.brand), title: '', intro: true }); }); } catch (e) { /* the drawing in the page stays */ }
+  </script>
   <div class="card">
-    <a class="brand" href="/"><span class="brand-mark"></span>FinSent</a>
-
     <section id="ask">
       <h1>Giriş</h1>
       <p class="sub">Bu uygulama yalnızca davet edilen kişilere açık. Adını ve e-postanı yaz; isteğin uygulamanın sahibine gider, onaylayınca bu cihazdan girebilirsin.</p>

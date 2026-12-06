@@ -58,9 +58,9 @@
           <div class="d">evren ${pct(b.usd_cagr.universe, 1)} · BIST 100 ${pct(b.usd_cagr.index, 1)}</div></div>
       </div>
       <div class="grid g-hero" style="margin-top:16px">
-        <div class="card reveal"><div class="card-head"><h2>Geçmiş sınaması</h2><span class="hint">${fdate(b.from)} – ${fdate(b.to)} · maliyet sonrası · 100 = başlangıç</span></div>
+        <div class="card reveal col"><div class="card-head"><h2>Geçmiş sınaması</h2><span class="hint">${fdate(b.from)} – ${fdate(b.to)} · maliyet sonrası · 100 = başlangıç</span></div>
           <div class="chart-legend" style="position:static;margin-bottom:10px" id="mb-legend"></div>
-          <div style="height:300px"><canvas id="mb-chart"></canvas></div>
+          <div class="chart-fill" style="min-height:300px"><canvas id="mb-chart"></canvas></div>
           <p class="note" style="margin:10px 0 0">100 ile başlayan logaritmik ölçek, lira bazında. Sepet: her ${r.hold_sessions} işlem gününde bir, skoru en yüksek ${r.basket} hisse, eşit ağırlık.
             Model her yıl yalnızca o yıldan önceki veriyle eğitildi; işlemler sinyalden bir gün sonraki kapanışta, maliyet düşülerek yapıldı.
             Evren: o gün en çok işlem gören ${r.universe_top} hisse, eşit ağırlık, aynı maliyetle.</p></div>
@@ -201,14 +201,14 @@
         <div class="stat"><div class="l">En büyük 5 kurum</div><div class="v num">${share(s.top5_pct)}</div><div class="d">bir ay önceki ilk 5'in değişimi ${delta(s.top5_m1)}</div></div>
         <div class="stat"><div class="l">Pozisyonu olan kurum</div><div class="v num">${num(s.holders, 0)}</div><div class="d">1 ayda artıran ${num(s.buyers_m1, 0)} · azaltan ${num(s.sellers_m1, 0)}</div></div>
       </div>${fundNote(t.fund_lines)}
-      <div class="grid g-hero" style="align-items:start">
+      <div class="grid ${hist.length >= 3 ? 'g-hero' : ''}">
         <div class="tbl-wrap"><table class="tbl tk-tbl"><tr><th>Kurum</th><th style="width:34%">Pay</th><th title="Saklamadaki lotların yüzde puanı olarak değişim">1 gün</th><th>1 hafta</th><th>1 ay</th><th>3 ay</th></tr>
           ${top.map((h) => `<tr><td><a href="#/takas/kurum/${encodeURIComponent(h.broker)}"><b>${esc(h.name)}</b></a>${h.kind !== 'broker' ? ` <span class="muted small">${esc(KIND[h.kind] || '')}</span>` : ''}</td>
             <td><div class="sharebar"><i style="width:${Number(h.share_pct) / maxShare * 100}%"></i><span class="num">${share(Number(h.share_pct), 1)}</span></div></td>
             <td>${delta(h.d1_pp)}</td><td>${delta(h.w1_pp)}</td><td>${delta(h.m1_pp)}</td><td>${delta(h.q3_pp)}</td></tr>`).join('')}
           ${rest.length ? `<tr><td class="muted">Diğer ${rest.length} kurum</td><td><div class="sharebar"><i style="width:${restShare / maxShare * 100}%;opacity:.45"></i><span class="num">${share(restShare, 1)}</span></div></td><td colspan="4"></td></tr>` : ''}
         </table></div>
-        <div>${hist.length >= 3 ? `<div class="note" style="margin-bottom:6px">Yabancı saklama payı (%) · ${fdate(hist[0].trade_date)} – ${fdate(hist.at(-1).trade_date)}</div><div style="height:200px"><canvas id="tk-chart"></canvas></div>` : ''}
+        <div class="col">${hist.length >= 3 ? `<div class="note" style="margin-bottom:6px">Yabancı saklama payı (%) · ${fdate(hist[0].trade_date)} – ${fdate(hist.at(-1).trade_date)}</div><div class="chart-fill" style="min-height:200px"><canvas id="tk-chart"></canvas></div>` : ''}
           <p class="note" style="margin:10px 0 0">${esc(t.note)} Değişimler, o kurumun elindeki lotun toplam saklamaya oranındaki puan farkıdır.
             <a href="#/takas" style="color:var(--accent-text)">Tüm piyasa →</a></p></div>
       </div>`;
@@ -246,19 +246,24 @@
     let d;
     try { d = await api('/takas'); } catch (e) { $('#tkp').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
     if (!d.ready) { $('#tkp').innerHTML = '<div class="empty">Takas verisi henüz yüklenmedi. Akşamki veri akışı çalışınca dolacak.</div>'; return; }
-    const rows = (list, key, d2 = 2) => (list.length ? `<div class="rows">${list.map((x) => `<a class="row" href="#/hisse/${esc(x.symbol)}"><span class="sym">${esc(x.symbol)}</span>
+    // `sign`: a list of risers holds rises only and a list of fallers falls only (with few symbols loaded the answer's
+    // "bottom five" can be the same rising stock as its "top five")
+    const rows = (all, key, sign, none, d2 = 2) => {
+      const list = (all || []).filter((x) => Number(x[key]) * sign > 0);
+      return list.length ? `<div class="rows">${list.map((x) => `<a class="row" href="#/hisse/${esc(x.symbol)}"><span class="sym">${esc(x.symbol)}</span>
       <span class="name">${esc(cleanTitle(x.title || ''))}</span><span class="num small muted" title="Yabancı saklama payı">${share(Number(x.foreign_pct), 1)}</span>
-      <span style="width:84px;text-align:right">${delta(Number(x[key]), d2)}</span></a>`).join('')}</div>` : '<div class="empty">Veri yok</div>');
+      <span style="width:84px;text-align:right">${delta(Number(x[key]), d2)}</span></a>`).join('')}</div>` : `<div class="empty">${none}</div>`;
+    };
     const brokers = d.brokers.slice(0, 40);
     $('#tkp').innerHTML = `
-      <div class="grid g-2">
-        <div class="card reveal"><div class="card-head"><h2>Yabancı saklama payı en çok artanlar</h2><span class="hint">1 ayda, puan</span></div>${rows(d.foreign_up, 'foreign_m1')}</div>
-        <div class="card reveal" style="animation-delay:.04s"><div class="card-head"><h2>Yabancı saklama payı en çok azalanlar</h2><span class="hint">1 ayda, puan</span></div>${rows(d.foreign_down, 'foreign_m1')}</div>
-        <div class="card reveal" style="animation-delay:.08s"><div class="card-head"><h2>Büyük kurumlarda toplananlar</h2><span class="hint">bir ay önceki ilk 5 kurumun pay değişimi</span></div>${rows(d.concentrating, 'top5_m1')}</div>
-        <div class="card reveal" style="animation-delay:.12s"><div class="card-head"><h2>Büyük kurumlardan dağılanlar</h2><span class="hint">bir ay önceki ilk 5 kurumun pay değişimi</span></div>${rows(d.dispersing, 'top5_m1')}</div>
+      <div class="grid g-4">
+        <div class="card reveal"><div class="card-head"><h2>Yabancı saklama payı en çok artanlar</h2><span class="hint">1 ayda, puan</span></div>${rows(d.foreign_up, 'foreign_m1', 1, 'Bu dönemde payı artan yok')}</div>
+        <div class="card reveal" style="animation-delay:.04s"><div class="card-head"><h2>Yabancı saklama payı en çok azalanlar</h2><span class="hint">1 ayda, puan</span></div>${rows(d.foreign_down, 'foreign_m1', -1, 'Bu dönemde payı azalan yok')}</div>
+        <div class="card reveal" style="animation-delay:.08s"><div class="card-head"><h2>Büyük kurumlarda toplananlar</h2><span class="hint">bir ay önceki ilk 5 kurumun pay değişimi</span></div>${rows(d.concentrating, 'top5_m1', 1, 'Bu dönemde toplanan yok')}</div>
+        <div class="card reveal" style="animation-delay:.12s"><div class="card-head"><h2>Büyük kurumlardan dağılanlar</h2><span class="hint">bir ay önceki ilk 5 kurumun pay değişimi</span></div>${rows(d.dispersing, 'top5_m1', -1, 'Bu dönemde dağılan yok')}</div>
       </div>
       <div class="card reveal" style="margin-top:16px"><div class="card-head"><h2>Kurumlar</h2><span class="hint">en güncel takas · ${fdate(d.as_of)} · ${d.stocks} hisse</span></div>
-        <div class="tbl-wrap"><table class="tbl"><tr><th>Kurum</th><th>Tür</th><th>Saklamadaki değer</th><th title="Lot değişimi × fiyat">1 hafta net</th><th>1 ay net</th><th>Hisse</th></tr>
+        <div class="tbl-wrap scroll"><table class="tbl"><tr><th>Kurum</th><th>Tür</th><th>Saklamadaki değer</th><th title="Lot değişimi × fiyat">1 hafta net</th><th>1 ay net</th><th>Hisse</th></tr>
           ${brokers.map((x) => `<tr><td><a href="#/takas/kurum/${encodeURIComponent(x.broker)}"><b>${esc(x.name)}</b></a></td><td class="muted small">${esc(KIND[x.kind] || '')}</td>
             <td class="num">${money(Number(x.value))}</td><td class="num ${dirCls(Number(x.net_w1))}">${money(Number(x.net_w1))}</td>
             <td class="num ${dirCls(Number(x.net_m1))}">${money(Number(x.net_m1))}</td><td class="num">${num(x.stocks, 0)}</td></tr>`).join('')}</table></div>
@@ -340,7 +345,7 @@
         <div class="card reveal"><div class="card-head"><h2>Son 1 ayda en çok artırdıkları</h2><span class="hint">lot farkı × fiyat</span></div>${list(d.bought_m1)}</div>
         <div class="card reveal" style="animation-delay:.04s"><div class="card-head"><h2>Son 1 ayda en çok azalttıkları</h2><span class="hint">lot farkı × fiyat</span></div>${list(d.sold_m1)}</div></div>
       <div class="card reveal" style="margin-top:16px"><div class="card-head"><h2>En büyük pozisyonlar</h2><span class="hint">ilk ${d.positions.length}</span></div>
-        <div class="tbl-wrap"><table class="tbl"><tr><th>Hisse</th><th>Şirket</th><th>Lot</th><th title="Hissenin saklamadaki lotları içinde bu kurumun payı">Hissedeki payı</th><th>Değer</th><th>1 hafta net</th><th>1 ay net</th><th>3 ay net</th></tr>
+        <div class="tbl-wrap scroll"><table class="tbl"><tr><th>Hisse</th><th>Şirket</th><th>Lot</th><th title="Hissenin saklamadaki lotları içinde bu kurumun payı">Hissedeki payı</th><th>Değer</th><th>1 hafta net</th><th>1 ay net</th><th>3 ay net</th></tr>
           ${d.positions.map((x) => `<tr><td>${symLink(x.symbol)}</td><td class="muted small">${esc(cleanTitle(x.title || '').slice(0, 34))}</td><td class="num">${lots(Number(x.lots))}</td>
             <td class="num">${share(Number(x.share_pct), 1)}</td><td class="num">${money(Number(x.value))}</td><td class="num ${dirCls(Number(x.net_w1))}">${money(Number(x.net_w1))}</td>
             <td class="num ${dirCls(Number(x.net_m1))}">${money(Number(x.net_m1))}</td><td class="num ${dirCls(Number(x.net_q3))}">${money(Number(x.net_q3))}</td></tr>`).join('')}</table></div></div>`;

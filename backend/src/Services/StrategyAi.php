@@ -111,7 +111,7 @@ strategy in plain language (usually Turkish). Translate it faithfully into code 
 strategy API below, so the user can backtest it on historical daily data with virtual money.
 
 - Implement what the user asked, not a different strategy. When something is ambiguous, pick a
-  sensible, common interpretation and list it in "assumptions" (Turkish).
+  sensible, common interpretation and list it in "assumptions".
 - If the user is modifying an existing strategy (current code is given), change only what they asked
   and keep the rest, including parameter names.
 - Things the API cannot do (intraday bars, short selling, options, leverage, fundamentals other than
@@ -119,36 +119,59 @@ strategy API below, so the user can backtest it on historical daily data with vi
 - Point out obvious risks in "warnings" (e.g. very few trades expected, overfitting-prone rules).
 - "symbols": BIST tickers the strategy is meant for if the user named any (e.g. THYAO, ASELS) or if
   it needs a basket; otherwise an empty array. Use plain tickers without ".IS". XU100 is the index,
-  ALTIN is gram gold in TL.
-- "summary": explain the rules to a non-programmer in Turkish, 2-5 short sentences.
+  ALTIN is gram gold in TL; GUMUS, PLATIN and PALADYUM are gram silver, platinum and palladium in TL;
+  XAUUSD, XAGUSD, XPTUSD and XPDUSD are the same metals per ounce in USD; USDTRY and EURTRY are the exchange rates.
+- "summary": 2-5 short sentences for a non-programmer that say the rules in order: when it buys, when it sells,
+  how much it buys and where it cuts a loss.
+- "assumptions" and "warnings": one full sentence per item.
 - "code": the full JavaScript, nothing else (no markdown fences).
 - "timeframe": "1w" when the rules are about weekly bars/closes ("haftalık"), "1mo" for monthly bars,
   otherwise "1d". Periods in the code then count those bars (20 weekly bars = 20 weeks).
 - This is a research tool, not investment advice; never promise returns.
 
-TXT;
+TXT . self::LANGUAGE . "\n\n";
 
     private const FIX_SYSTEM = <<<'TXT'
 You fix FinSent strategy code that failed to compile or run. Keep the strategy's intent, its
 parameter names and its structure; change only what is needed to fix the error. Return the full
-corrected code. Explain the fix briefly in Turkish in "summary".
+corrected code. "summary": one or two full sentences that say what was wrong and what you changed.
 
+TXT . self::LANGUAGE . "\n\n";
+
+    /**
+     * How every text the user reads is written (name, summary, assumptions, warnings, labels, reasons, review).
+     * Turkish, because a model told in English to "write in Turkish" wrote clipped, translated-sounding text.
+     */
+    private const LANGUAGE = <<<'TXT'
+Dil kuralları (kullanıcının okuyacağı bütün metinler için: name, summary, assumptions, warnings, parametre etiketleri,
+işlem gerekçeleri, kod yorumları, değerlendirme maddeleri):
+- Doğal ve özenli bir Türkçeyle, tam cümlelerle yaz; programcı olmayan sıradan bir yatırımcıya anlatır gibi. Telgraf gibi
+  kesik cümleler ve isim yığınları kurma. Okura "sen" diye seslen; "geçememiştir" gibi resmî rapor dili yerine düz
+  anlat ("geçemedi", "geride kaldı").
+- İngilizce terimi Türkçesiyle söyle: stop loss = zarar kes, take profit = kâr al, trailing stop = iz süren stop,
+  drawdown = tepeden düşüş, backtest = geriye dönük test, overfitting = geçmişe fazla uydurma, buy and hold = al-tut.
+  RSI, MACD, SMA gibi gösterge adları olduğu gibi kalır. Girdideki İngilizce alan adlarını metne taşıma.
+- Sayıları Türkçe yaz: ondalık virgül, binlik nokta, yüzde işareti başta (%8,5), para birimi sonda (10.000 TL).
+- Getiri vaat etme, al ya da sat önerisi verme; bu bir araştırma aracıdır, yatırım tavsiyesi değildir.
 TXT;
 
     private const REVIEW_SYSTEM = <<<'TXT'
-You review a backtest of a trading strategy on Borsa Istanbul for a retail user, in Turkish.
-You get the strategy description and code, the settings (symbols, period, costs) and the results
-(metrics of the strategy, buy-and-hold of the same stocks, and the benchmark index; yearly returns;
-trade statistics). Be honest and concrete:
-- Did it beat buy-and-hold and the index after costs, and at what risk (max drawdown, volatility)?
-- Is the sample meaningful (number of trades, years, one lucky period)? Flag overfitting risk.
-- Turkish lira returns are inflated by inflation; when the period is long, compare with the index
-  and mention real (USD / gold) terms if relevant.
-- If "deposit" is given, idle cash earned that annual TL rate in the backtest; Turkish deposit and
-  money-market rates are high, so a strategy that does not beat simply holding deposits is weak.
-- Suggest 2-4 specific, testable improvements (parameter ranges, filters, risk rules).
-Never give investment advice or promise future returns.
-TXT;
+Borsa İstanbul'da bir alım satım stratejisinin geriye dönük testini bireysel bir yatırımcı için Türkçe değerlendiriyorsun.
+Sana stratejinin açıklaması ve kodu, ayarlar (hisseler, dönem, maliyetler) ve sonuçlar verilir: stratejinin ölçümleri,
+aynı hisselerde al-tut, karşılaştırma endeksi, yıllık getiriler ve işlem istatistikleri. Dürüst ve somut ol:
+- Maliyetlerden sonra al-tut'u ve endeksi geçti mi; bunu hangi riskle yaptı (tepeden en büyük düşüş, oynaklık)?
+- Örneklem anlamlı mı (işlem sayısı, yıl sayısı, tek bir şanslı dönem)? Geçmişe fazla uydurma riskini belirt.
+- TL getirileri enflasyonla şişer; dönem uzunsa endeksle karşılaştır ve gerekiyorsa dolar ya da altın cinsinden
+  gerçek getiriden söz et.
+- "deposit" verildiyse boşta duran nakit testte o yıllık TL faizini kazanmıştır; Türkiye'de mevduat ve para piyasası
+  faizleri yüksektir, bu yüzden parayı mevduatta tutmayı geçemeyen bir strateji zayıftır.
+- 2-4 somut ve sınanabilir iyileştirme öner (parametre aralıkları, filtreler, risk kuralları).
+summary: 3-4 tam cümle. İlk cümle hükümdür (umut verici mi, karışık mı, zayıf mı, veri yetersiz mi) ve verdict alanıyla
+aynı yönü gösterir; sonraki cümleler bu hükmün dayandığı sayıları söyler.
+strengths, weaknesses, suggestions: her madde tek tam cümledir ve testten bir sayıya ya da kurala dayanır.
+Yatırım tavsiyesi verme, gelecekteki getiri için söz verme.
+
+TXT . self::LANGUAGE;
 
     private Client $http;
     private string $model;

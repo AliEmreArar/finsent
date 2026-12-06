@@ -26,15 +26,18 @@ const money = (v) => {
 // distribution, funds, the model). Crypto pairs and US stocks are priced in dollars and have the
 // pages that need prices only: market, chart, pairs, the scan, the strategy lab, paper portfolios.
 const MARKETS = {
-  bist: { name: 'BIST', long: 'Borsa İstanbul', currency: 'TRY', benchmark: 'XU100', benchName: 'BIST 100', asset: 'Hisse', search: 'Hisse ara… (ASELS, THYAO)', pair: 'PGSUS/THYAO' },
-  crypto: { name: 'Kripto', long: 'Kripto paralar', currency: 'USD', benchmark: 'BTCUSDT', benchName: 'Bitcoin', asset: 'Coin', search: 'Coin ara… (BTC, ETH, SOL)', pair: 'ETHUSDT/BTCUSDT' },
-  us: { name: 'ABD', long: 'ABD hisseleri', currency: 'USD', benchmark: 'SPX', benchName: 'S&P 500', asset: 'Hisse', search: 'Hisse ara… (AAPL, NVDA)', pair: 'AAPL/MSFT' },
+  bist: { name: 'BIST', long: 'Borsa İstanbul', currency: 'TRY', benchmark: 'XU100', benchName: 'BIST 100', asset: 'Hisse', search: 'Hisse, altın, döviz ara… (THYAO, altın, dolar)', pair: 'PGSUS/THYAO' },
+  crypto: { name: 'Kripto', long: 'Kripto paralar', currency: 'USD', benchmark: 'BTCUSDT', benchName: 'Bitcoin', asset: 'Coin', search: 'Coin, hisse, altın ara… (BTC, ETH, altın)', pair: 'ETHUSDT/BTCUSDT' },
+  us: { name: 'ABD', long: 'ABD hisseleri', currency: 'USD', benchmark: 'SPX', benchName: 'S&P 500', asset: 'Hisse', search: 'Hisse, coin, altın ara… (AAPL, NVDA, dolar)', pair: 'AAPL/MSFT' },
 };
 const BIST_ONLY = new Set(['bildirimler', 'sinyaller', 'model', 'takas', 'akd', 'fonlar']);
 let MARKET = (() => { try { const m = localStorage.getItem('finsent.market'); return MARKETS[m] ? m : 'bist'; } catch { return 'bist'; } })();
 // decimals a price needs: 2 from one upwards, four significant digits below (a coin can cost a millionth of a dollar)
 const pxDec = (p) => { const a = Math.abs(Number(p)); return !isFinite(a) || a === 0 || a >= 1 ? 2 : Math.min(12, 3 - Math.floor(Math.log10(a))); };
 const px = (v) => (v === null || v === undefined || isNaN(v) ? '–' : num(v, pxDec(v)));
+// decimals of a metal's or a currency's price, the same wherever it is printed (the market page's tiles, the metals
+// page, the search box, the symbol page): a currency pair to four, anything else to two from ten upwards and three below
+const instDec = (symbol, v) => (/^(USD|EUR)TRY$/.test(symbol) ? 4 : Math.abs(Number(v)) >= 10 ? 2 : 3);
 const cashIn = (v, currency = 'TRY') => {
   if (v === null || v === undefined || !Number.isFinite(Number(v))) return '–';
   if (currency !== 'USD') return money(Number(v));
@@ -68,13 +71,16 @@ async function api(path, opts = {}) {
   if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status });
   return data;
 }
+// the owner of the copy (at home: always); a guest is not shown the operator's commands and task names
+const isOwner = () => !window.finsentMe || window.finsentMe().owner !== false;
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2800);
 }
 function countUp(el, to, d = 2, dur = 700) {
-  const start = performance.now();
+  const start = performance.now(), run = (el._count = (el._count || 0) + 1);       // a later value written to the element ends the count (el._count moves on)
   const step = (now) => {
+    if (el._count !== run) return;
     const k = Math.min(1, (now - start) / dur), e = 1 - Math.pow(1 - k, 3);
     el.textContent = num(to * e, d);
     if (k < 1) requestAnimationFrame(step);
@@ -82,6 +88,137 @@ function countUp(el, to, d = 2, dur = 700) {
   requestAnimationFrame(step);
 }
 const skel = (h = 120) => `<div class="skeleton" style="height:${h}px"></div>`;
+
+// ------------------------------------------------------------------ live prices
+// Between two daily closes the pipeline keeps the latest price of every symbol (market_live,
+// GET /api/live): Borsa İstanbul about 15 minutes behind, crypto and US as fresh as the job that
+// fetches them. A page that shows prices watches the markets it needs: each is asked for once
+// when the page opens and once more every three minutes while the tab is in sight. With no live
+// rows nothing changes: a watcher is told of an empty answer and the page keeps its daily closes.
+const ftime = (s) => {      // "7 Ara 14:45" from "2026-12-07 14:45:00"
+  const d = new Date(String(s || '').replace(' ', 'T'));
+  return isNaN(d) ? '' : `${d.getDate()} ${MONTHS[d.getMonth()]} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+};
+const Live = (() => {
+  const EVERY = 180e3;
+  const kept = {};            // market -> { at, answer }
+  const asking = {};          // market -> the request in flight
+  let watchers = [];          // [{ market, fn }] of the page on screen
+  let beats = [];             // what else that page repeats on the same beat (the stock page's quote)
+  const taps = [];            // listeners that outlive the pages: told of every answer a page asked for, they ask for nothing (the brand mark)
+  let last = Date.now();
+  const ask = (market) => (asking[market] ||= api(`/live?market=${market}`).then((a) => {
+    a.map = Object.fromEntries((a.rows || []).map((r) => [r.symbol, r]));
+    kept[market] = { at: Date.now(), answer: a };
+    taps.forEach((fn) => { try { fn(market, a); } catch (e) { console.error(e); } });
+    return a;
+  }).catch(() => kept[market]?.answer || null).finally(() => { delete asking[market]; }));
+  // a watcher of a page the user has left is not told
+  const tell = (list, market, a) => { if (a) list.filter((w) => w.market === market && watchers.includes(w)).forEach((w) => { try { w.fn(a); } catch (e) { console.error(e); } }); };
+  const refresh = () => {
+    last = Date.now();
+    const now = watchers.slice();
+    for (const market of new Set(now.map((w) => w.market))) ask(market).then((a) => tell(now, market, a));
+    beats.slice().forEach((fn) => { try { fn(); } catch (e) { console.error(e); } });
+  };
+  setInterval(() => { if (!document.hidden && (watchers.length || beats.length)) refresh(); }, EVERY);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - last > EVERY && (watchers.length || beats.length)) refresh(); });
+  return {
+    // fn(answer) now and after every refresh; answer.map is symbol -> row
+    watch(market, fn) {
+      const w = { market, fn }, k = kept[market];
+      watchers.push(w);
+      if (k && Date.now() - k.at < EVERY) Promise.resolve().then(() => tell([w], market, k.answer));
+      else ask(market).then((a) => tell([w], market, a));
+    },
+    every(fn) { beats.push(fn); },
+    // the last answer held for a market, if it is still fresh (no request is made): the search box reads prices from it
+    held(market) { const k = kept[market]; return k && Date.now() - k.at < 2 * EVERY ? k.answer : null; },
+    // one answer for a market, from what is held or asked for once; it watches nothing
+    once(market) { const a = this.held(market); return a ? Promise.resolve(a) : ask(market); },
+    // fn(market, answer) whenever a page's request for a market is answered; it stays through page changes and causes no request
+    tap(fn) { taps.push(fn); },
+    // Another page. `page` counts them: a page that waited for an answer compares it with what it
+    // was when it began, and stops if the user has moved on (it would watch for a page that is gone).
+    page: 0,
+    reset() { watchers = []; beats = []; this.page++; },
+    // The date in the header. `text` is what the page says of its last daily close; once a market's
+    // live prices are of a later day than `day`, the header says when they are from and how far behind.
+    header(market, day, text, same = false) {
+      $('#asof').textContent = text;
+      if (day) this.watch(market, (a) => { $('#asof').textContent = Live.newer(a, day, same) ? Live.stamp(a) : text; });
+    },
+    // are the live rows of a later day than the last daily close (`same`: or of that day, for a market that never closes)?
+    newer: (a, day, same = false) => !!(a && a.rows && a.rows.length && a.day && day && (same ? a.day >= String(day).slice(0, 10) : a.day > String(day).slice(0, 10))),
+    // how far behind the source the prices run; nothing to say of it once the session is over
+    // One symbol's live row, when its own bar is of a later day than `day`. The "instrument" market is
+    // several markets (the index stops at 18:00, the metals trade into the night): each row is judged by its own bar.
+    of(a, symbol, day, same = false) {
+      const q = a && a.map ? a.map[symbol] : null, on = q && q.bar_time ? String(q.bar_time).slice(0, 10) : '', d = day ? String(day).slice(0, 10) : '';
+      return q && on && d && (same ? on >= d : on > d) ? q : null;
+    },
+    lag: (a) => (a && a.session === 'closed' ? 'seans kapalı' : a && a.delay_min > 0 ? `${a.delay_min} dk gecikmeli` : ''),
+    stamp: (a) => `Fiyatlar: ${ftime(a.as_of)}${Live.lag(a) ? ` · ${Live.lag(a)}` : ''}`,
+    // what a number taken from a live row is marked with: "Gün içi" and "7 Ara 14:45 · 15 dk gecikmeli",
+    // or "Son fiyat" and "4 Ara 18:05 · seans kapalı" between the close and the day's finished bar
+    word: (a) => (a.session === 'closed' ? 'Son fiyat' : 'Gün içi'),
+    when: (a) => [ftime(a.as_of), Live.lag(a)].filter(Boolean).join(' · '),
+    tag: (a) => `${Live.word(a).toLocaleLowerCase('tr')} · ${Live.when(a)}`,
+    short: (a) => `${Live.word(a).toLocaleLowerCase('tr')} · ${ftime(a.as_of)}`,                 // for a card's corner
+    change: (q) => (q && q.change_pct !== null && q.change_pct !== undefined ? q.change_pct / 100 : null),
+  };
+})();
+
+// ------------------------------------------------------------------ brand mark
+// The crossbar of the F is the BIST 100's last 20 daily closes and the tile at its tip is today:
+// green or red by the day's direction, breathing while the session is open (assets/brand-mark.js).
+// The mark repeats no request of its own. Its closes are the market page's own summary; today's
+// value and the session come with the live answers of whatever page is on screen (Live.tap). Only
+// when the app opens on another page does it ask, once, for the summary and two one-row answers.
+// A page without prices so leaves it where it was. Without the script, without data or after any
+// error the drawing written into the page stays: the resting line with a gold tile.
+const Brand = (() => {
+  const B = window.BrandMark;
+  const STOCK = 'THYAO';      // any listed stock with a live row: only the exchange's session flag is read from its answer
+  let slots = [], summary = null, index = null, bist = null, asked = false, calm = 0;
+  const draw = () => {
+    try {
+      const data = B.fromApi(summary, index, bist);
+      slots.forEach((el) => B.update(el, data));
+      // "open" is what the last answer said. When no page has asked for two beats, the mark stops saying it.
+      clearTimeout(calm);
+      if (data.open) calm = setTimeout(() => { bist = null; draw(); }, 400e3);
+    } catch (e) { console.error(e); }
+  };
+  try {
+    if (B) {
+      slots = $$('[data-brand]');
+      slots.forEach((el) => B.mount(el, { size: Number(el.dataset.brand) || 22, title: '' }));
+      Live.tap((market, a) => {
+        if (market === 'instrument') index = a; else if (market === 'bist') bist = a; else return;
+        draw();
+      });
+    }
+  } catch (e) { console.error(e); slots = []; }
+  return {
+    // The market page's request for GET /api/market-summary passes through here: the mark reads its
+    // closes from the answer, which goes on to the page unchanged (and so does a failure).
+    summary(request) {
+      asked = true;
+      return request.then((m) => {
+        if (B && m && Array.isArray(m.index)) { summary = { as_of: m.as_of, index: m.index.slice(-20) }; draw(); }
+        return m;
+      });
+    },
+    // once, after the first page began: if that page was not the market page, nobody has asked for the mark's data
+    start() {
+      if (!B || !slots.length || asked) return;
+      this.summary(api('/market-summary')).catch(() => {});
+      api('/live?market=instrument&symbols=XU100').then((a) => { index ||= a; draw(); }).catch(() => {});
+      api(`/live?market=bist&symbols=${STOCK}`).then((a) => { bist ||= a; draw(); }).catch(() => {});
+    },
+  };
+})();
 
 // ------------------------------------------------------------------ vocabulary (no raw codes on screen)
 const LABEL = { positive: ['Olumlu', 'pos'], negative: ['Olumsuz', 'neg'], neutral: ['Nötr', ''], mixed: ['Karışık', 'acc'] };
@@ -141,9 +278,10 @@ Chart.defaults.animation.duration = 900;
 Chart.defaults.animation.easing = 'easeOutQuart';
 const tooltip = { backgroundColor: '#18181b', borderColor: '#2e2e32', borderWidth: 1, titleColor: '#f4f4f2', bodyColor: '#a3a29d', padding: 10, displayColors: false, cornerRadius: 8 };
 const charts = {};
-const INSTRUMENTS = new Set(['ALTIN', 'XAUUSD', 'GUMUS', 'XAGUSD', 'USDTRY', 'EURTRY', 'XU100', 'SPX']);
-const USD_QUOTED = new Set(['XAUUSD', 'XAGUSD', 'SPX']);
+const INSTRUMENTS = new Set(['ALTIN', 'XAUUSD', 'GUMUS', 'XAGUSD', 'PLATIN', 'PALADYUM', 'XPTUSD', 'XPDUSD', 'USDTRY', 'EURTRY', 'XU100', 'SPX']);
+const USD_QUOTED = new Set(['XAUUSD', 'XAGUSD', 'XPTUSD', 'XPDUSD', 'SPX']);
 const GOLDISH = new Set(['ALTIN', 'XAUUSD', 'GUMUS', 'XAGUSD']);
+const METALS = new Set(['ALTIN', 'XAUUSD', 'GUMUS', 'XAGUSD', 'PLATIN', 'PALADYUM', 'XPTUSD', 'XPDUSD']);      // the precious-metals page (#/madenler)
 function spark(values, w = 120, h = 34) {
   if (!values?.length) return '';
   const mn = Math.min(...values), mx = Math.max(...values), r = mx - mn || 1;
@@ -156,15 +294,19 @@ function areaGradient(ctx, color) {
   const g = ctx.createLinearGradient(0, 0, 0, ctx.canvas.clientHeight || 200);
   g.addColorStop(0, color + '40'); g.addColorStop(1, color + '00'); return g;
 }
+// how many dates fit along the bottom of a line chart: on a narrow canvas (a phone, a small card) six run into each other
+const xTicks = (width, wide = 6) => (width > 0 && width < 420 ? Math.min(3, wide) : wide);
 function lineChart(id, labels, values, color, opts = {}) {
   const el = document.getElementById(id); if (!el) return;
+  const wide = opts.ticks ?? 6;
   chart(id, {
     type: 'line',
     data: { labels, datasets: [{ data: values, borderColor: color, borderWidth: 2, pointRadius: 0, pointHoverRadius: 4,
       pointHoverBackgroundColor: color, fill: true, backgroundColor: (c) => areaGradient(c.chart.ctx, color), tension: 0.25 }] },
     options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+      onResize: (c, size) => { c.options.scales.x.ticks.maxTicksLimit = xTicks(size.width, wide); },
       plugins: { legend: { display: false }, tooltip: { ...tooltip, callbacks: { label: (c) => num(c.parsed.y, opts.d ?? 2) } } },
-      scales: { x: { display: opts.axes !== false, grid: { display: false }, ticks: { maxTicksLimit: 6, maxRotation: 0 } },
+      scales: { x: { display: opts.axes !== false, grid: { display: false }, ticks: { maxTicksLimit: xTicks(el.parentElement?.clientWidth || 0, wide), maxRotation: 0 } },
         y: { display: opts.axes !== false, position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, ticks: { maxTicksLimit: 5 } } } },
   });
 }
@@ -209,63 +351,117 @@ function newsItem(d, showSym = true) {
 // ------------------------------------------------------------------ page: market
 async function pageMarket(v) {
   if (MARKET !== 'bist') return window.pageWorld(v, MARKET);
+  const page = Live.page;
   v.innerHTML = `
     <div class="page-head"><div><h1>Piyasa</h1><div class="sub" id="mk-sub">Borsa İstanbul günlük görünüm</div></div></div>
     <div class="grid g-hero">
-      <div class="card reveal"><div class="card-head"><h2>BIST 100</h2><div class="seg" id="idx-range">
+      <div class="card reveal col"><div class="card-head"><h2>BIST 100</h2><div class="seg" id="idx-range">
         <button data-d="30">1A</button><button data-d="90" class="on">3A</button><button data-d="365">1Y</button></div></div>
-        <div class="hero-value num" id="idx-val">–</div><div class="hero-meta" id="idx-meta"></div>
-        <div style="height:190px;margin-top:14px"><canvas id="idx-chart"></canvas></div></div>
+        <div class="hero-value num" id="idx-val">–</div><div class="hero-meta" id="idx-meta"></div><div id="idx-breadth"></div>
+        <div class="chart-fill" style="margin-top:14px"><canvas id="idx-chart"></canvas></div></div>
       <div class="card reveal" style="animation-delay:.05s"><div class="card-head"><h2>Günün özeti</h2><span class="hint" id="brief-src"></span></div>
         <div id="brief">${skel(160)}</div></div>
     </div>
     <div class="tiles reveal" id="instr" style="margin-top:16px;animation-delay:.08s">${'<div class="tile"><div class="skeleton" style="height:56px"></div></div>'.repeat(5)}</div>
     <div class="grid g-3" style="margin-top:16px">
-      <div class="card reveal" style="animation-delay:.1s"><div class="card-head"><h2>En çok yükselenler</h2></div><div id="gainers">${skel(200)}</div></div>
-      <div class="card reveal" style="animation-delay:.14s"><div class="card-head"><h2>En çok düşenler</h2></div><div id="losers">${skel(200)}</div></div>
-      <div class="card reveal" style="animation-delay:.18s"><div class="card-head"><h2>En çok işlem görenler</h2></div><div id="active">${skel(200)}</div></div>
+      <div class="card reveal" style="animation-delay:.1s"><div class="card-head"><h2>En çok yükselenler</h2><span class="hint mk-live"></span></div><div id="gainers">${skel(200)}</div></div>
+      <div class="card reveal" style="animation-delay:.14s"><div class="card-head"><h2>En çok düşenler</h2><span class="hint mk-live"></span></div><div id="losers">${skel(200)}</div></div>
+      <div class="card reveal" style="animation-delay:.18s"><div class="card-head"><h2>En çok işlem görenler</h2><span class="hint" id="mk-act-hint"></span></div><div id="active">${skel(200)}</div></div>
     </div>
     <div class="grid g-2" style="margin-top:16px">
-      <div class="card reveal" style="animation-delay:.22s"><div class="card-head"><h2>X'te konuşulanlar</h2><span class="hint">Grok X araması</span></div><div id="social">${skel(220)}</div></div>
-      <div class="card reveal" style="animation-delay:.26s"><div class="card-head"><h2>Haberler fiyatı nasıl etkiledi?</h2><span class="hint">KAP bildirimi sonrası, endekse göre</span></div><div id="impact">${skel(220)}</div></div>
-    </div>
-    <div class="card reveal" style="margin-top:16px;animation-delay:.3s"><div class="card-head"><h2>Öne çıkan KAP bildirimleri</h2><a href="#/bildirimler" class="hint">Tümü →</a></div><div id="news">${skel(260)}</div></div>`;
+      <div class="stack fill">
+        <div class="card reveal" style="animation-delay:.22s"><div class="card-head"><h2>X'te konuşulanlar</h2><span class="hint" id="social-src">Grok X araması</span></div><div id="social">${skel(220)}</div></div>
+        <div class="card reveal" style="animation-delay:.26s"><div class="card-head"><h2>Haberler fiyatı nasıl etkiledi?</h2><span class="hint">KAP bildirimi sonrası, endekse göre</span></div><div id="impact">${skel(220)}</div></div>
+      </div>
+      <div class="card reveal follow" style="animation-delay:.3s"><div class="card-head"><h2>Öne çıkan KAP bildirimleri</h2><a href="#/bildirimler" class="hint">Tümü →</a></div><div id="news" class="fill-scroll">${skel(260)}</div></div>
+    </div>`;
 
-  api('/instruments').then((tiles) => {
-    $('#instr').innerHTML = tiles.map((t) => `<a class="tile" href="#/hisse/${t.symbol}">
-      <div class="t-top"><span class="muted small">${esc(t.name)}</span><span class="${dirCls(t.change_1d)} small num">${arrow(t.change_1d)} ${pct(t.change_1d, 2)}</span></div>
-      <div class="t-val num">${t.usd_quoted ? '$' : ''}${num(t.close, t.close > 100 ? 2 : 3)}${t.usd_quoted ? '' : ' ₺'}</div>
-      <div class="t-bot"><span class="muted small">1Y ${pct(t.change_1y, 1)}</span>${spark(t.spark)}</div></a>`).join('');
-  }).catch(() => { $('#instr').innerHTML = ''; });
+  // gold, silver and FX tiles: the daily close, and over it the live price once that is of a later day
+  let tiles = [], instLive = null;
+  const drawTiles = () => {
+    $('#instr').innerHTML = tiles.map((t) => {
+      const q = Live.of(instLive, t.symbol, t.as_of);
+      const val = q ? q.price : t.close, ch = q ? Live.change(q) : t.change_1d;
+      const year = q && t.change_1y !== null && t.close > 0 ? (1 + t.change_1y) * (q.price / t.close) - 1 : t.change_1y;
+      return `<a class="tile" href="#/hisse/${t.symbol}"${q ? ` title="${esc(Live.tag({ ...instLive, as_of: q.bar_time }))}"` : ''}>
+      <div class="t-top"><span class="muted small">${q ? '<i class="live-dot"></i>' : ''}${esc(t.name)}</span><span class="${dirCls(ch)} small num">${arrow(ch)} ${pct(ch, 2)}</span></div>
+      <div class="t-val num">${t.usd_quoted ? '$' : ''}${num(val, instDec(t.symbol, val))}${t.usd_quoted ? '' : ' ₺'}</div>
+      <div class="t-bot"><span class="muted small">1Y ${pct(year, 1)}</span>${spark(q ? [...t.spark, q.price] : t.spark)}</div></a>`;
+    }).join('');
+  };
+  api('/instruments').then((list) => { if (page === Live.page) { tiles = list; drawTiles(); } }).catch(() => { $('#instr').innerHTML = ''; });
   const [m, brief, social, es, ov] = await Promise.all([
-    api('/market-summary'), api('/brief').catch(() => null), api('/social').catch(() => []), api('/event-study'), api('/overview')]);
+    Brand.summary(api('/market-summary')), api('/brief').catch(() => null), api('/social').catch(() => []), api('/event-study'), api('/overview')]);
+  if (page !== Live.page) return;                       // the user left while the answers were on their way
 
-  $('#asof').textContent = m.as_of ? `Son işlem günü: ${fdate(m.as_of)}` : '';
-  // index hero
+  Live.header('bist', m.as_of, m.as_of ? `Son işlem günü: ${fdate(m.as_of)}` : '');
+  // index hero: the last daily close, or the session in progress when the live rows are of a later day
   const idx = m.index || [];
-  const drawIdx = (days) => {
-    const cut = idx.slice(-Math.round(days * 0.69));
+  let idxDays = 90, idxLive = null, live = null;       // idxLive: the index's live row; live: { a, breadth, gainers, losers, active } from the stocks' live rows
+  const drawIdx = () => {
+    const all = idxLive ? [...idx, { d: String(idxLive.bar_time).slice(0, 10), v: idxLive.price }] : idx;
+    const cut = all.slice(-Math.round(idxDays * 0.69));
     lineChart('idx-chart', cut.map((r) => fdate(r.d)), cut.map((r) => Number(r.v)), css('--accent'));
   };
-  if (idx.length > 1) {
-    const last = Number(idx.at(-1).v), prev = Number(idx.at(-2).v), ch = last / prev - 1;
-    countUp($('#idx-val'), last, 2);
-    const b = m.breadth || {};
+  const drawHero = (first = false) => {
+    if (idx.length < 2) return;
+    const last = idxLive ? idxLive.price : Number(idx.at(-1).v);
+    const ch = idxLive ? Live.change(idxLive) : last / Number(idx.at(-2).v) - 1;
+    const val = $('#idx-val');
+    if (first) countUp(val, last, 2); else { val._count = (val._count || 0) + 1; val.textContent = num(last, 2); }
+    const b = live ? live.breadth : (m.breadth || {});
     const tot = Number(b.up || 0) + Number(b.down || 0) + Number(b.flat || 0) || 1;
-    $('#idx-meta').innerHTML = `${chg(ch)}<span class="muted small">${fdate(m.as_of)} kapanış · işlem hacmi ${money(Number(b.volume))}</span>`;
-    $('#idx-meta').insertAdjacentHTML('afterend', `<div class="breadth"><span style="flex-grow:${b.up};background:var(--up)"></span>
+    const vol = Number(b.volume) > 0 ? ` · işlem hacmi ${money(Number(b.volume))}` : '';
+    $('#idx-meta').innerHTML = idxLive
+      ? `${chg(ch)}<span class="pill acc">${Live.word(instLive)}</span><span class="muted small">${esc(Live.when({ ...instLive, as_of: idxLive.bar_time }))}</span>`
+      : `${chg(ch)}<span class="muted small">${fdate(m.as_of)} kapanış${vol}</span>`;
+    $('#idx-breadth').innerHTML = `<div class="breadth"><span style="flex-grow:${b.up};background:var(--up)"></span>
       <span style="flex-grow:${b.flat};background:var(--neutral)"></span><span style="flex-grow:${b.down};background:var(--down)"></span></div>
       <div class="legend-row"><span><span class="sw" style="background:var(--up)"></span>${b.up} yükselen</span>
       <span><span class="sw" style="background:var(--neutral)"></span>${b.flat} değişmeyen</span>
-      <span><span class="sw" style="background:var(--down)"></span>${b.down} düşen</span><span class="muted">${num(b.up / tot * 100, 0)}% yükselişte</span></div>`);
-    drawIdx(90);
+      <span><span class="sw" style="background:var(--down)"></span>${b.down} düşen</span><span class="muted">%${num(b.up / tot * 100, 0)} yükselişte${live ? ` · ${esc(Live.short(live.a))}${vol}` : ''}</span></div>`;
+  };
+  const drawMovers = () => {
+    $('#gainers').innerHTML = moverRows(live ? live.gainers : m.gainers);
+    $('#losers').innerHTML = moverRows(live ? live.losers : m.losers);
+    $('#active').innerHTML = moverRows(live ? live.active : m.active);
+    $$('.mk-live').forEach((el) => { el.textContent = live ? Live.short(live.a) : ''; });
+    $('#mk-act-hint').textContent = live ? (live.byVolume ? Live.short(live.a) : `hacim: ${fdate(m.as_of)}`) : '';
+    $('#mk-sub').textContent = live ? `Borsa İstanbul · ${Live.tag(live.a)} · son kesinleşen kapanış ${fdate(m.as_of)}` : 'Borsa İstanbul günlük görünüm';
+  };
+  if (idx.length > 1) {
+    drawHero(true);
+    drawIdx();
     $$('#idx-range button').forEach((btn) => btn.onclick = () => {
-      $$('#idx-range button').forEach((x) => x.classList.toggle('on', x === btn)); drawIdx(Number(btn.dataset.d));
+      $$('#idx-range button').forEach((x) => x.classList.toggle('on', x === btn)); idxDays = Number(btn.dataset.d); drawIdx();
     });
   }
-  $('#gainers').innerHTML = moverRows(m.gainers);
-  $('#losers').innerHTML = moverRows(m.losers);
-  $('#active').innerHTML = moverRows(m.active);
+  drawMovers();
+  // today's picture from the live rows, while the daily close of the session is not in yet
+  Live.watch('instrument', (a) => {
+    instLive = a;
+    drawTiles();
+    const q = Live.of(a, 'XU100', m.as_of), was = idxLive?.price;
+    idxLive = q || null;
+    if (idx.length > 1 && (q?.price !== was)) { drawHero(); drawIdx(); }
+  });
+  Live.watch('bist', async (a) => {
+    if (!Live.newer(a, m.as_of)) { if (live) { live = null; drawHero(); drawMovers(); } return; }
+    await symbolsLoading;                               // names and the last session's traded value come with the symbol list
+    const info = Object.fromEntries((MARKET === 'bist' ? SYMBOLS : []).map((s) => [s.symbol, s]));
+    const rows = a.rows.filter((r) => r.change_pct !== null && r.change_pct !== undefined);
+    const breadth = { up: 0, down: 0, flat: 0, volume: 0 };
+    rows.forEach((r) => { breadth[r.change_pct > 0 ? 'up' : r.change_pct < 0 ? 'down' : 'flat']++; breadth.volume += r.volume ? r.volume * r.price : 0; });
+    const row = (r) => ({ symbol: r.symbol, title: info[r.symbol]?.title, close: r.price, pct_change: Live.change(r) });
+    // movers among the names that traded at least 50 mn TL in their last full session, as on the daily page
+    const liquid = rows.filter((r) => Number(info[r.symbol]?.volume_try) >= 5e7).sort((x, y) => y.change_pct - x.change_pct);
+    const byVolume = rows.filter((r) => r.volume).length > rows.length / 2;
+    const active = byVolume ? rows.slice().sort((x, y) => (y.volume || 0) * y.price - (x.volume || 0) * x.price).slice(0, 6).map(row)
+      : (m.active || []).map((r) => (a.map[r.symbol] ? { ...row(a.map[r.symbol]), title: r.title } : r));
+    live = { a, breadth, byVolume, gainers: liquid.slice(0, 6).map(row), losers: liquid.slice(-6).reverse().map(row), active };
+    drawHero();
+    drawMovers();
+  });
 
   // brief
   if (brief) {
@@ -287,6 +483,8 @@ async function pageMarket(v) {
       <span class="sym">${esc(r.symbol)}</span>
       <span style="flex:1;min-width:0"><span class="name" style="display:block">${esc((r.themes || []).slice(0, 2).join(' · ') || r.summary)}</span></span>
       <span style="width:120px">${miniMeter(r.score)}</span></a>`).join('')}</div>` : '<div class="empty">Henüz X araması yok</div>';
+  // these are stored searches: say which day the newest one is from, so an old list is not read as today's talk
+  if (social.length) $('#social-src').textContent = `Grok X araması · ${fdate(social.map((r) => String(r.as_of)).sort().pop())}`;
 
   // impact (event study in plain words)
   const by = Object.fromEntries((es.by_label || []).map((r) => [r.label, r]));
@@ -347,6 +545,8 @@ async function pageStock(v, sym) {
       <div class="chart-note"><span><span class="line-key" style="background:#d4d3ce"></span><span id="ma1-l">50 günlük ort.</span></span>
         <span><span class="line-key" style="background:#6e6d68"></span><span id="ma2-l">200 günlük ort.</span></span>
         <span id="kap-key">▲▼ KAP bildirimi (yeşil olumlu, kırmızı olumsuz)</span>
+        <span id="live-key" hidden><span class="line-key live-candle"></span>Son mum gün içi fiyatı: kesinleşmedi</span>
+        <span id="settle-key" hidden>Kaynak çoğu gün yalnızca kapanış fiyatını veriyor: o günlerin mumu bir önceki kapanıştan çizildi</span>
         <span style="margin-left:auto">Grafik: <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts</a></span></div>
     </div>
     <div class="card reveal" id="fc-card" style="margin-top:16px;animation-delay:.08s"><div class="card-head"><h2>Sırada ne olabilir?</h2><span class="hint">Tüm BIST verisiyle eğitilmiş model · kalibre olasılıklar</span></div><div id="fc-model"></div><div id="fc">${skel(150)}</div></div>
@@ -354,15 +554,15 @@ async function pageStock(v, sym) {
     <div class="card reveal" id="akd-card" style="margin-top:16px;animation-delay:.095s"><div class="card-head"><h2>Aracı kurum dağılımı: kim aldı, kim sattı?</h2><span class="hint"></span></div><div id="akd">${skel(220)}</div></div>
     <div class="card reveal" id="fh-card" style="margin-top:16px;animation-delay:.1s"><div class="card-head"><h2>Bu hisseyi tutan fonlar</h2><span class="hint"></span></div><div id="fh">${skel(160)}</div></div>
     <div class="grid g-2" style="margin-top:16px">
+     <div class="stack fill">
       <div class="card reveal" style="animation-delay:.1s"><div class="card-head"><h2>Yapay zekâ yorumu</h2><button class="btn" id="ins-go">
         <svg viewBox="0 0 24 24"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/></svg>Yorum üret</button></div>
         <div id="ins"><div class="empty">Teknik sinyaller, KAP haberleri ve X duygusunu birlikte yorumlatmak için "Yorum üret"e bas.</div></div></div>
       <div class="card reveal" style="animation-delay:.12s"><div class="card-head"><h2>X'te ne konuşuluyor?</h2><button class="btn" id="soc-go">
         <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>Şimdi ara</button></div><div id="soc">${skel(140)}</div></div>
-    </div>
-    <div class="grid g-2" style="margin-top:16px">
       <div class="card reveal" style="animation-delay:.14s"><div class="card-head"><h2>Teknik sinyaller</h2><span class="hint">Son 60 gün</span></div><div id="sig">${skel(220)}</div></div>
-      <div class="card reveal" style="animation-delay:.16s"><div class="card-head"><h2>KAP bildirimleri</h2><span class="hint" id="kap-n"></span></div><div id="kap">${skel(220)}</div></div>
+     </div>
+      <div class="card reveal follow" style="animation-delay:.16s"><div class="card-head"><h2>KAP bildirimleri</h2><span class="hint" id="kap-n"></span></div><div id="kap" class="fill-scroll">${skel(220)}</div></div>
     </div>`;
 
   $$('#draw-bar [data-tool]').forEach((b) => b.onclick = () => {
@@ -385,7 +585,7 @@ async function pageStock(v, sym) {
       return m;
     } catch (e) { toast(e.message); throw e; } finally { $('#st-chart').style.opacity = '1'; }
   };
-  window.__stock = { st, overlays: [], apply: async (actions) => {
+  window.__stock = { sym, quote: null, st, overlays: [], apply: async (actions) => {
     let reload = false;
     for (const a of actions || []) {
       if (a.type === 'clear') { window.__stock.overlays = []; window.__draw?.clear('agent'); }
@@ -408,7 +608,9 @@ async function pageStock(v, sym) {
     document.getElementById('st-chart')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   } };
   let m;
-  try { m = await load(); } catch (e) { v.innerHTML = `<div class="empty">${esc(sym)} için veri bulunamadı.</div>`; return; }
+  const page = Live.page;
+  try { m = await load(); } catch (e) { if (page === Live.page) v.innerHTML = `<div class="empty">${esc(sym)} için veri bulunamadı.</div>`; return; }
+  if (page !== Live.page) return;                       // the user left while the bars were on their way
   if (window.__pendingChart?.length) { const q = window.__pendingChart.splice(0); window.__stock.apply(q); }
   const segBind = (id, key, attr) => $$(`#${id} button`).forEach((b) => b.onclick = async () => {
     $$(`#${id} button`).forEach((x) => x.classList.toggle('on', x === b));
@@ -428,7 +630,8 @@ async function pageStock(v, sym) {
 
   const market = m.market || 'bist';
   if (market !== MARKET && !INSTRUMENTS.has(sym)) setMarket(market, false);     // a link into another market: the selector follows
-  loadQuote(sym, m.stats, m.usd_quoted ? '$' : '');
+  loadQuote(sym, m.stats, m.usd_quoted ? '$' : '', m);
+  Live.every(() => loadQuote(sym, m.stats, m.usd_quoted ? '$' : '', m));
   if (market !== 'bist') {   // crypto / US: none of the Borsa İstanbul cards (KAP, custody, broker distribution, funds, the model)
     ['fc-card', 'tk-card', 'akd-card', 'fh-card', 'kap-key'].forEach((id) => document.getElementById(id)?.remove());
     document.querySelectorAll('#soc-go, #ins-go').forEach((b) => b.closest('.grid')?.remove());
@@ -437,22 +640,23 @@ async function pageStock(v, sym) {
     return;
   }
   if (INSTRUMENTS.has(sym)) {   // gold / FX / index: no KAP, forecast or X cards - show cross-asset analysis instead
-    $('#fc-card').outerHTML = `<div class="card reveal" id="gold-card" style="margin-top:16px"><div class="card-head"><h2>${GOLDISH.has(sym) ? 'Altın analizi' : 'Karşılaştırmalı görünüm'}</h2>
-      <span class="hint">Gram altın, ons, döviz ve borsa</span></div><div id="gold">${skel(260)}</div></div>`;
+    document.getElementById('kap-key')?.remove();        // gold, FX and the indices have no KAP disclosures to mark
+    $('#fc-card').outerHTML = `<div class="card reveal" id="gold-card" style="margin-top:16px"><div class="card-head"><h2>${sym === 'ALTIN' || sym === 'XAUUSD' ? 'Altın analizi' : 'Karşılaştırmalı görünüm'}</h2>
+      ${sym === 'XU100' || sym === 'SPX' ? '<span class="hint">Gram altın, ons, döviz ve borsa</span>' : '<a class="hint" href="#/madenler">Kıymetli madenler sayfası →</a>'}</div><div id="gold">${skel(260)}</div></div>`;
     document.querySelectorAll('#soc-go, #ins-go').forEach((b) => b.closest('.grid')?.remove());
     document.getElementById('sig')?.closest('.grid')?.remove();
     document.getElementById('tk-card')?.remove();
     document.getElementById('akd-card')?.remove();
     document.getElementById('fh-card')?.remove();
-    if (GOLD_FC.has(sym)) {
+    if (METALS.has(sym)) {       // the range model exists for gold and silver; platinum and palladium say plainly that they have none
       $('#gold-card').insertAdjacentHTML('beforebegin', `<div class="card reveal" id="gfc-card" style="margin-top:16px"><div class="card-head"><h2>Sırada ne olabilir?</h2>
-        <span class="hint">Oynaklık modeli · 2012–2026 ileri yürüyen testte kalibre</span></div><div id="gfc">${skel(220)}</div></div>`);
-      renderGoldForecast(sym);
+        <span class="hint">${GOLD_FC.has(sym) ? 'Oynaklık modeli · 2012–2026 ileri yürüyen testte kalibre' : ''}</span></div><div id="gfc">${skel(GOLD_FC.has(sym) ? 220 : 60)}</div></div>`);
+      renderGoldForecast(sym, m.to, m.stats?.close);
     }
     renderGold(sym);
     return;
   }
-  loadForecast(sym);
+  loadForecast(sym, m.to, m.stats?.close);
   window.loadModelRank?.(sym);
   window.loadTakas?.(sym);
   window.loadAkd?.(sym);
@@ -478,28 +682,64 @@ async function pageStock(v, sym) {
 }
 
 
-const GOLD_FC = new Set(['ALTIN', 'XAUUSD', 'GUMUS', 'XAGUSD']);
+const GOLD_FC = new Set(['ALTIN', 'XAUUSD', 'GUMUS', 'XAGUSD']);      // the symbols the range model is built for (pipeline: gold_forecast.TARGETS)
+// how each metal is said in the forecast texts: nominative, "for ..." ("Altında" also reads as "under"), "to ..."
+const METAL_TR = { GOLD: ['altın', 'Altın için', 'altına'], SILVER: ['gümüş', 'Gümüş için', 'gümüşe'], PLATINUM: ['platin', 'Platin için', 'platine'], PALLADIUM: ['paladyum', 'Paladyum için', 'paladyuma'] };
+const metalOf = (sym) => (/^(XPT|PLATIN)/.test(sym) ? 'PLATINUM' : /^(XPD|PALADYUM)/.test(sym) ? 'PALLADIUM' : /^(XAG|GUMUS)/.test(sym) ? 'SILVER' : 'GOLD');
 const priceDec = (p, currency) => (Math.abs(p) < 1 ? pxDec(p) : currency === 'USD' && Math.abs(p) < 100 ? 3 : 2);
 const HZ_NAME = { 1: 'Yarın', 5: '1 hafta', 20: '1 ay' };
+// How old a forecast is. It is computed from one day's close (`as_of`) and its horizons count
+// trading days from that day. The prices beside it can be of a later day (the daily prices come
+// from the server's own job, the forecasts from the machine that trains the models): "tomorrow"
+// and "today" would then be said of days that are over. `age` is the weekdays from the forecast's
+// close to the last price day (holidays are not known here, so it can run a day ahead around one).
+// From one day on the block names the close it was computed from and its horizons lose "tomorrow";
+// past FC_KEEP days it is `old`: said to be out of date instead of shown.
+const FC_KEEP = 5;
+function weekdaysBetween(from, to) {
+  const a = Date.parse(`${String(from || '').slice(0, 10)}T00:00:00Z`), b = Date.parse(`${String(to || '').slice(0, 10)}T00:00:00Z`);
+  if (isNaN(a) || isNaN(b) || b <= a) return 0;
+  const days = Math.round((b - a) / 864e5), first = new Date(a).getUTCDay();      // the days a+1 .. a+days
+  let n = Math.floor(days / 7) * 5;
+  for (let i = 1; i <= days % 7; i++) { const dow = (first + i) % 7; if (dow !== 0 && dow !== 6) n++; }
+  return n;
+}
+function fcAge(asOf, lastDay) {
+  const age = weekdaysBetween(asOf, lastDay);
+  return { age, old: age > FC_KEEP, asOf: String(asOf || '').slice(0, 10) };
+}
+// what a horizon is called: "Yarın" only while the forecast's day is the last price day
+const hzName = (days, age = 0) => (age ? { 1: '1 gün', 5: '1 hafta', 20: '1 ay' }[days] : HZ_NAME[days]) || `${days} gün`;
+const fcDay = (asOf) => { const d = new Date(`${String(asOf).slice(0, 10)}T00:00:00Z`); return isNaN(d) ? esc(asOf) : `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`; };
+// the forecast is of an earlier close than the prices on the page: said in plain sight, above the numbers
+const fcOldNote = (w) => `<div class="fc-old"><b>Bu tahmin ${fdate(w.asOf)} kapanışına göre hesaplandı.</b> O günden beri ${w.age} iş günü geçti:
+  aralıklar ve olasılıklar o kapanıştan sayılır, bugünden değil. Yeni tahmin hesaplanınca burası yenilenir.</div>`;
+// ... and of a close too far back to be shown as a forecast at all
+const fcGone = (w) => `<div class="fc-old"><b>Tahmin güncel değil.</b> Son tahmin ${fdate(w.asOf)} kapanışından hesaplandı; o günden beri ${w.age} iş günü geçti
+  ve fiyat değişti. Eskimiş aralıkları ve olasılıkları bugünün tahmini gibi göstermiyoruz: yeni tahmin hesaplandığında burada görünür.</div>`;
 // Probability bands (p05/p16/p50/p84/p95 per horizon): shared by the gold and stock forecast cards.
-function rangeBlock(horizons, close, cur, d, btnId) {
-  const lo = Math.min(close, ...horizons.map((h) => h.p05)), hi = Math.max(close, ...horizons.map((h) => h.p95));
+// `when` (fcAge) and `last` (the price now) are given when the forecast may be of an earlier close than the page's prices.
+function rangeBlock(horizons, close, cur, d, btnId, when = null, last = null) {
+  const age = when ? when.age : 0, seen = age && Number(last) > 0 ? Number(last) : null;
+  const lo = Math.min(close, seen ?? close, ...horizons.map((h) => h.p05)), hi = Math.max(close, seen ?? close, ...horizons.map((h) => h.p95));
   const x = (v) => ((v - lo) / (hi - lo || 1)) * 100;
   const cov = (h) => (h.coverage_90 === null || h.coverage_90 === undefined ? '' : `<div class="gfc-c note">Test kapsaması <b>%${num(h.coverage_90 * 100, 0)}</b> <span class="muted">(hedef %90)</span></div>`);
+  const dot = age ? `${fcDay(when.asOf)} kapanışı` : 'bugün';
   return `<div class="gfc-rows">${horizons.map((h) => `
-      <div class="gfc-row">
-        <div class="gfc-h"><b>${HZ_NAME[h.days] || h.days + ' gün'}</b><span class="note">${h.days} işlem günü</span></div>
-        <div class="gfc-track" title="Açık bant: %90 olasılık · koyu bant: %68 olasılık · çizgi: medyan · nokta: bugünkü fiyat">
+      <div class="gfc-row${age >= h.days ? ' past' : ''}">
+        <div class="gfc-h"><b>${hzName(h.days, age)}</b><span class="note">${age >= h.days ? 'süresi doldu' : `${h.days} işlem günü`}</span></div>
+        <div class="gfc-track" title="Açık bant: %90 olasılık · koyu bant: %68 olasılık · çizgi: medyan · nokta: ${age ? `${fcDay(when.asOf)} kapanışı${seen ? ' · halka: son fiyat' : ''}` : 'bugünkü fiyat'}">
           <i class="b90" style="left:${x(h.p05)}%;width:${x(h.p95) - x(h.p05)}%"></i>
           <i class="b68" style="left:${x(h.p16)}%;width:${x(h.p84) - x(h.p16)}%"></i>
-          <i class="med" style="left:${x(h.p50)}%"></i><i class="now" style="left:${x(close)}%"></i>
+          <i class="med" style="left:${x(h.p50)}%"></i><i class="now" style="left:${x(close)}%"></i>${seen ? `<i class="last" style="left:${x(seen)}%"></i>` : ''}
         </div>
         <div class="gfc-n num"><div>${cur}${num(h.p16, d)} – ${cur}${num(h.p84, d)} <span class="note">%68</span></div>
           <div class="note">${cur}${num(h.p05, d)} – ${cur}${num(h.p95, d)} · %90</div></div>
         ${cov(h)}
       </div>`).join('')}
     </div>
-    <div class="gfc-legend note"><span><i class="sw b90"></i>%90 olasılık</span><span><i class="sw b68"></i>%68 olasılık</span><span><i class="sw med"></i>medyan</span><span><i class="sw now"></i>bugün ${cur}${num(close, d)}</span>
+    <div class="gfc-legend note"><span><i class="sw b90"></i>%90 olasılık</span><span><i class="sw b68"></i>%68 olasılık</span><span><i class="sw med"></i>medyan</span><span><i class="sw now"></i>${dot} ${cur}${num(close, d)}</span>
+      ${seen ? `<span><i class="sw last"></i>son fiyat ${cur}${num(seen, d)}</span>` : ''}
       <button class="btn" id="${btnId}" style="margin-left:auto;padding:4px 10px;font-size:12px">1 aylık aralığı grafikte göster</button></div>`;
 }
 function drawRange(h20, currency) {
@@ -510,21 +750,26 @@ function drawRange(h20, currency) {
     { type: 'hline', price: h20.p95, label: '1 ay %95', kind: 'resistance', gold: 1 }, { type: 'hline', price: h20.p84, label: '1 ay %84', kind: 'target', gold: 1 },
     { type: 'hline', price: h20.p16, label: '1 ay %16', kind: 'target', gold: 1 }, { type: 'hline', price: h20.p05, label: '1 ay %5', kind: 'support', gold: 1 }]);
 }
-async function renderGoldForecast(sym) {
+async function renderGoldForecast(sym, lastDay = null, lastPrice = null) {
   const box = $('#gfc');
   let f;
-  try { f = await api(`/forecast/${sym}`); } catch { box.innerHTML = '<div class="empty">Tahmin henüz üretilmedi</div>'; return; }
-  if (f.version !== 'gold-v1') { box.innerHTML = '<div class="empty">Tahmin henüz üretilmedi</div>'; return; }
+  const none = GOLD_FC.has(sym) ? '<div class="empty">Tahmin henüz üretilmedi</div>'
+    : `<div class="empty">${METAL_TR[metalOf(sym)][0].replace(/^./, (c) => c.toLocaleUpperCase('tr'))} için tahmin modeli yok: aralık tahmini yalnızca altın ve gümüş için üretiliyor.</div>`;
+  try { f = await api(`/forecast/${sym}`); } catch { box.innerHTML = none; return; }
+  if (f.version !== 'gold-v1') { box.innerHTML = none; return; }
+  const when = fcAge(f.as_of, lastDay);
+  if (when.old) { box.innerHTML = fcGone(when); return; }
   const cur = f.currency === 'USD' ? '$' : '₺', d = f.close > 1000 ? 0 : 2;
   const v = f.vol, h20 = f.horizons.find((h) => h.days === 20) || f.horizons.at(-1);
   const dirAuc = f.horizons.map((h) => h.direction_auc).filter((a) => a !== null && a !== undefined);
   const aucTxt = dirAuc.length ? dirAuc.map((a) => num(a, 2)).join(' / ') : '–';
   const unit = (r) => r.unit === 'pct' ? pct(r.value, 1) : r.unit === 'bp' ? `${r.value > 0 ? '+' : ''}${num(r.value * 100, 0)} bp` : num(r.value, r.unit === 'z' ? 2 : 1);
   const rules = Object.entries(f.rules || {});
-  const silver = f.metal === 'SILVER', metalDat = silver ? 'gümüşe' : 'altına';
+  // `silver`: any metal but gold (the textbook "support / pressure" labels are defined for gold only)
+  const [metalNom, metalLoc, metalDat] = METAL_TR[f.metal] || METAL_TR[metalOf(sym)], silver = (f.metal || metalOf(sym)) !== 'GOLD';
   const bh = (f.rules || {})['Al-tut'], beat = bh ? rules.filter(([k, r]) => k !== 'Al-tut' && r.cagr > bh.cagr).map(([k]) => k) : [];
   box.innerHTML = `
-    ${rangeBlock(f.horizons, f.close, cur, d, 'gfc-draw')}
+    ${when.age ? fcOldNote(when) : ''}${rangeBlock(f.horizons, f.close, cur, d, 'gfc-draw', when, lastPrice)}
     <div class="stats" style="margin:18px 0 16px">
       <div class="stat"><div class="l">Beklenen oynaklık (yıllık)</div><div class="v num">${pct(v.forecast_ann, 1, false)}</div>
         <div class="d">son 5 yıl yüzdelik dilimi: ${num(v.pctile_5y * 100, 0)}</div></div>
@@ -532,14 +777,14 @@ async function renderGoldForecast(sym) {
       <div class="stat"><div class="l">200 günlük ortalamaya göre</div><div class="v num ${dirCls(f.trend.d_sma200)}">${pct(f.trend.d_sma200, 1)}</div><div class="d">zirveden ${pct(f.trend.dist_hi, 1)} · RSI ${num(f.trend.rsi, 0)}</div></div>
     </div>
     <div class="gfc-honest"><b>Yön tahmini: güvenilir bir sinyal yok.</b> 28 makro ve teknik göstergeyle eğitilen yön modelleri (lojistik regresyon, gradient boosting)
-      2012'den beri her yıl ileri yürüyerek test edildi. AUC ${aucTxt} (yarın / 1 hafta / 1 ay; 0,50 yazı-tura demek). Bu yüzden ok yerine aralık gösteriyoruz.
-      ${silver ? 'Gümüşte' : 'Altında'} tahmin edilebilen şey fiyatın <i>ne kadar</i> oynayacağı, <i>hangi yöne</i> gideceği değil.</div>
+      2012'den beri her yıl ileri yürüyerek test edildi. AUC ${aucTxt} (1 gün / 1 hafta / 1 ay; 0,50 yazı-tura demek). Bu yüzden ok yerine aralık gösteriyoruz.
+      ${metalLoc} tahmin edilebilen şey fiyatın <i>ne kadar</i> oynayacağı, <i>hangi yöne</i> gideceği değil.</div>
     <div class="grid g-2" style="margin-top:18px">
-      <div><div class="note" style="margin-bottom:8px">Makro tablo: bugünkü değer, son 5 yıldaki yeri</div>
+      <div><div class="note" style="margin-bottom:8px">Makro tablo: ${when.age ? `${fdate(f.as_of)} günkü` : 'bugünkü'} değer, son 5 yıldaki yeri</div>
         <table class="tbl"><tbody>${(f.drivers || []).map((r) => `<tr><td>${esc(r.label)}</td><td class="num">${unit(r)}</td>
           <td><div class="range-bar" style="margin:6px 0;min-width:70px"><i style="left:${r.pctile_5y * 100}%"></i></div></td>
           <td>${silver ? '<span class="note">–</span>' : r.tilt ? `<span class="pill ${r.tilt === 'destek' ? 'pos' : 'neg'}">${r.tilt === 'destek' ? `${metalDat} destek` : `${metalDat} baskı`}</span>` : '<span class="note">normal</span>'}</td></tr>`).join('')}</tbody></table>
-        <p class="note" style="margin:8px 0 0">${silver ? 'Destek / baskı etiketleri altının ders kitabı ilişkilerine göre tanımlı; gümüş risk dönemlerinde altından farklı davranabildiği için gösterilmiyor. ' : ''}"Destek / baskı" ders kitabı ilişkisidir (güçlü dolar ve yükselen faiz baskı yapar). Kısa vadeli yön için güvenilir değildir.</p></div>
+        <p class="note" style="margin:8px 0 0">${silver ? `Destek / baskı etiketleri altının ders kitabı ilişkilerine göre tanımlı; ${metalNom} risk dönemlerinde altından farklı davranabildiği için gösterilmiyor. ` : ''}"Destek / baskı" ders kitabı ilişkisidir (güçlü dolar ve yükselen faiz baskı yapar). Kısa vadeli yön için güvenilir değildir.</p></div>
       <div><div class="note" style="margin-bottom:8px">Basit kurallar · 2012–2026, %0,05 işlem maliyetiyle</div>
         <table class="tbl"><thead><tr><th>Kural</th><th>Yıllık</th><th>Sharpe</th><th>En kötü düşüş</th><th>Piyasada</th></tr></thead><tbody>
         ${rules.map(([k, r]) => `<tr${k === 'Al-tut' ? ' class="hl"' : ''}><td>${esc(k)}</td><td class="num ${dirCls(r.cagr)}">${pct(r.cagr, 1)}</td><td class="num">${num(r.sharpe, 2)}</td>
@@ -554,20 +799,29 @@ async function renderGoldForecast(sym) {
 
 async function renderGold(sym) {
   const box = $('#gold');
-  let d;
+  let d, own = null;
   try { d = await api('/gold-analysis'); } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
-  const cols = [['ALTIN', 'Gram altın'], ['XAUUSD', 'Ons ($)'], ['USDTRY', 'Dolar/TL'], ['EURTRY', 'Euro/TL'], ['XU100', 'BIST 100'], ['XU100_in_gold', 'BIST altın bazında'], ['XU100_in_usd', 'BIST dolar bazında']];
+  // Silver, platinum and palladium are not among the card's columns: the page's own metal leads the table and the
+  // figures, from the metals page's answer (the periods the two answers share), so the card is about this page too.
+  if (METALS.has(sym) && sym !== 'ALTIN' && sym !== 'XAUUSD') {
+    try { own = ((await api('/metals')).symbols || []).find((s) => s.symbol === sym) || null; } catch { own = null; }
+  }
+  const OWN = { '1 ay': 'change_1m', '3 ay': 'change_3m', '1 yıl': 'change_1y', '5 yıl': 'change_5y' };
+  const cols = [...(own ? [[sym, own.name]] : []), ['ALTIN', 'Gram altın'], ['XAUUSD', 'Ons ($)'], ['USDTRY', 'Dolar/TL'], ['EURTRY', 'Euro/TL'], ['XU100', 'BIST 100'], ['XU100_in_gold', 'BIST altın bazında'], ['XU100_in_usd', 'BIST dolar bazında']];
+  const cell = (r, k) => (own && k === sym ? own[OWN[r.period]] : r[k]);
   const c = d.correlations_1y, dec = d.decomposition;
   box.innerHTML = `
     <div class="stats" style="margin-bottom:16px">
-      <div class="stat"><div class="l">Gram altın · 1 yıl</div><div class="v num ${dirCls(dec.gram_gold_change_1y)}">${pct(dec.gram_gold_change_1y, 1)}</div>
-        <div class="d">ons ${pct(dec.from_ounce, 1)} · dolar ${pct(dec.from_usdtry, 1)}</div></div>
+      ${own ? `<div class="stat"><div class="l">${esc(own.name)} · 1 yıl</div><div class="v num ${dirCls(own.change_1y)}">${pct(own.change_1y, 1)}</div>
+        <div class="d">gram altın ${pct(dec.gram_gold_change_1y, 1)} · dolar ${pct(dec.from_usdtry, 1)}</div></div>`
+      : `<div class="stat"><div class="l">Gram altın · 1 yıl</div><div class="v num ${dirCls(dec.gram_gold_change_1y)}">${pct(dec.gram_gold_change_1y, 1)}</div>
+        <div class="d">ons ${pct(dec.from_ounce, 1)} · dolar ${pct(dec.from_usdtry, 1)}</div></div>`}
       <div class="stat"><div class="l">BIST 100 kaç gram altın?</div><div class="v num">${num(d.now.XU100 / d.now.ALTIN, 2)} gr</div><div class="d">endeks ÷ gram altın</div></div>
-      <div class="stat"><div class="l">Altın / gümüş oranı</div><div class="v num">${num(d.now.XAUUSD / d.now.XAGUSD, 1)}</div><div class="d">1 ons altın = kaç ons gümüş</div></div>
+      <div class="stat"><div class="l">Altın / gümüş oranı</div><div class="v num" id="g-gs-now">${num(d.now.XAUUSD / d.now.XAGUSD, 1)}</div><div class="d">1 ons altın = kaç ons gümüş</div></div>
       <div class="stat"><div class="l">1 yıllık korelasyon</div><div class="v num" style="font-size:14px">Altın~Dolar ${num(c['ALTIN~USDTRY'], 2)}</div><div class="d">Altın~BIST ${num(c['ALTIN~XU100'], 2)} · Altın~Gümüş ${num(c['XAUUSD~XAGUSD'], 2)}</div></div>
     </div>
     <div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Dönem</th>${cols.map(([, l]) => `<th>${l}</th>`).join('')}</tr></thead><tbody>
-      ${d.returns.map((r) => `<tr><td>${esc(r.period)}</td>${cols.map(([k]) => `<td class="num ${dirCls(r[k])}">${pct(r[k], 1)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+      ${d.returns.map((r) => `<tr><td>${esc(r.period)}</td>${cols.map(([k]) => `<td class="num ${dirCls(cell(r, k))}">${pct(cell(r, k), 1)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
     <div class="grid g-2" style="margin-top:18px">
       <div><div class="note" style="margin-bottom:6px">Borsa altın karşısında: BIST 100 kaç gram altın ediyor? (haftalık)</div><div style="height:220px"><canvas id="g-ratio"></canvas></div></div>
       <div><div class="note" style="margin-bottom:6px">Altın / gümüş oranı (haftalık)</div><div style="height:220px"><canvas id="g-gs"></canvas></div></div>
@@ -577,6 +831,11 @@ async function renderGold(sym) {
   lineChart('g-ratio', S.dates.map((x) => fdate(x)), S.xu100_grams, css('--accent'), { d: 2 });
   lineChart('g-gs', S.dates.map((x) => fdate(x)), S.gold_silver, '#d4d3ce', { d: 1 });
   void lbl;
+  // the ratio of the moment, as the metals page shows it: from the live rows once both are of a later day than the close
+  Live.once('instrument').then((a) => {
+    const au = Live.of(a, 'XAUUSD', d.as_of), ag = Live.of(a, 'XAGUSD', d.as_of), el = document.getElementById('g-gs-now');
+    if (el && au && ag && ag.price > 0) el.textContent = num(au.price / ag.price, 1);
+  });
 }
 
 function renderStats(s) {
@@ -600,6 +859,27 @@ function sma(values, n) {
   const out = []; let sum = 0;
   values.forEach((v, i) => { sum += v; if (i >= n) sum -= values[i - n]; out.push(i >= n - 1 ? sum / n : null); });
   return out;
+}
+// Some sources give a day's settlement and nothing else: open, high, low and close are one price
+// (platinum and palladium futures on most days; gold and silver on a few). Drawn as they are, such
+// a series is a row of dashes that reads as a broken chart. When they are a large part of what is
+// shown, each of them is drawn from the previous close to its own, so the day's move has a body;
+// `only` marks them, and the legend then names the close alone. A stock locked at its limit all
+// day is one price too, but such days are few in a series: that series is left as the source gave it.
+const CLOSE_ONLY_SHARE = 1 / 3;
+function candleBars(bars) {
+  const rows = bars.map((b) => {
+    const close = Number(b.close), open = b.open !== null && b.open !== undefined ? Number(b.open) : close;
+    return { open, high: Math.max(Number(b.high ?? close), open, close), low: Math.min(Number(b.low ?? close), open, close), close, only: false };
+  });
+  const flat = rows.map((r) => r.high - r.low <= Math.abs(r.close) * 1e-9);
+  if (rows.length < 2 || flat.filter(Boolean).length / rows.length <= CLOSE_ONLY_SHARE) return rows;
+  rows.forEach((r, i) => {
+    if (!i || !flat[i]) return;
+    const prev = rows[i - 1].close;
+    Object.assign(r, { open: prev, high: Math.max(prev, r.close), low: Math.min(prev, r.close), only: true });
+  });
+  return rows;
 }
 const OVERLAY_COLOR = { support: '#35ad6e', resistance: '#c2413b', stop: '#c2413b', target: '#dcae57', neutral: '#a3a29d' };
 function renderOverlays() {
@@ -647,14 +927,15 @@ function drawPrice(m) {
     candle.applyOptions({ priceFormat: { type: 'price', precision: dec, minMove: Math.pow(10, -dec) } });
   }
   const T = bars.map((b) => barTime(b, intraday));
-  candle.setData(bars.map((b, i) => {
-    const close = Number(b.close), open = b.open !== null ? Number(b.open) : close;
-    return { time: T[i], open, high: Math.max(Number(b.high ?? close), open, close), low: Math.min(Number(b.low ?? close), open, close), close };
-  }));
+  const ohlc = candleBars(bars);
+  candle.setData(ohlc.map((r, i) => ({ time: T[i], open: r.open, high: r.high, low: r.low, close: r.close })));
+  const closeOnly = new Set(T.filter((t, i) => ohlc[i].only));      // the bars the source gave one price for
+  const settleKey = document.getElementById('settle-key');
+  if (settleKey) settleKey.hidden = !closeOnly.size;
   const vol = lw.addHistogramSeries({ priceFormat: { type: 'volume' }, priceScaleId: 'vol', lastValueVisible: false, priceLineVisible: false });
   lw.priceScale('vol').applyOptions({ scaleMargins: { top: 0.84, bottom: 0 } });
   vol.setData(bars.map((b, i) => ({ time: T[i], value: Number(b.volume_try || 0),
-    color: Number(b.close) >= Number(b.open ?? b.close) ? 'rgba(53,173,110,.28)' : 'rgba(194,65,59,.28)' })));
+    color: ohlc[i].close >= ohlc[i].open ? 'rgba(53,173,110,.28)' : 'rgba(194,65,59,.28)' })));
   const closes = bars.map((b) => Number(b.close));
   const line = (n, color) => {
     const s = lw.addLineSeries({ color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
@@ -673,7 +954,8 @@ function drawPrice(m) {
   const seen = new Set();
   const baseMarkers = markers.filter((x) => { const k = x.time + x.shape; if (seen.has(k)) return false; seen.add(k); return true; });
   candle.setMarkers(baseMarkers);
-  window.__chartRefs = { candle, baseMarkers, barFor, lines: [], currency: m.currency };
+  window.__chartRefs = { candle, baseMarkers, barFor, lines: [], currency: m.currency, interval: m.interval, native: m.usd_quoted ? 'USD' : 'TRY',
+    lastDay: bars.at(-1)?.trade_date.slice(0, 10) || null, liveDay: null, show: null };
   renderOverlays();
   window.__draw?.attach({ chart: lw, candle, el, symbol: m.symbol, currency: m.currency, intraday, interval: m.interval,
     times: bars.map((b) => window.__draw.naiveMs(b.trade_date)), lastClose: Number(bars.at(-1)?.close) });
@@ -687,22 +969,73 @@ function drawPrice(m) {
     const ch = b.close / b.open - 1;
     const ev = evByDate[t] || [];
     const d = priceDec(b.close, m.currency);
-    legend.innerHTML = `<span>${label(t)}</span><span>A <b>${cur}${num(b.open, d)}</b></span><span>Y <b>${num(b.high, d)}</b></span>
-      <span>D <b>${num(b.low, d)}</b></span><span>K <b>${cur}${num(b.close, d)}</b></span><span class="${dirCls(ch)}">${arrow(ch)} ${pct(ch)}</span>
+    // a bar with the close alone: its "open" is the previous close, so it is not shown as an open, a high and a low
+    const prices = closeOnly.has(t) && t !== window.__chartRefs?.liveDay
+      ? `<span>K <b>${cur}${num(b.close, d)}</b></span><span class="${dirCls(ch)}">${arrow(ch)} ${pct(ch)}</span><span>yalnızca kapanış fiyatı</span>`
+      : `<span>A <b>${cur}${num(b.open, d)}</b></span><span>Y <b>${num(b.high, d)}</b></span>
+      <span>D <b>${num(b.low, d)}</b></span><span>K <b>${cur}${num(b.close, d)}</b></span><span class="${dirCls(ch)}">${arrow(ch)} ${pct(ch)}</span>`;
+    legend.innerHTML = `<span>${label(t)}</span>${prices}
+      ${!intraday && t === window.__chartRefs?.liveDay ? '<span style="color:var(--accent-text)">gün içi · kesinleşmedi</span>' : ''}
       ${ev.length ? `<span style="color:var(--accent-text)">${ev.length} KAP bildirimi: ${esc((ev[0].subject || '').slice(0, 60))}</span>` : ''}`;
   };
-  const lastBar = bars.at(-1);
-  if (lastBar) show({ open: Number(lastBar.open ?? lastBar.close), high: Number(lastBar.high), low: Number(lastBar.low), close: Number(lastBar.close) }, T[T.length - 1]);
+  if (ohlc.length) show(ohlc.at(-1), T[T.length - 1]);
   lw.subscribeCrosshairMove((p) => { if (p.time) show(p.seriesData.get(candle), p.time); });
+  window.__chartRefs.show = show;
+  liveCandle();
+}
+// Today's candle on the daily chart while the day is not over: the daily series ends at the last
+// finished session, the quote knows the session in progress (its first, highest, lowest and last
+// price). Drawn paler than a finished candle and named as unfinished in the legend and under the
+// chart; only in the symbol's own currency, where no exchange rate of the moment is needed.
+function liveCandle() {
+  const R = window.__chartRefs, q = window.__stock?.quote, key = document.getElementById('live-key');
+  if (key) key.hidden = true;
+  if (!R || !q || R.interval !== '1d' || R.currency !== R.native || !R.lastDay || !q.market_time || !(Number(q.price) > 0)) return;
+  // the day a price belongs to, as the daily bars are dated: the UTC date (Borsa İstanbul, the US session, a crypto day and a metals session all fall inside one)
+  const dayOf = (iso) => { const t = new Date(iso); return isNaN(t) ? '' : t.toISOString().slice(0, 10); };
+  const day = dayOf(q.market_time), dow = new Date(q.market_time).getUTCDay();
+  const crypto = /Binance/.test(q.source || '');
+  if (day <= R.lastDay || (!crypto && (dow === 0 || dow === 6))) return;
+  const pts = (q.intraday || []).filter((p) => dayOf(p.t) === day).map((p) => Number(p.p)).filter((x) => x > 0);
+  const close = Number(q.price), open = pts.length ? pts[0] : Number(q.previous_close) || close;
+  let high = Math.max(open, close, ...pts), low = Math.min(open, close, ...pts);
+  if (!crypto) {                                         // the source's own high and low of the session (a coin's are of the last 24 hours, not of the day)
+    if (Number(q.day_high) >= high) high = Number(q.day_high);
+    if (Number(q.day_low) > 0 && Number(q.day_low) <= low) low = Number(q.day_low);
+  }
+  const c = close >= open ? 'rgba(53,173,110,.45)' : 'rgba(194,65,59,.45)';
+  try { R.candle.update({ time: day, open, high, low, close, color: c, wickColor: c, borderColor: c }); } catch { return; }      // the chart was rebuilt meanwhile
+  R.liveDay = day;
+  if (key) key.hidden = false;
+  R.show?.({ open, high, low, close }, day);
 }
 
-async function loadQuote(sym, stats, unit = '') {
+// What the header says after a quote's time. A quote older than QUOTE_STALE_MIN minutes is the last price of a
+// session that is over, not a price running 15 minutes behind (the metals page says "seans kapalı" of the same moment).
+const QUOTE_STALE_MIN = 45;
+function quoteLag(source, market, ageMin) {
+  const old = !(ageMin <= QUOTE_STALE_MIN);
+  if (/Binance/.test(source || '')) return old ? '' : 'canlı';
+  if (old) return 'seans kapalı';
+  return market === 'us' ? 'gecikmeli olabilir' : '15 dk gecikmeli';
+}
+async function loadQuote(sym, stats, unit = '', m = null) {
+  const show = (v) => (INSTRUMENTS.has(sym) && !(v === null || v === undefined || isNaN(v)) ? num(v, instDec(sym, v)) : px(v));
   try {
     const q = await api(`/quote/${sym}`);
-    $('#st-price').textContent = unit + px(q.price);
+    if (window.__stock?.sym !== sym) return;             // the user has moved on
+    $('#st-price').textContent = unit + show(q.price);
     $('#st-chg').innerHTML = `${chg((q.change_pct ?? 0) / 100)}<span class="muted small">${esc(q.source)} · ${fdate(q.market_time, true)}</span>`;
+    window.__stock.quote = q;
+    liveCandle();
+    // the header: the quote's own time (Istanbul) once it is of a later day than the last daily close
+    const at = q.market_time ? new Date(Date.parse(q.market_time) + TZ_SHIFT * 1000).toISOString().slice(0, 16) : '';
+    if (m && at.slice(0, 10) > String(m.to).slice(0, 10)) {
+      const lag = quoteLag(q.source, m.market, (Date.now() - Date.parse(q.market_time)) / 6e4);
+      $('#asof').textContent = `Fiyatlar: ${ftime(at)}${lag ? ` · ${lag}` : ''}`;
+    }
   } catch {
-    $('#st-price').textContent = unit + px(stats.close);
+    $('#st-price').textContent = unit + show(stats.close);
     $('#st-chg').innerHTML = `${chg(stats.change_1d)}<span class="muted small">günlük kapanış</span>`;
   }
 }
@@ -725,12 +1058,12 @@ async function loadNewsAlert(sym) {
         <b class="down">${pct(st.excess_20d, 1)}</b> gerisinde kaldı (${num(st.n, 0)} olay, ${esc(st.period)}). Ortalama küçük ve dağınık bir etki; satış sinyali değil, risk notu.</div></div>
     ${/^https:\/\//.test(top.url || '') ? `<a class="btn" href="${esc(top.url)}" target="_blank" rel="noopener" style="padding:4px 10px;font-size:12px">KAP'ta aç</a>` : ''}</div>`;
 }
-async function loadForecast(sym) {
+async function loadForecast(sym, lastDay = null, lastPrice = null) {
   const box = $('#fc');
   charts['fc-chart']?.destroy(); delete charts['fc-chart'];
   try {
     const f = await api(`/forecast/${sym}`);
-    renderForecast(box, f);
+    renderForecast(box, f, lastDay, lastPrice);
   } catch (e) {
     box.innerHTML = `<div class="empty">${e.status === 404 ? 'Bu hisse için henüz tahmin üretilmedi. Akşam pipeline çalışınca hazır olacak.' : esc(e.message)}</div>`;
   }
@@ -748,20 +1081,21 @@ function rankWords(r) {
   if (r <= 0.25) return 'alt çeyrek';
   return 'orta bölge';
 }
-function renderForecast(box, f) {
+function renderForecast(box, f, lastDay = null, lastPrice = null) {
   const hz = (f.horizons || []);
-  const LBL = { 1: 'Yarın', 5: '1 hafta', 20: '1 ay' };
+  const when = fcAge(f.as_of, lastDay), age = when.age;
+  if (when.old) { box.innerHTML = fcGone(when); return; }
   const v2 = f.version === 'v2';
   box.innerHTML = `
-    <div class="fc-bars">${hz.map((h) => {
+    ${age ? fcOldNote(when) : ''}<div class="fc-bars">${hz.map((h) => {
       const p = h.p_up, strong = Math.abs(p - 0.5) >= 0.05;
       const [tt, tc] = trustText(Math.max(h.model_auc || 0, h.beat_auc || 0) || h.model_auc);
-      return `<div class="fc"><div class="h">${LBL[h.days] || h.days + ' gün'} <span class="muted">· ${h.days} işlem günü</span></div>
+      return `<div class="fc${age >= h.days ? ' past' : ''}"><div class="h">${hzName(h.days, age)} <span class="muted">· ${age >= h.days ? 'süresi doldu' : `${h.days} işlem günü`}</span></div>
         <div class="p ${strong ? (p > 0.5 ? 'up' : 'down') : 'flat'}">${strong ? (p > 0.5 ? '▲ Yükseliş' : '▼ Düşüş') : '• Belirsiz'}
           <span class="num" style="font-size:15px;font-weight:500"> %${num(p * 100, 0)} yükseliş ihtimali</span></div>
         <div class="prob"><span style="width:${p * 100}%"></span></div>
         ${v2 ? `<div class="note" style="margin-top:10px">Endeksi geçme ihtimali <b class="num ${h.p_beat >= 0.5 ? 'up' : 'down'}">%${num(h.p_beat * 100, 0)}</b></div>
-          <div class="note" style="margin-top:6px">Bugün tüm hisseler arasında: <b style="color:var(--text)">${rankWords(h.rank_pct)}</b></div>
+          <div class="note" style="margin-top:6px">${age ? `${fcDay(when.asOf)} günü` : 'Bugün'} tüm hisseler arasında: <b style="color:var(--text)">${rankWords(h.rank_pct)}</b></div>
           <div class="range-bar" title="Sıra: %${num(h.rank_pct * 100, 0)}"><i style="left:${h.rank_pct * 100}%"></i></div>
           <div class="legend-row" style="justify-content:space-between;font-size:11px"><span>zayıf</span><span>güçlü</span></div>`
         : `<div class="note" style="margin-top:8px">${esc(h.basis || '')}</div>`}
@@ -785,7 +1119,7 @@ function renderForecast(box, f) {
     ${f.ranges?.horizons?.length ? `<div class="fc-range" style="margin-top:20px">
       <div class="card-head" style="margin-bottom:10px"><h3 style="margin:0;font-size:14px">Olası fiyat aralığı</h3>
         <span class="hint">Oynaklık tahmini · yön iddiası yok</span></div>
-      ${rangeBlock(f.ranges.horizons, f.ranges.close, '₺', f.ranges.close >= 1000 ? 0 : 2, 'fc-range-draw')}
+      ${rangeBlock(f.ranges.horizons, f.ranges.close, '₺', f.ranges.close >= 1000 ? 0 : 2, 'fc-range-draw', when, lastPrice)}
       <p class="note" style="margin:10px 0 0">Beklenen yıllık oynaklık <b class="num" style="color:var(--text)">${pct(f.ranges.vol_forecast_ann, 0, false)}</b>${f.ranges.vol_pctile_5y !== undefined
         ? ` · hissenin son 5 yılına göre ${num(f.ranges.vol_pctile_5y * 100, 0)}. yüzdelik` : ''}. ${esc(f.ranges.note || '')}</p></div>` : ''}
     <p class="note" style="margin:12px 0 0">${esc(f.disclaimer || 'Olasılıksal bir tahmindir; yatırım tavsiyesi değildir.')} · ${fdate(f.as_of)} kapanışına göre</p>`;
@@ -814,9 +1148,11 @@ function drawAnalogs(f) {
 function renderSocial(r) {
   const box = $('#soc');
   if (!r) { box.innerHTML = '<div class="empty">Bu hisse için henüz X araması yapılmadı.</div>'; return; }
+  const old = Math.floor((Date.now() - new Date(`${String(r.as_of).slice(0, 10)}T00:00:00`).getTime()) / 864e5);      // days since the stored search
   box.innerHTML = `<div style="display:flex;align-items:baseline;gap:10px;margin-bottom:10px">
       <span class="big-label ${r.label === 'positive' ? 'up' : r.label === 'negative' ? 'down' : r.label === 'mixed' ? 'acc' : 'flat'}">${(LABEL[r.label] || ['–'])[0]}</span>
-      <span class="muted small">${fdate(r.as_of)}${r.posts_fetched ? ` · ${r.posts_fetched} gönderi tarandı` : ''}</span></div>
+      <span class="muted small">${fdate(r.as_of)}${old >= 2 ? ` · ${old} gün önce` : ''}${r.posts_fetched ? ` · ${r.posts_fetched} gönderi tarandı` : ''}</span></div>
+    ${old >= 3 ? `<p class="note" style="margin:0 0 10px">Bu özet ${old} gün önceki aramadan kalma; bugün konuşulanlar için “Şimdi ara”ya bas.</p>` : ''}
     ${meter(r.score)}
     <div class="legend-row" style="margin:12px 0"><span><span class="sw" style="background:var(--up)"></span>Boğa %${num((r.bullish_share || 0) * 100, 0)}</span>
       <span><span class="sw" style="background:var(--down)"></span>Ayı %${num((r.bearish_share || 0) * 100, 0)}</span></div>
@@ -834,6 +1170,11 @@ async function runSocial(sym) {
   catch (e) { toast(e.message); }
   b.disabled = false; b.innerHTML = '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>Şimdi ara';
 }
+// A signal of the AI reading says which way it points: "Olumlu: ...", "Olumsuz: ..." or "Nötr: ..." (the list holds all kinds).
+function insightSignal(s) {
+  const m = /^\s*(Olumlu|Olumsuz|Nötr)\s*:\s*(.*)$/s.exec(String(s));
+  return m ? `<span class="${{ Olumlu: 'up', Olumsuz: 'down', Nötr: 'flat' }[m[1]]}">${m[1]}:</span> ${esc(m[2])}` : esc(s);
+}
 async function runInsight(sym) {
   const b = $('#ins-go'), box = $('#ins'); b.disabled = true;
   box.innerHTML = '<div class="empty"><span class="spinner"></span> Yorum hazırlanıyor…</div>';
@@ -842,7 +1183,7 @@ async function runInsight(sym) {
     const bias = { bullish: ['Olumlu görünüm', 'pos'], bearish: ['Olumsuz görünüm', 'neg'], neutral: ['Nötr', ''], mixed: ['Karışık sinyaller', 'acc'] }[r.bias] || ['', ''];
     box.innerHTML = `<div class="chips" style="margin-bottom:10px"><span class="pill ${bias[1]}">${bias[0]}</span></div>
       <p style="margin:0 0 14px;color:var(--text-2)">${esc(r.summary)}</p>
-      <div class="grid g-2"><div><div class="note">Destekleyen sinyaller</div><ul class="clean">${r.signals.map((s) => `<li>${esc(s)}</li>`).join('')}</ul></div>
+      <div class="grid g-2"><div><div class="note">Sinyaller</div><ul class="clean">${r.signals.map((s) => `<li>${insightSignal(s)}</li>`).join('')}</ul></div>
       <div><div class="note">Riskler</div><ul class="clean">${r.risks.map((s) => `<li>${esc(s)}</li>`).join('')}</ul></div></div>
       <p class="note" style="margin:10px 0 0">${r.provider === 'rules' ? 'Kural tabanlı özet' : 'Grok'} · yatırım tavsiyesi değildir</p>`;
   } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
@@ -861,9 +1202,9 @@ async function pagePair(v, a, b) {
         <div class="seg" id="p-range">${['1y:1Y', '3y:3Y', '5y:5Y', 'all:Tümü'].map((x) => { const [k, l] = x.split(':'); return `<button data-r="${k}" class="${k === '3y' ? 'on' : ''}">${l}</button>`; }).join('')}</div></div></div>
     <div class="stats reveal" id="p-stats">${'<div class="stat"><div class="skeleton" style="height:38px"></div></div>'.repeat(4)}</div>
     <div class="grid g-hero" style="margin-top:16px">
-      <div class="card reveal"><div class="card-head"><h2>Fiyatlar (başlangıç = 100)</h2><span class="hint" id="p-legend"></span></div><div style="height:300px"><canvas id="p-price"></canvas></div></div>
-      <div class="card reveal" style="animation-delay:.05s"><div class="card-head"><h2>Fiyat makası</h2><span class="hint">60 günlük z-skoru</span></div>
-        <div style="height:220px"><canvas id="p-z"></canvas></div>
+      <div class="card reveal col"><div class="card-head"><h2>Fiyatlar (başlangıç = 100)</h2><span class="hint" id="p-legend"></span></div><div class="chart-fill" style="min-height:300px"><canvas id="p-price"></canvas></div></div>
+      <div class="card reveal col" style="animation-delay:.05s"><div class="card-head"><h2>Fiyat makası</h2><span class="hint">60 günlük z-skoru</span></div>
+        <div class="chart-fill" style="min-height:220px"><canvas id="p-z"></canvas></div>
         <p class="note" id="p-z-note" style="margin:10px 0 0"></p></div>
     </div>
     <div id="p-research"></div>`;
@@ -914,7 +1255,7 @@ function renderPairResearch(d) {
   const cu = bt['catch_up_5m'];
   box.innerHTML = `
     <div class="card reveal" style="margin-top:16px"><div class="card-head"><h2>${esc(B)} → ${esc(A)}: takip ediyor mu?</h2><span class="hint">Araştırma · ${fdate(R.generated_at, true)}</span></div>
-      <table class="tbl"><thead><tr><th>Zaman dilimi</th><th>Aynı anda korelasyon</th><th>1 bar sonra (${esc(B)}→${esc(A)})</th><th>${esc(B)}, ${esc(A)}'u öngörüyor mu?</th><th>Makas ortalamaya dönüyor mu?</th></tr></thead><tbody>${tfRows}</tbody></table>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Zaman dilimi</th><th>Aynı anda korelasyon</th><th>1 bar sonra (${esc(B)}→${esc(A)})</th><th>${esc(B)}, ${esc(A)} için öngörü veriyor mu?</th><th>Makas ortalamaya dönüyor mu?</th></tr></thead><tbody>${tfRows}</tbody></table></div>
       <p class="callout" style="margin:14px 0 0">İki hisse <b>aynı anda</b> çok güçlü birlikte hareket ediyor. <b>Gecikmeli takip</b> günlük ve saatlik ölçekte yok;
         sadece birkaç dakikalık ölçekte zayıf bir izi var. Makas uzun vadede ortalamasına dönmüyor, yani "açılan makas kapanır" varsayımı bu çift için güvenilir değil.</p></div>
 
@@ -972,9 +1313,9 @@ async function pageNews(v, tab) {
 async function pageImpact(v) {
   v.innerHTML = `<div class="toolbar"><input class="field" id="i-sym" placeholder="Hisse filtresi (boş = tüm borsa)" style="width:230px"><button class="btn" id="i-go">Uygula</button><span class="muted small" id="i-span"></span></div>
     <div class="stats" id="i-labels">${'<div class="stat"><div class="skeleton" style="height:48px"></div></div>'.repeat(3)}</div>
-    <div class="grid g-hero" style="margin-top:16px;align-items:start">
+    <div class="grid g-hero" style="margin-top:16px">
       <div class="card"><div class="card-head"><h2>Bildirim türüne göre 3 günlük tepki</h2><span class="hint">Endekse göre ortalama, olumlu vs olumsuz</span></div><div id="i-chart-wrap" style="height:460px"><canvas id="i-chart"></canvas></div></div>
-      <div class="card"><div class="card-head"><h2>Yıllara göre</h2><span class="hint">3 günlük ortalama tepki</span></div><div style="height:220px"><canvas id="i-year"></canvas></div>
+      <div class="card col"><div class="card-head"><h2>Yıllara göre</h2><span class="hint">3 günlük ortalama tepki</span></div><div class="chart-fill" style="min-height:220px"><canvas id="i-year"></canvas></div>
         <p class="note" style="margin:12px 0 0">Her nokta o yıl Grok'un olumlu (yeşil) ya da olumsuz (kırmızı) bulduğu bildirimlerden sonraki 3 işlem gününde hissenin BIST 100'e göre ortalama getirisi.</p></div>
     </div>
     <div class="card" style="margin-top:16px"><div class="card-head"><h2>Konuya göre: tepki ve sonrası</h2><span class="hint">Tüm borsa · haftalık güncellenir</span></div><div id="i-topics">${skel(200)}</div></div>
@@ -1011,8 +1352,8 @@ async function pageImpact(v) {
       options: { maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { boxWidth: 8, boxHeight: 8, color: '#a3a29d' } }, tooltip: { ...tooltip, displayColors: true, callbacks: { label: (c) => `${c.dataset.label}: ${pct(c.parsed.y / 100, 2)}` } } },
         scales: { x: { grid: { display: false } }, y: { position: 'right', ticks: { callback: (x) => `${x}%` }, grid: { color: (c) => (c.tick.value === 0 ? 'rgba(255,255,255,.25)' : 'rgba(255,255,255,.04)') } } } } });
     const cell = (r) => (r ? `<td class="num ${dirCls(r.car_3d)}">${pct(Number(r.car_3d), 2)}</td><td class="num muted">${num(r.n, 0)}</td>` : '<td class="muted">–</td><td></td>');
-    $('#i-table').innerHTML = `<table class="tbl"><thead><tr><th>Bildirim türü</th><th>Olumlu → 3g</th><th>n</th><th>Olumsuz → 3g</th><th>n</th><th>Nötr → 3g</th><th>n</th></tr></thead><tbody>
-      ${Object.keys(types).sort((a, b) => (EVENT[a] || a).localeCompare(EVENT[b] || b, 'tr')).map((t) => `<tr><td>${esc(EVENT[t] || t)}</td>${cell(types[t].positive)}${cell(types[t].negative)}${cell(types[t].neutral)}</tr>`).join('')}</tbody></table>
+    $('#i-table').innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Bildirim türü</th><th>Olumlu → 3g</th><th>n</th><th>Olumsuz → 3g</th><th>n</th><th>Nötr → 3g</th><th>n</th></tr></thead><tbody>
+      ${Object.keys(types).sort((a, b) => (EVENT[a] || a).localeCompare(EVENT[b] || b, 'tr')).map((t) => `<tr><td>${esc(EVENT[t] || t)}</td>${cell(types[t].positive)}${cell(types[t].negative)}${cell(types[t].neutral)}</tr>`).join('')}</tbody></table></div>
       <p class="note" style="margin:10px 0 0">Tepki: bildirimin piyasaya yansıdığı ilk günden önceki kapanıştan itibaren, hissenin BIST 100'e göre getirisi. Ortalama değerler aykırı olaylardan etkilenebilir.</p>`;
   };
   $('#i-go').onclick = load;
@@ -1025,27 +1366,26 @@ async function loadTopics() {
   const box = $('#i-topics');
   let d;
   try { d = await api('/kap-topics'); } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
-  if (!d.available || !d.rows?.length) { box.innerHTML = '<div class="empty">Konu çalışması henüz üretilmedi (haftalık pipeline görevi: kap_topics).</div>'; return; }
+  if (!d.available || !d.rows?.length) { box.innerHTML = `<div class="empty">Konu çalışması henüz üretilmedi${isOwner() ? ' (haftalık pipeline görevi: kap_topics)' : ''}.</div>`; return; }
   const rows = d.rows.filter((r) => r.label === null).sort((a, b) => Math.abs(b.t_drift20) + Math.abs(b.t_reaction) / 2 - Math.abs(a.t_drift20) - Math.abs(a.t_reaction) / 2);
   const t = (v) => `<span class="muted small">t ${num(v, 1)}</span>`;
-  box.innerHTML = `<table class="tbl"><thead><tr><th>Konu</th><th>n</th><th>Olay günü</th><th>Sonraki 5 gün</th><th>Sonraki 20 gün</th><th>Tutarlılık</th><th>Okuma</th></tr></thead><tbody>
+  box.innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Konu</th><th>n</th><th>Olay günü</th><th>Sonraki 5 gün</th><th>Sonraki 20 gün</th><th>Tutarlılık</th><th>Okuma</th></tr></thead><tbody>
     ${rows.map((r) => `<tr><td>${esc(r.topic)}</td><td class="num muted">${num(r.n, 0)}</td>
       <td class="num ${dirCls(r.reaction)}">${pct(r.reaction, 2)} ${t(r.t_reaction)}</td><td class="num ${dirCls(r.drift5)}">${pct(r.drift5, 2)}</td>
       <td class="num ${dirCls(r.drift20)}">${pct(r.drift20, 2)} ${t(r.t_drift20)}</td>
       <td class="num muted" title="20 günlük etkinin ortalamayla aynı yönde olduğu yıl sayısı">${r.years_same_sign_20}/${r.years} yıl</td>
-      <td><span class="pill ${VERDICT_CLS[r.verdict] || ''}">${esc(r.verdict)}</span></td></tr>`).join('')}</tbody></table>
+      <td><span class="pill ${VERDICT_CLS[r.verdict] || ''}">${esc(r.verdict)}</span></td></tr>`).join('')}</tbody></table></div>
     <p class="note" style="margin:10px 0 0">${esc(d.method || '')} Dönem ${d.period ? `${fdate(d.period[0])} – ${fdate(d.period[1])}` : '–'}.
       "Sonrasında" sütunları, haberi yayımlandıktan sonra gören birinin hâlâ yakalayabileceği farkı gösterir; |t| 2,5'in altı rastlantıdan ayırt edilemez.
       İşlem maliyeti dahil değildir; yatırım tavsiyesi değildir.</p>`;
 }
 
 async function pageNewsFeed(v) {
-  v.innerHTML = `<div class="page-head"><div><h1>KAP bildirimleri</h1><div class="sub">Gerçek zamanlı bildirimler ve Grok duygu analizi</div></div></div>
-    <div class="toolbar"><div class="seg" id="n-label"><button data-l="" class="on">Tümü</button><button data-l="positive">Olumlu</button>
+  v.innerHTML = `<div class="toolbar"><div class="seg" id="n-label"><button data-l="" class="on">Tümü</button><button data-l="positive">Olumlu</button>
       <button data-l="negative">Olumsuz</button><button data-l="neutral">Nötr</button></div>
       <input class="field" id="n-sym" placeholder="Sembol" style="width:110px"><input class="field" id="n-q" placeholder="Metinde ara" style="flex:1;min-width:160px">
       <span class="muted small" id="n-total"></span></div>
-    <div class="card"><div id="n-list">${skel(400)}</div><div style="text-align:center;margin-top:12px"><button class="btn" id="n-more">Daha fazla</button></div></div>`;
+    <div class="card"><div id="n-list" class="news-cols">${skel(400)}</div><div style="text-align:center;margin-top:12px"><button class="btn" id="n-more">Daha fazla</button></div></div>`;
   let offset = 0, label = '';
   const load = async (reset) => {
     if (reset) { offset = 0; $('#n-list').innerHTML = skel(400); }
@@ -1074,8 +1414,8 @@ async function pageSignals(v) {
     <div class="toolbar"><div class="seg" id="s-dir"><button data-d="directional" class="on">Yön bildirenler</button><button data-d="bullish">▲ Yükseliş</button><button data-d="bearish">▼ Düşüş</button><button data-d="neutral">• Kararsız</button></div>
       <div class="seg" id="s-str"><button data-s="0">Hepsi</button><button data-s="0.5" class="on">Güçlü</button><button data-s="0.8">Çok güçlü</button></div>
       <input class="field" type="date" id="s-date"></div>
-    <div class="grid g-hero" style="align-items:start"><div class="card"><div class="card-head"><h2>Sinyaller</h2><span class="hint" id="s-count"></span></div><div id="s-list">${skel(420)}</div></div>
-      <div class="card sticky"><div class="card-head"><h2>Dağılım</h2><span class="hint">Formasyon türüne göre</span></div><div style="height:340px"><canvas id="s-chart"></canvas></div></div></div>`;
+    <div class="grid g-hero"><div class="card follow tall"><div class="card-head"><h2>Sinyaller</h2><span class="hint" id="s-count"></span></div><div id="s-list" class="fill-scroll">${skel(420)}</div></div>
+      <div class="card col"><div class="card-head"><h2>Dağılım</h2><span class="hint">Formasyon türüne göre</span></div><div class="chart-fill" style="min-height:340px"><canvas id="s-chart"></canvas></div></div></div>`;
   let dir = 'directional', str = '0.5', shown = 30;
   const load = async () => {
     const p = new URLSearchParams({ limit: 200, min_strength: str });
@@ -1085,7 +1425,7 @@ async function pageSignals(v) {
     if (dir === 'directional') { r.items = r.items.filter((x) => x.direction !== 'neutral'); r.summary = r.summary.filter((x) => x.direction !== 'neutral'); }
     if (!$('#s-date').value && r.items[0]) $('#s-date').value = r.items[0].trade_date;
     $('#s-count').textContent = `${num(r.items.length, 0)} sinyal`;
-    $('#s-list').innerHTML = r.items.length ? `<div class="rows">${r.items.slice(0, shown).map((x) => {
+    $('#s-list').innerHTML = r.items.length ? `<div class="rows cols-2 wide">${r.items.slice(0, shown).map((x) => {
       const [name] = PATTERN[x.pattern] || [x.pattern]; const [dl, dc, da] = DIR[x.direction] || DIR.neutral;
       return `<a class="row" href="#/hisse/${esc(x.symbol)}"><span class="signal" style="padding:0;border:0"><span class="ic ${dc}">${da}</span></span>
         <span class="sym">${esc(x.symbol)}</span><span style="flex:1;min-width:0">${esc(name)}<div class="muted small">${esc(patternDetail(x))}</div></span>
@@ -1138,7 +1478,7 @@ function pageAnalyze(v) {
 async function pageSystem(v) {
   v.innerHTML = `<div class="page-head"><div><h1>Sistem</h1><div class="sub">Veri akışı, veri kalitesi ve model başarımı</div></div></div>
     <div class="grid g-2"><div class="card"><div class="card-head"><h2>Model başarımı</h2><span class="hint">MLflow</span></div><div id="y-eval">${skel(200)}</div></div>
-      <div class="card"><div class="card-head"><h2>Son veri güncellemeleri</h2></div><div id="y-runs">${skel(200)}</div></div></div>
+      <div class="card follow low"><div class="card-head"><h2>Son veri güncellemeleri</h2></div><div id="y-runs" class="fill-scroll">${skel(200)}</div></div></div>
     <div class="card" style="margin-top:16px"><div class="card-head"><h2>Veri kalitesi kontrolleri</h2><span class="hint">Hatalı veri yüklenmeden durdurulur</span></div><div id="y-dq">${skel(240)}</div></div>
     <div id="y-share"></div>`;
   const r = await api('/pipeline');
@@ -1169,23 +1509,35 @@ async function pageSystem(v) {
 
   const latest = {};
   r.data_quality.forEach((d) => { if (!latest[d.dataset]) latest[d.dataset] = d; });
-  $('#y-dq').innerHTML = Object.values(latest).length ? `<div class="grid g-2">${Object.values(latest).map((d) => `<div>
+  const one = Object.values(latest).length === 1;      // a single dataset lays its checks out in two columns instead of leaving half the card empty
+  $('#y-dq').innerHTML = Object.values(latest).length ? `<div class="grid ${one ? '' : 'g-2'}">${Object.values(latest).map((d) => `<div>
       <div style="display:flex;justify-content:space-between;margin-bottom:6px"><b>${d.dataset === 'market' ? 'Piyasa verisi' : 'KAP bildirimleri'}</b>
       <span class="muted small">${fdate(d.window_start)} – ${fdate(d.window_end)} · ${num(d.rows_checked, 0)} kayıt</span></div>
-      ${d.checks.map((c) => {
+      <div class="${one ? 'cols-2' : ''}">${d.checks.map((c) => {
         const [name, desc] = CHECK[c.name] || [c.name, ''];
         const st = c.passed ? 'ok' : c.severity === 'error' ? 'fail' : 'warn';
         const val = typeof c.value === 'number' && c.value > 0 && c.value < 1 ? `%${num(c.value * 100, 2)}` : num(c.value, 0);
         return `<div class="check"><span class="ci ${st}">${st === 'ok' ? '✓' : st === 'warn' ? '!' : '✕'}</span>
           <span style="flex:1">${esc(name)}${desc ? `<div class="muted small">${esc(desc)}</div>` : ''}</span><span class="muted small num">${c.passed && !c.value ? '' : val}</span></div>`;
-      }).join('')}</div>`).join('')}</div>` : '<div class="empty">Henüz kalite raporu yok</div>';
+      }).join('')}</div></div>`).join('')}</div>` : '<div class="empty">Henüz kalite raporu yok</div>';
   if (window.renderSharing && document.getElementById('y-share')) window.renderSharing($('#y-share'));     // the owner's view of who the app is shared with
 }
 
 // ------------------------------------------------------------------ search
+// SYMBOLS is the selected market's own list (the symbol pickers of the lab and the paper portfolio
+// read it): stocks or coins only. Gold, FX and the indices are in SEARCH_EXTRA, never in here.
 let SYMBOLS = [];
-async function loadSymbols() {
-  try { SYMBOLS = await api(`/symbols?market=${MARKET}`); } catch { SYMBOLS = []; }
+const SYMBOLS_OF = {};                     // market -> its list, kept for the search across markets
+let symbolsLoading = Promise.resolve();    // settles when the selected market's list is in
+function loadSymbols() {
+  const market = MARKET;
+  symbolsLoading = (async () => {
+    let list = [];
+    try { list = await api(`/symbols?market=${market}`); } catch { list = []; }
+    SYMBOLS_OF[market] = list;
+    if (market === MARKET) SYMBOLS = list;
+  })();
+  return symbolsLoading;
 }
 // The market selector: which symbols the search knows, which pages the sidebar offers.
 function applyMarket() {
@@ -1197,6 +1549,7 @@ function applyMarket() {
   const asset = document.querySelector('.sidebar nav a[data-route="hisse"] span');
   if (asset) asset.textContent = m.asset;
   $('#search').placeholder = m.search;
+  fitSearchHint();                                      // shortened when the box is too narrow for it
   document.title = `FinSent · ${m.long}`;
 }
 async function setMarket(m, navigate = true) {
@@ -1208,28 +1561,168 @@ async function setMarket(m, navigate = true) {
   if (!navigate) return;
   if (location.hash === '#/piyasa') route(); else location.hash = '#/piyasa';
 }
-async function initSearch() {
-  await loadSymbols();
+// What is typed is compared without case and without Turkish marks: "altın", "ALTIN" and "altin" are
+// one word, "gümüş" finds GUMUS, "is bankasi" finds İŞ BANKASI.
+const foldTr = (s) => String(s ?? '').toLocaleLowerCase('tr').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ı/g, 'i');
+// Gold, silver, FX and the indices: found in every market, by what people call them (`keys`: folded words).
+// `needs` names what must be loaded for the row to lead somewhere: the metals page's own list, or a market with data.
+const SEARCH_EXTRA = [
+  { symbol: 'ALTIN', title: 'Gram altın (TL)', kind: 'Maden', keys: 'altin gram altin gold has altin xau sari' },
+  { symbol: 'XAUUSD', title: 'Ons altın (USD)', kind: 'Maden', keys: 'altin ons altin ons gold xau' },
+  { symbol: 'GUMUS', title: 'Gram gümüş (TL)', kind: 'Maden', keys: 'gumus gram gumus silver xag' },
+  { symbol: 'XAGUSD', title: 'Ons gümüş (USD)', kind: 'Maden', keys: 'gumus ons gumus ons silver xag' },
+  { symbol: 'PLATIN', title: 'Gram platin (TL)', kind: 'Maden', keys: 'platin gram platin platinum xpt', needs: 'metals' },
+  { symbol: 'XPTUSD', title: 'Platin ons (USD)', kind: 'Maden', keys: 'platin ons platin ons platinum xpt', needs: 'metals' },
+  { symbol: 'PALADYUM', title: 'Gram paladyum (TL)', kind: 'Maden', keys: 'paladyum gram paladyum palladium xpd', needs: 'metals' },
+  { symbol: 'XPDUSD', title: 'Paladyum ons (USD)', kind: 'Maden', keys: 'paladyum ons paladyum ons palladium xpd', needs: 'metals' },
+  { symbol: 'USDTRY', title: 'Dolar / TL', kind: 'Döviz', keys: 'usd dolar dollar kur doviz usdtl amerikan dolari' },
+  { symbol: 'EURTRY', title: 'Euro / TL', kind: 'Döviz', keys: 'eur euro avro kur doviz eurtl' },
+  { symbol: 'XU100', title: 'BIST 100 endeksi', kind: 'Endeks', keys: 'bist100 bist 100 endeks xu100 borsa istanbul' },
+  { symbol: 'SPX', title: 'S&P 500 endeksi', kind: 'Endeks', keys: 'sp500 s&p 500 endeks spx amerika', needs: 'us' },
+  { symbol: 'BTCUSDT', title: 'Bitcoin', kind: 'Kripto', keys: 'btc bitcoin kripto', needs: 'crypto' },
+  { symbol: 'ETHUSDT', title: 'Ethereum', kind: 'Kripto', keys: 'eth ethereum ether kripto', needs: 'crypto' },
+];
+// Pages, offered when their name is typed.
+const SEARCH_PAGES = [
+  { href: '#/madenler', title: 'Kıymetli madenler', keys: 'maden madenler kiymetli madenler degerli madenler altin gumus platin paladyum ceyrek sarrafiye emtia' },
+  { href: '#/piyasa', title: 'Piyasa', keys: 'piyasa ana sayfa ozet borsa' },
+  { href: '#/bildirimler', title: 'KAP bildirimleri', keys: 'kap bildirim bildirimler haber haberler' },
+  { href: '#/sinyaller', title: 'Teknik sinyaller', keys: 'sinyal sinyaller teknik formasyon' },
+  { href: '#/model', title: 'Model sepeti', keys: 'model sepet sepeti siralama' },
+  { href: '#/takas', title: 'Takas', keys: 'takas saklama kimde' },
+  { href: '#/akd', title: 'Aracı kurum dağılımı (AKD)', keys: 'akd araci kurum dagilimi kim aldi kim satti' },
+  { href: '#/fonlar', title: 'Fonlar', keys: 'fon fonlar yatirim fonu tefas' },
+  { href: '#/tarama', title: 'Tarama', keys: 'tarama olcu olculer' },
+  { href: '#/strateji', title: 'Strateji laboratuvarı', keys: 'strateji stratejiler backtest geri test laboratuvar' },
+  { href: '#/portfoy', title: 'Sanal portföy', keys: 'portfoy portfolyo sanal portfoy cuzdan' },
+  { href: '#/analiz', title: 'Analiz', keys: 'analiz metin duygu' },
+  { href: '#/sistem', title: 'Sistem', keys: 'sistem veri kalitesi paylasim' },
+];
+// How well a row answers the folded query: 0 the symbol itself, 1 one of its names, 2 the symbol's
+// start, 3 a name's start, 4 a word of the title's start, 5 inside the title; -1 not at all.
+function searchScore(q, sym, title, keys) {
+  if (sym === q) return 0;
+  if (keys && keys.split(' ').includes(q)) return 1;
+  if (sym.startsWith(q)) return 2;
+  if (keys && ` ${keys}`.includes(` ${q}`)) return 3;
+  if (` ${title}`.includes(` ${q}`)) return 4;
+  return q.length > 1 && title.includes(q) ? 5 : -1;
+}
+// Rows that answer equally well: gold, FX and the indices first (`weight` is set high for them), then the more traded
+// stock. "is bankasi" is in the name of three shares; the one people mean is the one that trades.
+const searchOrder = (a, b) => a[0] - b[0] || (b[1].weight || 0) - (a[1].weight || 0);
+const SEARCH_PINNED = Number.MAX_VALUE;
+// Where the results box sits (viewport x and width). It is as wide as its rows need (`want`), not as narrow as the
+// input happens to be on a phone or beside the assistant, and it stays inside the top bar, `edge` in from each side.
+function searchBox(inputLeft, inputWidth, barLeft, barRight, want = 420, edge = 12) {
+  const lo = barLeft + edge, hi = barRight - edge;
+  const width = Math.max(Math.min(Math.max(inputWidth, want), hi - lo), 0);
+  return { left: Math.max(lo, Math.min(inputLeft, hi - width)), width };
+}
+// The hint in the box, by the room it has: the full one with examples, the one without them, or one word.
+// `measure(text)` is a text's width in the box's own font.
+function searchHint(full, room, measure) {
+  const short = `${full.split('…')[0]}…`;
+  return [full, short].find((t) => measure(t) <= room) || 'Ara…';
+}
+let fitSearchHint = () => {};      // set by initSearch: the box knows its own width and font
+function initSearch() {
+  loadSymbols();
   const input = $('#search'), box = $('#search-results');
-  let hl = 0, hits = [];
-  const render = () => {
-    box.innerHTML = hits.map((s, i) => `<a href="#/hisse/${esc(s.symbol)}" class="${i === hl ? 'hl' : ''}"><span><b>${esc(s.symbol)}</b>
-      <span class="muted small"> ${esc(cleanTitle(s.title))}</span></span><span class="num ${dirCls(s.pct_change)}">${px(s.close)}</span></a>`).join('');
-    box.classList.toggle('open', hits.length > 0);
+  const MAX = 10;
+  let hl = 0, hits = [], have = null, asked = false, liveInst = null;
+  // the box under a narrow input: placed by the top bar's width (searchBox)
+  const place = () => {
+    const bar = input.closest('.topbar')?.getBoundingClientRect(), host = box.parentElement.getBoundingClientRect();
+    if (!bar || !host.width) return;
+    const at = searchBox(host.left, host.width, Math.max(bar.left, 0), Math.min(bar.right, document.documentElement.clientWidth));
+    box.style.left = `${at.left - host.left}px`;
+    box.style.width = `${at.width}px`;
   };
-  input.oninput = () => {
-    const q = input.value.trim().toUpperCase(); hl = 0;
-    hits = q ? SYMBOLS.filter((s) => s.symbol.startsWith(q) || (s.title || '').toUpperCase().includes(q)).slice(0, 8) : [];
+  const ruler = document.createElement('canvas').getContext('2d');
+  const hint = fitSearchHint = () => {
+    const cs = getComputedStyle(input);
+    if (!ruler || !input.clientWidth) return;
+    ruler.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    const room = input.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    input.placeholder = searchHint(MARKETS[MARKET].search, room, (t) => ruler.measureText(t).width + 2);
+  };
+  if (window.ResizeObserver) new ResizeObserver(() => { hint(); if (box.classList.contains('open')) place(); }).observe(input);
+  document.fonts?.ready.then(hint).catch(() => {});      // the page's own font arrives after the first measure
+  hint();
+  // The other two markets' lists and what the metals page has: asked for once, when the box is first used.
+  const widen = () => {
+    if (asked) return;
+    asked = true;
+    Object.keys(MARKETS).filter((k) => !SYMBOLS_OF[k]).forEach((k) => api(`/symbols?market=${k}`).then((list) => { SYMBOLS_OF[k] ||= list; find(); }).catch(() => {}));
+    api('/metals').then((d) => { have = Object.fromEntries((d.symbols || []).map((s) => [s.symbol, s])); find(); }).catch(() => {});
+    // the price of the moment for gold, FX and the indices, as the pages show it (one small answer, shared with them)
+    Live.once('instrument').then((a) => { liveInst = a; find(); });
+  };
+  // A row's price as the page it opens shows it: the live row when its bar is of a later day than the daily close
+  // (of the same day for a coin), from the answers the pages already hold. No request is made for this.
+  const fresh = (market, symbol, day, close, change) => {
+    const a = market === 'instrument' ? Live.held('instrument') || liveInst : Live.held(market);
+    const q = Live.of(a, symbol, day, market === 'crypto');
+    return q ? { close: q.price, pct_change: Live.change(q) } : { close, pct_change: change };
+  };
+  const find = () => {
+    const q = foldTr(input.value.trim());
+    hits = [];
+    if (q) {
+      const seen = new Set(), found = [];
+      const add = (score, row) => { if (score >= 0 && !seen.has(row.key)) { seen.add(row.key); found.push([score, row]); } };
+      for (const s of SEARCH_EXTRA) {
+        // a row that would lead to an empty page is not offered: platinum before its history is loaded, a market with no data
+        if (s.needs === 'metals' ? have && !have[s.symbol] : s.needs && SYMBOLS_OF[s.needs] && !SYMBOLS_OF[s.needs].length) continue;
+        const m = have?.[s.symbol], w = !m && s.needs && s.needs !== 'metals' ? (SYMBOLS_OF[s.needs] || []).find((x) => x.symbol === s.symbol) : null;
+        const p = m ? fresh('instrument', s.symbol, m.as_of, m.close, m.change_1d) : w ? fresh(s.needs, s.symbol, w.trade_date, w.close, w.pct_change) : {};
+        add(searchScore(q, foldTr(s.symbol), foldTr(s.title), s.keys), { key: s.symbol, href: `#/hisse/${s.symbol}`, symbol: s.symbol, title: s.title, tag: s.kind,
+          weight: SEARCH_PINNED, dec: m ? instDec(s.symbol, p.close) : null, ...p });
+      }
+      for (const p of SEARCH_PAGES) {
+        const n = searchScore(q, '\u0000', foldTr(p.title), p.keys);
+        add(n < 0 ? n : n + 0.5, { key: p.href, href: p.href, symbol: p.title, title: '', tag: 'Sayfa' });
+      }
+      for (const market of [MARKET, ...Object.keys(MARKETS).filter((k) => k !== MARKET)]) {
+        for (const s of (market === MARKET ? SYMBOLS : SYMBOLS_OF[market]) || []) {
+          const n = searchScore(q, foldTr(s.symbol), foldTr(s.title), '');
+          // a hit in another market counts a little less than the same kind of hit in the selected one
+          if (n < 0) continue;
+          add(n + (market === MARKET ? 0 : 0.3), { key: s.symbol, href: `#/hisse/${s.symbol}`, symbol: s.symbol, title: cleanTitle(s.title), tag: market === MARKET ? '' : MARKETS[market].name,
+            weight: Number(s.volume_try) || 0, ...fresh(market, s.symbol, s.trade_date, s.close, s.pct_change) });
+        }
+      }
+      hits = found.sort(searchOrder).slice(0, MAX).map(([, row]) => row);
+    }
+    hl = Math.min(hl, Math.max(0, hits.length - 1));
     render();
   };
+  const render = () => {
+    const q = input.value.trim();
+    box.innerHTML = hits.length ? hits.map((s, i) => `<a href="${esc(s.href)}" class="${i === hl ? 'hl' : ''}"><span class="sr-name"><b>${esc(s.symbol)}</b>${
+      s.title ? `<span class="muted small">${esc(s.title)}</span>` : ''}</span><span class="sr-side">${s.tag ? `<span class="pill">${esc(s.tag)}</span>` : ''}${
+      s.close === null || s.close === undefined ? '' : `<span class="num ${dirCls(s.pct_change)}">${s.dec ? num(s.close, s.dec) : px(s.close)}</span>`}</span></a>`).join('')
+      : (q ? `<div class="sr-none">“${esc(q)}” için sonuç yok</div>` : '');
+    box.classList.toggle('open', hits.length > 0 || !!q);
+    if (box.classList.contains('open')) place();
+    box.querySelector('a.hl')?.scrollIntoView({ block: 'nearest' });
+  };
+  const close = () => { input.value = ''; hits = []; render(); };
+  input.onfocus = widen;
+  input.oninput = () => { widen(); hl = 0; find(); };
   input.onkeydown = (e) => {
     if (e.key === 'ArrowDown') { hl = Math.min(hl + 1, hits.length - 1); render(); e.preventDefault(); }
     if (e.key === 'ArrowUp') { hl = Math.max(hl - 1, 0); render(); e.preventDefault(); }
-    if (e.key === 'Enter') { const s = hits[hl]?.symbol || input.value.trim().toUpperCase(); if (s) { location.hash = `#/hisse/${s}`; input.value = ''; hits = []; render(); input.blur(); } }
-    if (e.key === 'Escape') { hits = []; render(); input.blur(); }
+    if (e.key === 'Enter') {
+      const q = input.value.trim();
+      if (hits[hl]) { location.hash = hits[hl].href; close(); input.blur(); }
+      else if (q) toast(`“${q}” için sonuç bulunamadı`);       // nothing to open: stay where we are
+    }
+    if (e.key === 'Escape') { close(); input.blur(); }
   };
-  document.addEventListener('click', (e) => { if (!e.target.closest('.search')) { hits = []; render(); } });
-  box.onclick = () => { input.value = ''; hits = []; render(); };
+  document.addEventListener('click', (e) => { if (!e.target.closest('.search')) { hits = []; box.classList.remove('open'); } });
+  box.onclick = (e) => { if (e.target.closest('a')) close(); };
 }
 
 // ------------------------------------------------------------------ router
@@ -1237,6 +1730,7 @@ const ROUTES = { piyasa: pageMarket, hisse: pageStock, cift: (v, a) => pagePair(
   strateji: (v, a) => window.pageLab(v, a), stratejiler: (v) => window.pageStrategies(v),
   portfoy: (v, a) => window.pagePaper(v, a),
   model: (v) => window.pageModel(v), takas: (v, a) => window.pageTakas(v, a), akd: (v, a) => window.pageAkd(v, a), fonlar: (v, a) => window.pageFunds(v, a),
+  madenler: (v) => window.pageMetals(v),
   tarama: (v) => window.pageScan(v) };
 async function route() {
   const [, name = 'piyasa', arg] = location.hash.split('/');
@@ -1246,6 +1740,7 @@ async function route() {
   // on a phone the menu is one scrolling row at the bottom: keep the page being shown in sight
   if (window.matchMedia('(max-width: 900px)').matches) document.querySelector('.sidebar nav a.active')?.scrollIntoView({ block: 'nearest', inline: 'center' });
   if (window.__pageCleanup) { try { window.__pageCleanup(); } catch { /* ignore */ } window.__pageCleanup = null; }
+  Live.reset();                                         // the page that watched live prices is gone
   if (lw && name !== 'hisse') { lw.remove(); lw = null; }
   if (name !== 'hisse') { window.__stock = null; window.__chartRefs = null; }
   const v = $('#view');
@@ -1263,7 +1758,8 @@ const scriptsReady = new Promise((done) => (document.readyState === 'loading'
 (async function boot() {
   try {
     const h = await api('/health');
-    $('#llm-status').innerHTML = `<span class="dot"></span>Sistem çalışıyor<br><b>${h.llm_provider === 'xai' ? 'Grok' : h.llm_provider === 'anthropic' ? 'Claude' : 'Sözlük'}</b> ${h.llm_provider !== 'lexicon' ? esc(h.llm) : ''}`;
+    // which engine writes the AI texts, said plainly: the assistant's name in the panel is a joke, this line is not
+    $('#llm-status').innerHTML = `<span class="dot"></span>Sistem çalışıyor<br>${h.llm_provider === 'lexicon' ? 'Yapay zekâ kapalı (sözlük)' : `Yapay zekâ: <b>${esc(h.llm)}</b>`}`;
   } catch { $('#llm-status').textContent = 'API erişilemiyor'; }
   await scriptsReady;
   if (window.initShare) await window.initShare();     // who is signed in (a shared copy), feedback, notices
@@ -1271,4 +1767,5 @@ const scriptsReady = new Promise((done) => (document.readyState === 'loading'
   $$('#market-seg button').forEach((b) => (b.onclick = () => setMarket(b.dataset.m)));
   initSearch();
   route();
+  Brand.start();                                      // after the first page began: the market page brings the mark's data itself
 })();

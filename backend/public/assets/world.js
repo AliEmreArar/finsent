@@ -22,57 +22,75 @@
     v.innerHTML = `
       <div class="page-head"><div><h1>${esc(M.long)}</h1><div class="sub">${esc(SOURCE[market])}</div></div></div>
       <div class="grid g-hero">
-        <div class="card reveal"><div class="card-head"><h2><a href="#/hisse/${M.benchmark}">${esc(M.benchName)}</a></h2><div class="seg" id="w-range">
+        <div class="card reveal col"><div class="card-head"><h2><a href="#/hisse/${M.benchmark}">${esc(M.benchName)}</a></h2><div class="seg" id="w-range">
           <button data-d="30">1A</button><button data-d="90" class="on">3A</button><button data-d="365">1Y</button></div></div>
           <div class="hero-value num" id="w-val">–</div><div class="hero-meta" id="w-meta"></div><div id="w-breadth"></div>
-          <div style="height:190px;margin-top:14px"><canvas id="w-chart"></canvas></div></div>
-        <div class="card reveal" style="animation-delay:.05s"><div class="card-head"><h2>Piyasanın durumu</h2><span class="hint" id="w-asof"></span></div>
-          <div id="w-state">${skel(210)}</div></div>
+          <div class="chart-fill" style="margin-top:14px;min-height:160px"><canvas id="w-chart"></canvas></div></div>
+        <div class="card reveal col" style="animation-delay:.05s"><div class="card-head"><h2>Piyasanın durumu</h2><span class="hint" id="w-asof"></span></div>
+          <div id="w-state" class="col grow">${skel(210)}</div></div>
       </div>
       <div class="grid g-3" style="margin-top:16px">
-        <div class="card reveal" style="animation-delay:.1s"><div class="card-head"><h2>En çok yükselenler</h2></div><div id="w-gain">${skel(200)}</div></div>
-        <div class="card reveal" style="animation-delay:.14s"><div class="card-head"><h2>En çok düşenler</h2></div><div id="w-lose">${skel(200)}</div></div>
-        <div class="card reveal" style="animation-delay:.18s"><div class="card-head"><h2>En çok işlem görenler</h2></div><div id="w-act">${skel(200)}</div></div>
+        <div class="card reveal" style="animation-delay:.1s"><div class="card-head"><h2>En çok yükselenler</h2><span class="hint w-live"></span></div><div id="w-gain">${skel(200)}</div></div>
+        <div class="card reveal" style="animation-delay:.14s"><div class="card-head"><h2>En çok düşenler</h2><span class="hint w-live"></span></div><div id="w-lose">${skel(200)}</div></div>
+        <div class="card reveal" style="animation-delay:.18s"><div class="card-head"><h2>En çok işlem görenler</h2><span class="hint w-live"></span></div><div id="w-act">${skel(200)}</div></div>
       </div>
       <div class="card reveal" style="margin-top:16px;animation-delay:.22s"><div class="card-head" style="flex-wrap:wrap"><h2 id="w-all">Tümü</h2>
+        <span class="hint w-live" style="margin-left:auto"></span>
         <input class="field" id="w-filter" placeholder="Sembol ya da ad ile süz…" autocomplete="off" spellcheck="false" style="width:240px"></div>
         <div id="w-table">${skel(320)}</div>
         <p class="note" style="margin:12px 0 0">${esc(WHAT[market])} Yatırım tavsiyesi değildir.</p></div>`;
     let d;
-    try { d = await api(`/world/${market}`); } catch (e) { if (document.getElementById('w-table')) v.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
-    if (!document.getElementById('w-table')) return;       // the answer came after the user had left the page
+    const page = Live.page;
+    try { d = await api(`/world/${market}`); } catch (e) { if (page === Live.page && document.getElementById('w-table')) v.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    if (page !== Live.page || !document.getElementById('w-table')) return;       // the answer came after the user had left the page
     if (!d.as_of || !d.rows.length) {
       v.innerHTML = `<div class="page-head"><div><h1>${esc(M.long)}</h1></div></div><div class="card"><div class="empty">Bu piyasanın verisi henüz yüklenmedi.
         Veri akışı bir sonraki çalışmasında getirir; elle: <code>finsent world-update --market ${market}</code></div></div>`;
       return;
     }
-    $('#asof').textContent = `Son gün: ${fdate(d.as_of)}`;
+    // a crypto day never closes: live rows of the day of the last daily bar are already newer than it
+    const sameDay = market === 'crypto';
+    Live.header(market, d.as_of, `Son gün: ${fdate(d.as_of)}`, sameDay);
     $('#w-asof').textContent = `${fdate(d.as_of)} kapanışı`;
 
-    // benchmark
+    // benchmark: its last daily close, or its live row once the live prices are of a later day
     const series = d.benchmark.series || [];
-    const draw = (days) => {
-      const cut = series.slice(-Math.round(days * (market === 'crypto' ? 1 : 0.69)));
+    let days = 90, live = null, bench = null;          // live: the market's live answer while it is newer than the daily close; bench: the benchmark's row in it
+    const draw = () => {
+      const all = bench ? [...series.filter((r) => r.d < live.day), { d: live.day, v: bench.price }] : series;
+      const cut = all.slice(-Math.round(days * (market === 'crypto' ? 1 : 0.69)));
       lineChart('w-chart', cut.map((r) => fdate(r.d)), cut.map((r) => Number(r.v)), css('--accent'));
     };
-    if (series.length > 1) {
-      const last = Number(series.at(-1).v), prev = Number(series.at(-2).v);
+    const hero = () => {
+      if (series.length < 2) return;
+      const last = bench ? bench.price : Number(series.at(-1).v), prev = Number(series.at(-2).v);
       $('#w-val').textContent = `${market === 'crypto' ? '$' : ''}${num(last, 2)}`;
-      const b = d.breadth, tot = (b.up + b.down + b.flat) || 1;
-      $('#w-meta').innerHTML = `${chg(last / prev - 1)}<span class="muted small">${fdate(series.at(-1).d)} kapanışı · gösterilen ${NOUN[market].ofMany} işlem hacmi ${cashIn(b.value, 'USD')}</span>`;
+      let b = d.breadth;
+      if (live) {                                       // who is up and who is down, from the live rows
+        b = { up: 0, down: 0, flat: 0, value: d.breadth.value };
+        rows.filter((r) => !none(r.change_1d)).forEach((r) => { b[r.change_1d > 0 ? 'up' : r.change_1d < 0 ? 'down' : 'flat']++; });
+      }
+      const tot = (b.up + b.down + b.flat) || 1;
+      $('#w-meta').innerHTML = bench
+        ? `${chg(Live.change(bench))}<span class="pill acc">${Live.word(live)}</span><span class="muted small">${esc(Live.when(live))}</span>`
+        : `${chg(last / prev - 1)}<span class="muted small">${fdate(series.at(-1).d)} kapanışı · gösterilen ${NOUN[market].ofMany} işlem hacmi ${cashIn(b.value, 'USD')}</span>`;
       $('#w-breadth').innerHTML = `<div class="breadth"><span style="flex-grow:${b.up};background:var(--up)"></span>
         <span style="flex-grow:${b.flat};background:var(--neutral)"></span><span style="flex-grow:${b.down};background:var(--down)"></span></div>
         <div class="legend-row"><span><span class="sw" style="background:var(--up)"></span>${b.up} yükselen</span>
         <span><span class="sw" style="background:var(--neutral)"></span>${b.flat} değişmeyen</span>
-        <span><span class="sw" style="background:var(--down)"></span>${b.down} düşen</span><span class="muted">${num(b.up / tot * 100, 0)}% yükselişte</span></div>`;
-      draw(90);
+        <span><span class="sw" style="background:var(--down)"></span>${b.down} düşen</span><span class="muted">%${num(b.up / tot * 100, 0)} yükselişte${live ? ` · ${esc(Live.short(live))}` : ''}</span></div>`;
+    };
+    if (series.length > 1) {
       $$('#w-range button').forEach((btn) => (btn.onclick = () => {
-        $$('#w-range button').forEach((x) => x.classList.toggle('on', x === btn)); draw(Number(btn.dataset.d));
+        $$('#w-range button').forEach((x) => x.classList.toggle('on', x === btn)); days = Number(btn.dataset.d); draw();
       }));
     }
 
     // the state of the market, from the rows themselves
     const rows = d.rows;
+    rows.forEach((r) => { r.daily = { close: r.close, change_1d: r.change_1d, change_1w: r.change_1w, change_1m: r.change_1m, change_3m: r.change_3m, change_1y: r.change_1y }; });
+    hero();
+    if (series.length > 1) draw();
     const share = (key) => { const k = rows.filter((r) => r[key] !== null && r[key] !== undefined); return k.length ? k.filter((r) => r[key]).length / k.length : null; };
     const median = (key) => { const a = rows.map((r) => r[key]).filter((x) => !none(x)).sort((x, y) => x - y); return a.length ? a[Math.floor(a.length / 2)] : null; };
     const bar = (label, s, hint) => (s === null ? '' : `<div class="qbar" title="${esc(hint)}" style="grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) 46px"><span class="ql">${label}</span>
@@ -86,15 +104,30 @@
         ${rsi.length ? bar('RSI 70\'in üstünde (aşırı alım)', rsi.filter((r) => r.rsi_14 > 70).length / rsi.length, '14 günlük RSI') : ''}</div>
       <div class="note" style="margin:14px 0 6px">Ortanca ${NOUN[market].of} getirisi</div>
       <div class="stats" style="grid-template-columns:repeat(4,minmax(0,1fr))">${med('1 hafta', 'change_1w')}${med('1 ay', 'change_1m')}${med('3 ay', 'change_3m')}${med('1 yıl', 'change_1y')}</div>
-      <div class="chips" style="margin-top:14px"><a class="pill acc" href="#/tarama">Bu piyasada hangi ölçü işe yaradı? →</a>
+      <div class="chips push-down" style="padding-top:14px"><a class="pill acc" href="#/tarama">Bu piyasada hangi ölçü işe yaradı? →</a>
         <a class="pill" href="#/strateji">Strateji dene</a><a class="pill" href="#/portfoy">Sanal portföy</a></div>`;
 
     const movers = (list) => (list.length ? `<div class="rows">${list.map((r) => `<a class="row" href="#/hisse/${esc(r.symbol)}">
         <span class="sym">${esc(r.symbol)}</span><span class="name">${esc(r.title || '')}</span>
         <span class="px num">${px(r.close)}</span>${chg(r.pct_change)}</a>`).join('')}</div>` : '<div class="empty">Veri yok</div>');
-    $('#w-gain').innerHTML = movers(d.gainers);
-    $('#w-lose').innerHTML = movers(d.losers);
-    $('#w-act').innerHTML = movers(d.active);
+    // the movers of the daily close, or of the session in progress: the same rule either way (traded enough for the move to mean something)
+    const drawMovers = () => {
+      let g = d.gainers, l = d.losers, a = d.active;
+      if (live) {
+        const pick = (r) => ({ symbol: r.symbol, title: r.title, close: r.close, pct_change: r.change_1d });
+        const moved = rows.filter((r) => !none(r.change_1d));
+        const liquid = moved.filter((r) => (r.value ?? 0) >= d.min_value).sort((x, y) => y.change_1d - x.change_1d);
+        g = liquid.slice(0, 6).map(pick); l = liquid.slice(-6).reverse().map(pick);
+        a = moved.slice().sort((x, y) => (y.value ?? 0) - (x.value ?? 0)).slice(0, 6).map(pick);
+      }
+      $('#w-gain').innerHTML = movers(g);
+      $('#w-lose').innerHTML = movers(l);
+      $('#w-act').innerHTML = movers(a);
+      $$('.w-live').forEach((el) => { el.textContent = live ? Live.short(live) : ''; });
+      // a coin's live change is the last 24 hours' (what every exchange shows), not the UTC day's of the daily bars
+      if (live && market === 'crypto') { const el = $$('.w-live').at(-1); if (el) el.textContent += ' · gün sütunu: son 24 saat'; }
+    };
+    drawMovers();
 
     // every asset, sortable
     $('#w-all').textContent = `Tüm ${NOUN[market].many} (${rows.length})`;
@@ -110,9 +143,10 @@
         if (none(y) && typeof y !== 'string') return -1;
         return (typeof x === 'string' ? x.localeCompare(y) : x - y) * sort.dir;
       });
-      $('#w-table').innerHTML = `<div class="tbl-wrap" style="max-height:640px;overflow:auto"><table class="tbl wt"><tr>${COLS.map(([k, l, n]) =>
-        `<th data-k="${k}" style="cursor:pointer${n ? ';text-align:right' : ''}" title="Sıralamak için tıkla">${l}${sort.key === k ? (sort.dir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('')}</tr>
-        ${list.map((r) => `<tr style="cursor:pointer" onclick="location.hash='#/hisse/${esc(r.symbol)}'"><td><b>${esc(r.symbol)}</b></td><td class="muted">${esc((r.title || '').slice(0, 34))}</td>
+      // `wl`: the symbol column stays in sight while the table moves sideways; on a narrow page the name column (`c-name`) leaves
+      $('#w-table').innerHTML = `<div class="tbl-wrap scroll"><table class="tbl wt wl"><tr>${COLS.map(([k, l, n]) =>
+        `<th data-k="${k}"${k === 'title' ? ' class="c-name"' : ''} style="cursor:pointer;white-space:nowrap${n ? ';text-align:right' : ''}" title="Sıralamak için tıkla">${l}${sort.key === k ? (sort.dir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('')}</tr>
+        ${list.map((r) => `<tr style="cursor:pointer" onclick="location.hash='#/hisse/${esc(r.symbol)}'"><td><b>${esc(r.symbol)}</b></td><td class="muted c-name">${esc((r.title || '').slice(0, 34))}</td>
           <td class="num">${px(r.close)}</td>${ret(r.change_1d)}${ret(r.change_1w)}${ret(r.change_1m)}${ret(r.change_3m)}${ret(r.change_1y)}
           <td class="num">${num(r.rsi_14, 0)}</td><td class="num">${cashIn(r.value_30d, 'USD')}</td></tr>`).join('')}</table></div>
         ${list.length ? '' : '<div class="empty">Eşleşen yok</div>'}`;
@@ -124,6 +158,31 @@
     };
     $('#w-filter').oninput = table;
     table();
+
+    // Live prices over the daily rows: the price and the day's change come from the live row, the longer
+    // changes are carried on to the live price. Nothing happens while the live rows are not newer.
+    let seen = '';
+    Live.watch(market, (a) => {
+      if (!document.getElementById('w-table')) return;
+      const on = Live.newer(a, d.as_of, sameDay);
+      const key = on ? `${a.as_of}|${a.rows.length}` : '';
+      if (key === seen) return;
+      seen = key;
+      live = on ? a : null;
+      bench = on ? a.map[M.benchmark] || null : null;
+      rows.forEach((r) => {
+        const q = on ? a.map[r.symbol] : null, o = r.daily;
+        const k = q && o.close > 0 ? q.price / o.close : 1;
+        const adj = (x) => (none(x) ? x : (1 + x) * k - 1);
+        r.close = q ? q.price : o.close;
+        r.change_1d = q ? Live.change(q) : o.change_1d;
+        r.change_1w = adj(o.change_1w); r.change_1m = adj(o.change_1m); r.change_3m = adj(o.change_3m); r.change_1y = adj(o.change_1y);
+      });
+      hero();
+      if (series.length > 1) draw();
+      drawMovers();
+      table();
+    });
   };
 
   // ------------------------------------------------------------------ an asset's card (crypto / US): what replaces the BIST cards
@@ -183,7 +242,8 @@
     if (!document.getElementById('sc-body')) return;       // the answer came after the user had left the page
     const have = ORDER.filter((k) => d.available && d.markets && d.markets[k]);
     if (!have.length) {
-      $('#sc-body').innerHTML = '<div class="card"><div class="empty">Tarama henüz çalıştırılmadı (<code>python scripts/world_scan.py --save</code>).</div></div>';
+      // the command is the operator's: a guest is told only that the result is not there yet
+      $('#sc-body').innerHTML = `<div class="card"><div class="empty">Tarama henüz çalıştırılmadı${isOwner() ? ' (<code>python scripts/world_scan.py --save</code>)' : ': sonuçlar hazırlandığında burada görünür'}.</div></div>`;
       return;
     }
     const th = d.threshold_t || 3;

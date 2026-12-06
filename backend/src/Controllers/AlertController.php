@@ -19,6 +19,8 @@ final class AlertController
 {
     public const KINDS = ['price_above', 'price_below', 'rsi_above', 'rsi_below', 'change_above', 'change_below'];
     private const MAX_ACTIVE = 100;
+    /** The most each family of alert can carry: a price, an RSI level (it never passes 100), a day's move in percent. */
+    private const MAX_LEVEL = ['price' => 1e9, 'rsi' => 100.0, 'change' => 1000.0];
 
     /** @return array<string,mixed> */
     public static function create(string $symbol, string $kind, float $value, ?string $note = null): array
@@ -27,6 +29,10 @@ final class AlertController
         $symbol = Http::symbol($symbol);
         if (!in_array($kind, self::KINDS, true)) {
             throw new HttpError(400, 'kind: ' . implode('|', self::KINDS));
+        }
+        $value = self::level($kind, $value);
+        if ($value === null) {
+            throw new HttpError(400, 'Alarm değeri sıfırdan büyük bir sayı olmalı (RSI için en çok 100).');
         }
         if (!Db::one('SELECT 1 FROM market_daily WHERE symbol = ? LIMIT 1', [$symbol])) {
             throw new HttpError(404, "$symbol bulunamadı");
@@ -40,8 +46,24 @@ final class AlertController
         return ['id' => $id, 'symbol' => $symbol, 'kind' => $kind, 'value' => $value, 'note' => $note, 'text' => self::describe($symbol, $kind, $value)];
     }
 
+    /**
+     * The level an alert is stored with, or null when it cannot be one (pure). A price, an RSI level and the size of a
+     * daily move are all above zero; "a fall of 5%" arrives as 5 and as -5 and means the size, so the sign is dropped
+     * there. Each family has a ceiling too (MAX_LEVEL), so a slip of the model's cannot store a 300-digit level.
+     * The form, the assistant's single alert and its plan card all pass through here.
+     */
+    public static function level(string $kind, float $value): ?float
+    {
+        if (!is_finite($value)) {
+            return null;
+        }
+        $value = str_starts_with($kind, 'change') ? abs($value) : $value;
+        return $value > 0 && $value <= (self::MAX_LEVEL[explode('_', $kind)[0]] ?? 1e9) ? $value : null;
+    }
+
     public static function describe(string $symbol, string $kind, float $value): string
     {
+        $value = str_starts_with($kind, 'change') ? abs($value) : $value;      // rows stored with a sign before level() existed
         $v = rtrim(rtrim(number_format($value, 2, ',', '.'), '0'), ',');
         return match ($kind) {
             'price_above' => "$symbol fiyatı $v üzerine çıkarsa",
@@ -70,7 +92,9 @@ final class AlertController
     public static function createFromBody(): array
     {
         $b = Http::body();
-        return self::create((string) ($b['symbol'] ?? ''), (string) ($b['kind'] ?? ''), (float) ($b['value'] ?? 0), $b['note'] ?? null);
+        // whatever arrives in the body: a value that is not a number is 0 (refused below), a note that is not text is no note
+        return self::create(is_string($b['symbol'] ?? null) ? $b['symbol'] : '', is_string($b['kind'] ?? null) ? $b['kind'] : '',
+            is_numeric($b['value'] ?? null) ? (float) $b['value'] : 0.0, is_string($b['note'] ?? null) ? $b['note'] : null);
     }
 
     /** @return array<string,mixed> */
@@ -119,7 +143,7 @@ final class AlertController
             $hit = match ($a['kind']) {
                 'price_above', 'rsi_above' => $current > $v,
                 'price_below', 'rsi_below' => $current < $v,
-                'change_above' => $current >= $v,
+                'change_above' => $current >= abs($v),          // abs: a row stored with a sign before level() existed
                 'change_below' => $current <= -abs($v),
             };
             if ($hit) {

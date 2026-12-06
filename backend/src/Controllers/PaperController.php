@@ -25,7 +25,7 @@ use FinSent\Markets;
 final class PaperController
 {
     public const DEFAULT_FEE_BPS = 10.0;
-    private const MAX_ACCOUNTS = 20;
+    public const MAX_ACCOUNTS = 20;
     private static bool $ensured = false;
 
     public static function ensureTables(): void
@@ -157,6 +157,23 @@ final class PaperController
     }
 
     // ------------------------------------------------------------------ prices
+    /**
+     * Why a portfolio of `$market` cannot buy `$symbol` although the symbol counts as that market's, or null (pure).
+     * The ounce metals and the S&P 500 index are priced in dollars; a Borsa İstanbul portfolio's cash is lira, so
+     * "5 x 3,783" would be read as lira. Their lira series (gram prices) can be bought instead.
+     */
+    public static function wrongCurrency(string $symbol, string $market): ?string
+    {
+        if (Markets::info($market)['currency'] !== 'TRY' || !in_array($symbol, MarketController::USD_QUOTED, true)) {
+            return null;
+        }
+        $gram = null;
+        foreach (MarketController::DERIVED as $tl => $from) {
+            $gram = $from[0] === $symbol ? $tl : $gram;
+        }
+        return "$symbol dolar fiyatlı bir seri; TL'lik portföye alınamaz" . ($gram !== null ? " (TL karşılığı: gram fiyatlı $gram)" : '');
+    }
+
     /** @return array{price: float, source: string, as_of: string} */
     public static function price(string $symbol): array
     {
@@ -374,6 +391,10 @@ final class PaperController
         if (Markets::of($symbol) !== $market) {
             throw new HttpError(400, sprintf('%s %s piyasasında; bu portföy %s için. O piyasada ayrı bir portföy açın.',
                 $symbol, Markets::info(Markets::of($symbol))['name'], Markets::info($market)['name']));
+        }
+        // ... and its own currency: a holding from before this rule can still be sold
+        if ($side === 'buy' && ($why = self::wrongCurrency($symbol, $market)) !== null) {
+            throw new HttpError(400, $why . '.');
         }
         $fractional = Markets::info($market)['fractional'];
         $px = self::price($symbol);   // outside the transaction: may call Yahoo or Binance

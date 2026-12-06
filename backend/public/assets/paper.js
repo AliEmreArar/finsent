@@ -129,10 +129,10 @@
         <div class="stat"><div class="l">Gerçekleşen K/Z</div><div class="v num ${dirCls(a.realised)}">${tl(a.realised)}</div><div class="d">${a.trade_count} işlem · ${tl(a.fees)} komisyon</div></div>
       </div>
       <div class="grid g-hero">
-        <div class="card"><div class="card-head"><h2>Değer</h2><div class="chart-legend" style="position:static"><span><i class="line-key" style="background:${css('--accent')}"></i>Portföy</span><span><i class="line-key" style="background:#8a8984"></i>${esc(bmName)}</span></div></div>
-          <div style="height:240px"><canvas id="pp-chart"></canvas></div>
+        <div class="card col"><div class="card-head"><h2>Değer</h2><div class="chart-legend" style="position:static"><span><i class="line-key" style="background:${css('--accent')}"></i>Portföy</span><span><i class="line-key" style="background:#8a8984"></i>${esc(bmName)}</span></div></div>
+          <div class="chart-fill" style="min-height:240px"><canvas id="pp-chart"></canvas></div>
           ${a.history.dates.length < 3 ? '<p class="muted small">Grafik birkaç işlem günü sonra anlamlı hale gelir. Değerleme günlük kapanışla yapılır.</p>' : ''}</div>
-        <div class="card"><div class="card-head"><h2>Emir ver</h2><span class="hint">komisyon binde ${num(a.fee_bps, 1)}</span></div>
+        <div class="card"><div class="card-head"><h2>Emir ver</h2><span class="hint">komisyon binde ${num(a.fee_bps / 10, Number.isInteger(a.fee_bps / 10) ? 0 : 2)}</span></div>
           <div class="pp-form">
             <div class="sym-input" style="min-height:38px"><input id="pp-sym" placeholder="${a.market === 'crypto' ? 'Sembol (BTCUSDT, ETHUSDT…)' : a.market === 'us' ? 'Sembol (AAPL, NVDA…)' : 'Sembol (THYAO, ALTIN…)'}" autocomplete="off"><div class="search-results" id="pp-res"></div></div>
             <div class="seg" id="pp-side"><button data-v="buy" class="on">Al</button><button data-v="sell">Sat</button></div>
@@ -155,9 +155,9 @@
             <td><button class="linkbtn pp-sellall" data-s="${esc(p.symbol)}">Tümünü sat</button></td></tr>`).join('')}</table></div>` : '<div class="empty">Henüz pozisyon yok. Sağdaki formdan ilk alımını yap ya da Strateji Laboratuvarı\'ndaki sinyalleri buraya uygula.</div>'}</div>
       <div class="card" style="margin-top:16px"><div class="card-head"><h2>İşlem geçmişi</h2>
         <div class="toolbar" style="margin:0;gap:6px"><button class="btn sm" id="pp-reset">Sıfırla</button><button class="btn sm" id="pp-del">Portföyü sil</button></div></div>
-        ${a.trades.length ? `<div class="tbl-wrap" style="max-height:420px;overflow:auto"><table class="tbl"><tr><th>Zaman</th><th>Sembol</th><th>Yön</th><th>Adet</th><th>Fiyat</th><th>Tutar</th><th>Komisyon</th><th>Fiyat kaynağı</th><th>Not</th></tr>
+        ${a.trades.length ? `<div class="tbl-wrap scroll" style="max-height:420px"><table class="tbl flat"><tr><th>Zaman</th><th>Sembol</th><th>Yön</th><th>Adet</th><th>Fiyat</th><th>Tutar</th><th>Komisyon</th><th>Fiyat kaynağı</th><th>Not</th></tr>
           ${a.trades.map((t) => `<tr><td>${fdate(t.traded_at, true)}</td><td><b>${esc(t.symbol)}</b></td><td><span class="pill ${t.side === 'buy' ? 'pos' : 'neg'}">${t.side === 'buy' ? 'AL' : 'SAT'}</span></td>
-            <td class="num">${qty(t.shares)}</td><td class="num">${px(t.price)}</td><td class="num">${tl(t.shares * t.price)}</td><td class="num">${num(t.fee)}</td><td class="muted small">${esc(t.price_source)}</td><td class="muted small">${esc(t.note || '')}</td></tr>`).join('')}</table></div>` : '<div class="empty">İşlem yok.</div>'}</div>`;
+            <td class="num">${qty(t.shares)}</td><td class="num">${px(t.price)}</td><td class="num">${tl(t.shares * t.price)}</td><td class="num">${num(t.fee)}</td><td class="muted small">${esc(t.price_source)}</td><td class="muted small${String(t.note || '').length > 28 ? ' wrap' : ''}">${esc(t.note || '')}</td></tr>`).join('')}</table></div>` : '<div class="empty">İşlem yok.</div>'}</div>`;
 
     renderFollow(a);
     const h = a.history;

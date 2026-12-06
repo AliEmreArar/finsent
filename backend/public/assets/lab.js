@@ -364,7 +364,7 @@
       out = { fallback: true, reason: e.message };
     }
     if (out.fallback) {
-      out = { ...window.FinSentNlp.parse(prompt, { knownSymbols: allSyms().map((s) => s.symbol).concat(['ALTIN', 'XU100', 'USDTRY', 'XAUUSD', 'GUMUS', 'EURTRY']) }), note: out.reason };
+      out = { ...window.FinSentNlp.parse(prompt, { knownSymbols: allSyms().map((s) => s.symbol).concat(['ALTIN', 'XU100', 'USDTRY', 'XAUUSD', 'GUMUS', 'EURTRY', 'XAGUSD', 'PLATIN', 'PALADYUM', 'XPTUSD', 'XPDUSD']) }), note: out.reason };
       if (out.note) out.warnings = [out.note, ...out.warnings];
     }
     S.chat.pop();
@@ -439,7 +439,9 @@
     let hits = [], hl = 0;
     const extra = mkt() !== 'bist' ? (mkt() === 'us' ? [{ symbol: 'SPX', title: 'S&P 500 endeksi' }] : [])
       : [{ symbol: 'XU100', title: 'BIST 100 endeksi' }, { symbol: 'ALTIN', title: 'Gram altın (TL)' }, { symbol: 'USDTRY', title: 'Dolar/TL' },
-        { symbol: 'EURTRY', title: 'Euro/TL' }, { symbol: 'XAUUSD', title: 'Ons altın' }, { symbol: 'GUMUS', title: 'Gram gümüş' }];
+        { symbol: 'EURTRY', title: 'Euro/TL' }, { symbol: 'XAUUSD', title: 'Ons altın' }, { symbol: 'GUMUS', title: 'Gram gümüş' },
+        { symbol: 'XAGUSD', title: 'Ons gümüş' }, { symbol: 'PLATIN', title: 'Gram platin' }, { symbol: 'PALADYUM', title: 'Gram paladyum' },
+        { symbol: 'XPTUSD', title: 'Platin ons' }, { symbol: 'XPDUSD', title: 'Paladyum ons' }];
     const pool = () => { const seen = new Set(); return [...extra, ...allSyms()].filter((s) => !seen.has(s.symbol) && seen.add(s.symbol)); };
     const renderHits = () => {
       res.innerHTML = hits.map((s, i) => `<a data-s="${esc(s.symbol)}" class="${i === hl ? 'hl' : ''}"><span><b>${esc(s.symbol)}</b> <span class="muted small">${esc((s.title || '').slice(0, 40))}</span></span></a>`).join('');

@@ -348,9 +348,11 @@ def approval_checks() -> None:
     stranger, ayse, mehmet, boss, thief = Browser(), Browser(), Browser(), Browser(), Browser()
 
     # --- a stranger gets the door and nothing else
-    for path in ("/api/health", "/api/me", "/api/overview", "/api/paper", "/api/access", "/api/users"):
+    for path in ("/api/health", "/api/me", "/api/overview", "/api/paper", "/api/access", "/api/users", "/api/live", "/api/metals"):
         s, _ = stranger.call("GET", path)
         check(f"stranger: GET {path} is refused", s == 401, s)
+    s, _ = stranger.call("POST", "/api/agent/plan", {"tool": "propose_alerts", "args": {"alerts": [{"symbol": "THYAO", "kind": "rsi_above", "value": 70}]}})
+    check("stranger: the assistant prices no plan for them", s == 401, s)
     for path in ("/", "/app.html", "/herhangi/bir/yol"):
         s, page = stranger.call("GET", path)
         check(f"stranger: {path} is the sign-in page, not the app", s == 200 and "Erişim iste" in str(page) and "/assets/app.js" not in str(page), s)
@@ -510,11 +512,13 @@ def approval_checks() -> None:
 
 def run_checks(ayse: str, mehmet: str, owner: str, bad: dict[str, str]) -> None:
     # --- nothing without a valid token
-    for path in ("/api/health", "/api/me", "/api/overview", "/api/paper", "/api/takas", "/api/strategies"):
+    for path in ("/api/health", "/api/me", "/api/overview", "/api/paper", "/api/takas", "/api/strategies", "/api/live", "/api/metals"):
         s, _ = call("GET", path)
         check(f"no token: GET {path} is refused", s == 401, s)
     s, _ = call("POST", "/api/agent", body={"message": "merhaba"})
     check("no token: the assistant is refused", s == 401, s)
+    s, _ = call("POST", "/api/agent/plan", body={"tool": "propose_paper_change", "args": {"account_id": 1, "action": "delete"}})
+    check("no token: the assistant prices no plan", s == 401, s)
     for path in ("/", "/app.html"):
         s, page = call("GET", path)
         check(f"no token: the page itself ({path}) is refused", s == 401 and "davet" in str(page), s)
@@ -543,6 +547,8 @@ def run_checks(ayse: str, mehmet: str, owner: str, bad: dict[str, str]) -> None:
     check("guest: saves a strategy", s == 200 and r.get("id"), r)
     s1 = r.get("id")
     s, r = call("POST", "/api/alerts", ayse, {"symbol": "THYAO", "kind": "rsi_above", "value": 1000, "note": "<b>not</b>"})
+    check("guest: an alarm level no RSI can reach is refused", s == 400, (s, r))
+    s, r = call("POST", "/api/alerts", ayse, {"symbol": "THYAO", "kind": "rsi_above", "value": 100, "note": "<b>not</b>"})      # RSI never passes 100: it cannot fire
     check("guest: sets an alarm", s == 200 and r.get("id"), r)
     al = r.get("id")
     s, r = call("POST", "/api/drawings/THYAO", ayse, {"drawings": [{"type": "hline", "pts": [{"t": 1700000000000, "p": 300}]}]})
@@ -564,6 +570,18 @@ def run_checks(ayse: str, mehmet: str, owner: str, bad: dict[str, str]) -> None:
                                ("GET", f"/api/strategies/{s1}", None), ("POST", "/api/strategies", {"id": s1, "name": "ele geçirildi", "code": "x"})):
         s, r = call(method, path, mehmet, body)
         check(f"other guest: {method} {path.split('?')[0]} is not found", s == 404, (s, r))
+    # the assistant's plans (POST /api/agent/plan prices one with no model call): the same wall, and the same answer
+    # for "not yours" as for "no such portfolio"
+    for tool, args in (("propose_paper_orders", {"account_id": a1, "equalize": True}), ("propose_paper_change", {"account_id": a1, "action": "delete"}),
+                       ("propose_paper_change", {"account_id": 999999, "action": "delete"})):
+        s, r = call("POST", "/api/agent/plan", mehmet, {"tool": tool, "args": args})
+        check(f"other guest: no {tool} plan for portfolio {args['account_id']}", s == 409 and "portföy yok" in str(r), (s, r))
+    s, r = call("POST", "/api/agent/plan", ayse, {"tool": "propose_paper_change", "args": {"account_id": a1, "action": "reset"}})
+    plan = r.get("plan", {}) if isinstance(r, dict) else {}
+    check("guest: a plan for their own portfolio is priced (and writes nothing: see 'untouched' below)",
+          s == 200 and plan.get("kind") == "paper_manage" and plan.get("account", {}).get("id") == a1 and plan["account"].get("trade_count") == 1, (s, r))
+    s, r = call("POST", "/api/agent/plan", ayse, {"tool": "get_paper_account", "args": {"account_id": a1}})
+    check("the plan address prices plans only, it is not a door to the assistant's other tools", s == 400, (s, r))
     s, r = call("POST", f"/api/paper/{a1}/delete", mehmet)
     check("other guest: cannot delete the portfolio", s == 200 and r.get("deleted") is False, r)
     s, r = call("POST", f"/api/strategies/{s1}/delete", mehmet)

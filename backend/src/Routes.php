@@ -6,6 +6,7 @@ namespace FinSent;
 
 use FinSent\Controllers\AccessController;
 use FinSent\Controllers\AccountController;
+use FinSent\Controllers\AgentController;
 use FinSent\Controllers\AkdController;
 use FinSent\Controllers\AlertController;
 use FinSent\Controllers\AnalysisController;
@@ -14,6 +15,7 @@ use FinSent\Controllers\DrawingController;
 use FinSent\Controllers\FeedbackController;
 use FinSent\Controllers\FundController;
 use FinSent\Controllers\InstrumentController;
+use FinSent\Controllers\LiveController;
 use FinSent\Controllers\MarketController;
 use FinSent\Controllers\ModelController;
 use FinSent\Controllers\OverviewController;
@@ -56,6 +58,7 @@ final class Routes
         $router->shared('/api/market-summary', [OverviewController::class, 'market']);
         $router->shared('/api/instruments', [InstrumentController::class, 'tiles']);
         $router->shared('/api/gold-analysis', [InstrumentController::class, 'goldAnalysis']);
+        $router->shared('/api/metals', [InstrumentController::class, 'metals']);            // the precious-metals page: daily closes only, the price now comes from /api/live
         $router->shared('/api/event-study', [OverviewController::class, 'eventStudy']);
         $router->shared('/api/news-impact', [OverviewController::class, 'newsImpact']);
         $router->shared('/api/kap-topics', [OverviewController::class, 'kapTopics']);
@@ -64,6 +67,7 @@ final class Routes
         $router->shared('/api/market/{symbol}', [MarketController::class, 'series'],
             fn(): bool => !in_array(Http::query('interval', '1d'), ['15m', '1h', '4h'], true));
         $router->get('/api/quote/{symbol}', [MarketController::class, 'quote']);            // the price now, from outside
+        $router->get('/api/live', [LiveController::class, 'show']);                         // the latest prices the pipeline wrote: they change between two data versions
         $router->shared('/api/forecast/{symbol}', [MarketController::class, 'forecast']);
         // the social pulse is written by this copy itself when somebody asks for a fresh one
         $router->get('/api/social', [SocialController::class, 'latest']);
@@ -85,6 +89,8 @@ final class Routes
         $router->post('/api/alerts/{id}/delete', [AlertController::class, 'delete']);
         $router->post('/api/analyze', [AnalysisController::class, 'analyze']);
         $router->post('/api/insights/{symbol}', [AnalysisController::class, 'insight']);
+        // the assistant's own address (POST /api/agent) streams and is answered before the router; this prices one of its plans anew for the card that applies it
+        $router->post('/api/agent/plan', [AgentController::class, 'plan']);
         // strategy lab (backtests run in the browser; these serve data, Grok and saved strategies)
         $router->get('/api/strategy/status', [StrategyController::class, 'status']);
         $router->get('/api/strategy/data', [StrategyController::class, 'data']);              // any basket, any dates: too many answers, each large

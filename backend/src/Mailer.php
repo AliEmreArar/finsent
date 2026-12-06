@@ -81,7 +81,7 @@ final class Mailer
         }
         return '<div style="background:#0a0a0b;padding:28px 16px;font:15px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#f4f4f2">'
             . '<div style="max-width:480px;margin:0 auto;background:#121214;border:1px solid #232326;border-radius:14px;padding:24px">'
-            . '<div style="font-weight:700;font-size:16px;margin-bottom:14px">FinSent</div>'
+            . Brand::MAIL
             . '<div style="font-size:18px;font-weight:650;margin-bottom:8px">' . $e($title) . '</div>'
             . '<div style="color:#a3a29d;margin-bottom:14px">' . $e($lead) . '</div>'
             . ($rows !== '' ? '<table style="border-collapse:collapse;font-size:14px;margin-bottom:18px">' . $rows . '</table>' : '')

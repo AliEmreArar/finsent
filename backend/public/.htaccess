@@ -11,6 +11,11 @@
 <FilesMatch "\.(js|css|html)$">
     Header always set Cache-Control "no-cache"
 </FilesMatch>
+# The tab's picture and a phone's home-screen picture (favicon.svg, favicon.ico, apple-touch-icon.png)
+# hold art only and change rarely: a browser may keep them for a day without asking.
+<FilesMatch "\.(svg|ico|png)$">
+    Header always set Cache-Control "public, max-age=86400"
+</FilesMatch>
 Header always set X-Content-Type-Options "nosniff"
 
 RewriteEngine On

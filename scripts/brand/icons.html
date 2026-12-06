@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>FinSent icons</title>
+<!-- The raster icons of the app, drawn from the runtime (backend/public/assets/brand-mark.js) on a canvas.
+     Open this file in a browser (file:// is enough): it shows each icon with a download link.
+     window.icons() resolves to { name: data URL }, for a headless browser to save.
+
+       backend/public/favicon.svg           the 16 px grid; deeper golds under a light browser theme
+       backend/public/favicon.ico           the same grid at 16, 32 and 48 px (PNG inside), deeper golds: its reader's tab may be light
+       backend/public/apple-touch-icon.png  180 px, the large drawing on the app's own dark ground, square (the phone rounds it)
+
+     After changing the drawing in brand-mark.js: save the three files again and run the JS tests,
+     which compare favicon.svg and the marks written into the pages with what the runtime draws. -->
+<style>
+  body { margin: 24px; background: #0a0a0b; color: #f4f4f2; font: 14px/1.5 system-ui, sans-serif; }
+  figure { display: inline-block; margin: 0 24px 24px 0; vertical-align: top; }
+  figure img { display: block; margin-bottom: 8px; background: #121214; }
+  a { color: #dcae57; }
+</style>
+<body>
+<script src="../../backend/public/assets/brand-mark.js"></script>
+<script>
+'use strict';
+const DEEP = { '#dcae57': '#c18b2b', '#bf8a2e': '#9c6d1d', '#6b4a12': '#573b0b', '#f1d595': '#d7a33c' };    // on a light tab
+const deep = (svg) => svg.replace(/#[0-9a-f]{6}/g, (c) => DEEP[c] || c);
+const inner = (svg) => svg.replace(/^<svg[^>]*>/, '').replace(/<\/svg>$/, '');
+const small = BrandMark.render({ size: 16 });
+
+const faviconSvg = () => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" role="img" aria-label="FinSent">
+  <!-- FinSent favicon: the 16 px grid of assets/brand-mark.js (exact at 16, 32 and 48). scripts/brand/icons.html writes it. -->
+  <style>.a{fill:#dcae57}.b{fill:#bf8a2e}.c{fill:#6b4a12}.d{fill:#f1d595}@media (prefers-color-scheme:light){${Object.entries(DEEP).map(([from, to], i) => `.${'abcd'[i]}{fill:${to}}`).join('')}}</style>
+${inner(small).replace(/<polygon fill="(#[0-9a-f]{6})" stroke="none"/g, (m, c) => `  <polygon class="${'abcd'[Object.keys(DEEP).indexOf(c)]}"`).replace(/\/>/g, '/>\n')}</svg>
+`;
+// the large drawing in a 64 box, placed in a square of `size` with `box` px for the mark
+const tile = (size, box) => `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><rect width="${size}" height="${size}" fill="#0a0a0b"/>`
+  + `<g transform="translate(${(size - box) / 2} ${(size - box) / 2}) scale(${box / 64})">${inner(BrandMark.render({ size: box }))}</g></svg>`;
+
+const png = (svg, size) => new Promise((done, fail) => {
+  const img = new Image();
+  img.onload = () => {
+    const c = document.createElement('canvas'); c.width = c.height = size;
+    c.getContext('2d').drawImage(img, 0, 0, size, size);
+    done(c.toDataURL('image/png'));
+  };
+  img.onerror = () => fail(new Error('the drawing did not load'));
+  img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+});
+const bytes = (url) => Uint8Array.from(atob(url.split(',')[1]), (ch) => ch.charCodeAt(0));
+// an .ico file is a list of pictures; each may be a PNG as it is
+const ico = (pngs) => {
+  const head = 6 + 16 * pngs.length, out = new Uint8Array(head + pngs.reduce((n, p) => n + p.data.length, 0)), v = new DataView(out.buffer);
+  v.setUint16(2, 1, true); v.setUint16(4, pngs.length, true);
+  let at = head;
+  pngs.forEach((p, i) => {
+    const o = 6 + 16 * i;
+    out[o] = p.size; out[o + 1] = p.size; v.setUint16(o + 4, 1, true); v.setUint16(o + 6, 32, true);
+    v.setUint32(o + 8, p.data.length, true); v.setUint32(o + 12, at, true);
+    out.set(p.data, at); at += p.data.length;
+  });
+  let s = ''; out.forEach((b) => { s += String.fromCharCode(b); });
+  return 'data:image/x-icon;base64,' + btoa(s);
+};
+
+window.icons = async () => {
+  const sized = (px) => deep(small).replace('width="16" height="16"', `width="${px}" height="${px}"`);
+  const parts = [];
+  for (const px of [16, 32, 48]) parts.push({ size: px, data: bytes(await png(sized(px), px)) });
+  return {
+    'favicon.svg': 'data:image/svg+xml;base64,' + btoa(faviconSvg()),
+    'favicon.ico': ico(parts),
+    'apple-touch-icon.png': await png(tile(180, 124), 180),
+  };
+};
+window.icons().then((files) => {
+  for (const [name, url] of Object.entries(files)) {
+    const f = document.createElement('figure');
+    f.innerHTML = `<img src="${url}" alt=""><a download="${name}" href="${url}">${name}</a>`;
+    document.body.append(f);
+  }
+});
+</script>
+</body>
+</html>

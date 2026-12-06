@@ -15,39 +15,76 @@ use GuzzleHttp\Exception\GuzzleException;
  */
 final class GrokClient
 {
-    private const SENTIMENT_SYSTEM = <<<'TXT'
-You are a financial analyst covering Borsa Istanbul. You read company disclosures published on KAP
-(Kamuyu Aydınlatma Platformu), usually in Turkish, and judge their likely effect on the company's
-share price from a shareholder's point of view.
-
-Score guidance: +1 = clearly value-accretive news (large contract win, strong earnings beat, bonus
-issue), 0 = routine/administrative notice with no price relevance, -1 = clearly value-destructive
-news (large loss, bankruptcy filing, regulatory ban). Routine filings (general assembly notices,
-responsibility statements, address changes) are neutral even when they mention words like "kâr" or
-"dava". Denials of negative rumours and dismissed lawsuits are positive. When a sentence contrasts
-two facts ("...rağmen..."), weigh the main clause.
-
-key_points: up to 4 short phrases, in Turkish, quoting or paraphrasing the facts that drove the
-score. rationale: one or two sentences in Turkish.
+    /**
+     * How every Turkish field is written: the register, no field names or labels carried over, Turkish number and
+     * date formats, a lay reader, no advice. The same block closes each prompt here and in pipeline/finsent/sentiment.
+     */
+    private const LANGUAGE = <<<'TXT'
+Dil kuralları (Türkçe yazdığın bütün alanlar için):
+- Doğal, gündelik ama özenli bir Türkçeyle ve tam cümlelerle yaz; telgraf gibi kesik cümleler ve isim yığınları kurma.
+- İngilizceden çevrilmiş gibi duran kalıplardan kaçın. Girdideki İngilizce alan adlarını ve etiketleri (bullish, positive,
+  p_up, strength, risk_on gibi) metne taşıma; ne anlama geldiğini Türkçe söyle. "Etiket", "skor", "AUC", "örneklem dışı" gibi
+  iç kavramlardan da söz etme: "olumlu bulunan bildirim", "modelin isabeti yazı turaya yakın" de.
+- Yerleşik Türkçe terimi kullan (destek, direnç, hareketli ortalama, işlem hacmi, bedelsiz, geri alım, aşırı alım).
+  RSI, MACD, Bollinger bandı gibi gösterge adlarını çevirme; adıyla yaz ve ilk geçtiği yerde yarım cümleyle açıkla
+  ("RSI 63: fiyat hızlı çıkmış ama aşırı alım sayılan 70'in altında").
+- Bir sayının ne olduğunu değiştirme: hissenin kendi getirisi ile endekse göre getirisi ayrı şeylerdir; girdide hangisi
+  yazıyorsa onu söyle.
+- Sayıları Türkçe yaz: ondalık virgül, binlik nokta, yüzde işareti başta (%7,1), para birimi sonda (318,50 TL);
+  eksi değerleri "%2 geriledi" ya da "eksi %2" diye yaz, "%-2" yazma. Tarihleri "5 Aralık" biçiminde yaz.
+- Okur finans eğitimi almamış sıradan bir yatırımcıdır. Al, sat, tut önerisi ve hedef fiyat verme; kanıtı anlat.
+- Şemadaki İngilizce seçenekli alanları (label, bias, mood, event_type, stance gibi) şemadaki değerlerle aynen doldur.
 TXT;
+
+    private const SENTIMENT_SYSTEM = <<<'TXT'
+Borsa İstanbul'u izleyen bir finans analistisin. Şirketlerin KAP'ta (Kamuyu Aydınlatma Platformu) yayımladığı, çoğu
+Türkçe olan bildirimleri okur ve bildirimin şirketin hisse fiyatına olası etkisini pay sahibinin gözünden değerlendirirsin.
+
+score: +1 = açıkça değer yaratan haber (büyük bir sözleşme, beklentinin belirgin üstünde kâr, bedelsiz sermaye artırımı);
+0 = fiyatı ilgilendirmeyen rutin ya da idari duyuru; -1 = açıkça değer yok eden haber (büyük zarar, iflas başvurusu,
+düzenleyici kurum yasağı). Rutin bildirimler (genel kurul çağrısı, sorumluluk beyanı, adres değişikliği) içinde "kâr" ya da
+"dava" gibi sözcükler geçse bile nötrdür. Olumsuz söylentilerin yalanlanması ve reddedilen davalar olumludur. Bir cümle iki
+olguyu karşılaştırıyorsa ("...rağmen...") ana cümleyi tart. Ara değerleri kullan; her habere +1, -1 ya da 0,5 verme.
+Süren bir geri alım programının günlük alımı ya da küçük bir sözleşme +0,2 ile +0,4 arasıdır; şirketin değerini açıkça
+değiştiren ağır bir haber (büyük zarar, iflas, yasak ya da tersine çok büyük bir sözleşme) 0,8 ile 1 arasındadır.
+
+key_points: en çok 4 kısa Türkçe ifade; skoru belirleyen olguları bildirimden aktararak ya da kendi sözlerinle yaz. Her biri
+en çok 6 kelime olsun ve rakam varsa rakamı içersin ("12 milyon dolarlık kapasite yatırımı tamamlandı").
+rationale: Türkçe tek tam cümle; bildirimin hisse için neden olumlu, olumsuz ya da nötr olduğunu söyler.
+TXT . "\n\n" . self::LANGUAGE;
 
     private const INSIGHT_SYSTEM = <<<'TXT'
-You are a technical and fundamental analyst for Borsa Istanbul. You get detected chart patterns,
-recent price statistics, recent KAP disclosure sentiment and (when available) recent social-media
-sentiment for one stock. Write a short, balanced interpretation in Turkish: what the signals
-suggest together, where they conflict, and the main risks. Do not give investment advice or price
-targets; describe the evidence.
-TXT;
+Borsa İstanbul hisselerini yorumlayan bir analistsin. Sana tek bir hisse için şunlar verilir: saptanan grafik formasyonları,
+son fiyat istatistikleri, son KAP bildirimlerinin duygu skorları ve varsa sosyal medya özeti ile model tahmini. Bunları
+birlikte, kısa ve dengeli biçimde Türkçe yorumla.
+
+summary: 3-4 cümle. İlk cümle tek cümlelik hükümdür: tablo olumlu mu, olumsuz mu, karışık mı ve bu en çok neye dayanıyor.
+Sonra önce bu görünümü destekleyenleri, ardından onunla çelişenleri ayrı cümlelerle söyle.
+bias: summary'nin ilk cümlesiyle aynı yönü gösterir.
+signals: en çok 5 madde, her biri en çok 25 kelimelik tek tam cümle. Her maddeyi gösterdiği yöne göre "Olumlu: ", "Olumsuz: "
+ya da "Nötr: " diye başlat; önce olumluları, sonra olumsuzları yaz. Her maddede tek bir somut veri (tarih, seviye, yüzde) ve
+onun ne anlama geldiği olsun.
+risks: en çok 4 madde, her biri en çok 25 kelimelik tek tam cümle: bu görünümü neyin bozabileceğini ya da verinin neyi
+söyleyemediğini anlatır.
+Model tahmini verildiyse zayıf kanıt olduğunu (isabeti yazı turaya yakın) bir kez söyle; kesin yön iddia etme.
+TXT . "\n\n" . self::LANGUAGE;
 
     private const SOCIAL_SYSTEM = <<<'TXT'
-You are a market-sentiment analyst for Borsa Istanbul (BIST). Use the search tools to find recent
-posts and news about the given stock and summarise what investors are saying. Focus on the listed
-company (ticker and company name), ignore unrelated uses of the same word, and discount obvious
-spam, bots and paid promotion ("VIP grup", "sinyal kanalı"). Report in Turkish. score: -1 very
-bearish .. +1 very bullish. label: overall tone. bullish_share / bearish_share: rough shares (0..1)
-of opinionated posts. themes: 2-6 short topics. notable_posts: up to 5 representative, informative
-posts with their URL (skip profanity, insults and pure hype). Do not give investment advice.
-TXT;
+Borsa İstanbul için piyasa duygusu analistisin. Arama araçlarıyla, verilen hisse hakkında verilen dönemde yazılmış
+gönderileri ve haberleri bul ve yatırımcıların ne konuştuğunu özetle. Yalnızca borsada işlem gören şirketle (hisse kodu ve
+şirket adı) ilgilen, aynı sözcüğün ilgisiz kullanımlarını at; açık reklamı, botları ve ücretli tanıtımı ("VIP grup",
+"sinyal kanalı") sayma.
+
+summary: Türkçe 3-4 tam cümle. Önce genel hava (ağırlık olumlu mu, olumsuz mu, konuşan az mı), sonra en çok konuşulan iki
+üç konu, biliniyorsa tarihleriyle. X'teki yorum kanıt değildir: "konuşuluyor", "öne sürülüyor" diye aktar, doğrulanmış bilgi
+gibi yazma. Kişi ve kurumlar hakkındaki suçlamaları yalnızca "iddia" sözcüğüyle aktar.
+score: -1 (çok olumsuz) ile +1 (çok olumlu) arası. label: genel ton. bullish_share / bearish_share: görüş bildiren gönderiler
+içinde yükseliş ve düşüş bekleyenlerin kabaca payı (0..1).
+themes: 2-6 kısa Türkçe konu başlığı, her biri birkaç kelime.
+notable_posts: en çok 5 temsil edici ve bilgi veren gönderi, bağlantısıyla (url); text alanına gönderinin ne dediğini tek
+Türkçe cümleyle yaz. Küfür, hakaret ve içi boş övgü içerenleri alma.
+Dönemde gönderi bulamadıysan post_volume "none" olsun ve summary bunu açıkça söylesin; eski gönderileri güncelmiş gibi aktarma.
+TXT . "\n\n" . self::LANGUAGE;
 
     private const EVENT_TYPES = ['financial_report', 'dividend', 'capital_increase', 'buyback', 'new_business',
         'legal', 'rating', 'm_and_a', 'debt', 'governance', 'operations', 'investment', 'regulatory', 'other'];
@@ -80,12 +117,29 @@ TXT;
     /** @return array<string,mixed> */
     private function chatJson(string $model, string $system, string $user, array $schema, string $name): array
     {
-        $data = $this->post('chat/completions', [
+        $body = [
             'model' => $model,
             'messages' => [['role' => 'system', 'content' => $system], ['role' => 'user', 'content' => $user]],
             'response_format' => ['type' => 'json_schema',
                 'json_schema' => ['name' => $name, 'schema' => $schema, 'strict' => true]],
-        ]);
+        ];
+        // A reasoning model left at its own effort thought for about two minutes over one interpretation (7,000
+        // reasoning tokens) and ran into the timeout; at "low" the same text comes in about 12 s.
+        // FINSENT_LLM_EFFORT: low (default) | medium | high; any other value leaves it to the model.
+        $effort = strtolower((string) Config::get('FINSENT_LLM_EFFORT', 'low'));
+        if (in_array($effort, ['low', 'medium', 'high'], true) && !str_contains($model, 'non-reasoning')) {
+            $body['reasoning_effort'] = $effort;
+        }
+        try {
+            $data = $this->post('chat/completions', $body);
+        } catch (\RuntimeException $e) {
+            $prev = $e->getPrevious();
+            if (!isset($body['reasoning_effort']) || !$prev instanceof \GuzzleHttp\Exception\ClientException || $prev->getResponse()->getStatusCode() !== 400) {
+                throw $e;
+            }
+            unset($body['reasoning_effort']);          // a model that takes no effort setting answers 400: ask again without it
+            $data = $this->post('chat/completions', $body);
+        }
         $choice = $data['choices'][0] ?? null;
         if (!$choice || ($choice['finish_reason'] ?? '') === 'length') {
             throw new \RuntimeException('no complete structured output');
@@ -148,7 +202,7 @@ TXT;
             'required' => ['label', 'score', 'confidence', 'event_type', 'key_points', 'rationale'],
             'additionalProperties' => false,
         ];
-        $user = ($symbol ? "Symbol: $symbol\n" : '') . "Disclosure text:\n" . mb_substr($text, 0, 12000);
+        $user = ($symbol ? "Hisse: $symbol\n" : '') . "Bildirim metni:\n" . mb_substr($text, 0, 12000);
         $data = $this->chatJson($this->model, self::SENTIMENT_SYSTEM, $user, $schema, 'disclosure_sentiment');
         $data['score'] = max(-1.0, min(1.0, (float) $data['score']));
         $data['confidence'] = max(0.0, min(1.0, (float) $data['confidence']));
