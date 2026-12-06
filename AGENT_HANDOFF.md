@@ -1246,8 +1246,11 @@ asistanda `get_financials` aracı ve bunları dolduran sunucu işi `financials`.
   kavramları dener (Apple'ın satışı 2018'den beri `RevenueFromContractWithCustomerExcludingAssessedTax`). Mali yıl, 12 aylık
   sürelerin bitişlerinden bulunur (10-Q'nun `fy`/`fp` alanları dosyayı anlatır, dönemi değil); bir dönemin akış rakamı o mali
   yılın başından dönem sonuna giden süredir; birden çok kez verilmişse en son dosyalananınki alınır. Dolaşımdaki pay sayısı kapak
-  sayfasından (`dei:EntityCommonStockSharesOutstanding`) en yeni döneme konur. Bankalar ve sigortacılar dönen varlık vermez:
-  onlarda net borç hesaplanmaz.
+  sayfasından (`dei:EntityCommonStockSharesOutstanding`) en yeni döneme konur; birden çok pay sınıfı olan şirketin (Alphabet,
+  Meta) aynı dosyadaki sınıf rakamları toplanır (`cover_shares`; Berkshire'ın A ve B'si bire bir sayılır). Kısa vadeli finansal
+  borç `DebtCurrent` yoksa parçaların toplamıdır: uzun vadeli borcun kısa vadeli kısmı + kısa vadeli borçlanmalar (yoksa ticari
+  senet) (`short_debt`). Sunucu veritabanı sınıf paylarını tiresiz tutar (BRKB, BFB): SEC'te `live.US_YAHOO` ile BRK-B olarak,
+  listede olmayan biri tiresiz biçimiyle aranır. Bankalar ve sigortacılar dönen varlık vermez: onlarda net borç hesaplanmaz.
 - Yahoo `fundamentals-timeseries` yalnızca ~5 çeyrek ve kullanım koşulları kısıtlı: kullanılmadı.
 
 **Tek şekil.** Her şirket ve dönem için bir belge: `{kalem kodu: tutar}`, dönemin uzunluğu (`months` 3/6/9/12, mali yıl
@@ -1263,25 +1266,35 @@ yanıt zlib'li; ABD'de şirket başına yalnızca en yenisi), `period` (belgeler
 **Sunucu işi `financials`** (`host_financials.run`; her gün 22:20; kilit yok: İş Yatırım'a ve SEC'e başka iş gitmez, işin kendi
 koşu kilidi tek akış sağlar; KAP'a gitmez, `kap-now`'un yazdığı `disclosures` satırlarından okur; yerel hedefte atlanır). Plan
 (`financials.plan_bist`, saf, test edilir), önem sırasıyla, en çok `FINSENT_FINANCIALS_BUDGET` (300) istek:
-1. **filed**: son 10 günde KAP'a "Finansal Rapor" veren (`disclosure_class = 'FR'`) ve rapordan önceki çeyreği depoda olmayan
-   şirket; günde bir kez (İş Yatırım bir iki gün geç ekleyebilir), en yeni rapor önce;
+1. **filed**: son 10 günde KAP'a "Finansal Rapor" veren (`disclosure_class = 'FR'`) ve raporun ait olduğu çeyreği (rapor gününden
+   bir hafta önce bitmiş en yeni çeyrek, `latest_period`: 2 Ekim'de verilen geç rapor Haziran'ındır) depoda olmayan şirket; günde bir kez (İş Yatırım bir iki gün geç ekleyebilir), en yeni rapor önce;
 2. **sweep**: bütün son tarihleri geçmiş çeyreği (çeyrek sonundan 75–180 gün) eksik bilinen şirket: KAP listesinin kaçırdığı
    geç rapor; 14 günde bir, en çok 3 kez;
 3. **new**: hiç sorulmamış şirket (yeni halka arz, ya da yeni bir sunucunun ilk akşamları): son dört çeyrek, düzen denenerek;
 4. **history**: son beş yılın eksik çeyrekleri (180 günden eski), dörder dörder, her şirketin en yeni boşluğu herkesin eskisinden
-   önce. Son tarihinden çok sonra sorulup yanıtta olmayan dönem (şirket o zaman borsada değildi) bir daha sorulmaz.
+   önce. Son tarihinden çok sonra sorulup yanıtta olmayan dönem (şirket o zaman borsada değildi) bir daha sorulmaz. İş Yatırım
+   halka arzdan önceki dört çeyreğe yanlış düzene verdiği boş yanıtı verir (`value: []`): bilinen düzende `history` isteği (ya da
+   şirketin en eski döneminden eski çeyrekler) boş gelirse düzen unutulmaz, o dönemlere `gap` yazılır (yoksa her tur düzeni yeniden
+   bulup aynı yılları her akşam isterdi).
+İsteği başarısız olan şirket o gün yeniden sorulmaz, 7 günde 3 kez başarısız olan dinlenir (`resting`, `failed` tablosundan).
+Bütçe ve süre her istekten önce bakılır (düzeni bilinmeyen şirket üç istek tutabilir); istemci koşu boyunca tektir (aralık turlar
+arasında da korunur). İş Yatırım `FINSENT_FINANCIALS_MINUTES` (40) bitmeden on dakika önce, SEC bitimde durur: yükleme her zaman
+işin 60 dakikalık sınırından önce zaman bulur.
 Turlar halinde (en çok 4; bir turda düzen bulunur, sonrakinde geçmiş istenir), sonra yeni raporu beklenen en çok 40 ABD şirketi
 (`plan_us`: son dönemi 125 günden eskiyse haftada bir, 200 günden eskiyse ayda bir). 403/429 o kaynağı o koşu için durdurur
 (`stopped`), art arda 5 hata da (`aborted`); ikisi de `host.finished_today`'in okuduğu adlarla sonuca yazılır.
 
 **Sunucu veritabanı** (`backend/sql/schema.sql`, `financials.SERVING_DDL` aynası): `financial_periods` (son beş yılın belgeleri,
 sıfırlar atılmış JSON, `digest`), `financial_lines`, `financial_summary` (şirket başına: son 12 ay satış / brüt / faaliyet /
-net kâr (ana ortaklık) / FAVÖK, toplam varlık, özkaynak (ana ortaklık), nakit, finansal borç, net borç, ödenmiş sermaye, pay
+net kâr (ana ortaklık; sigortacıda toplam) / FAVÖK, toplam varlık, özkaynak (ana ortaklık; banka ve sigortacıda azınlık payları
+dahil toplam: düzende ana ortaklık satırı yok ya da kodu bilinmiyor, kart ve API `basis` ile söyler), nakit, finansal borç, net borç, ödenmiş sermaye, pay
 sayısı, marjlar, ROE). `load_serving` ekler ve düzeltir: belge `digest`'i farklıysa ya da yoksa yazılır, satır okunup geri
 yazılmaz; hiçbir şey silinmez; yazdıysa `mark_pending("financials")`. `cloud.SKIP`'te (`cloud.FINANCIALS`): yalnızca sunucunun
 deposunda vardır, başka makineden bir push boş kopyasını parçasız gönderip silerdi.
 
-**Oranlar.** Son 12 ay = bu yılın ayları + geçen yıl − geçen yılın aynı ayları (yıl sonunda yılın kendisi). ROE = son 12 ay
+**Oranlar.** Son 12 ay = bu yılın ayları + geçen yıl − geçen yılın aynı ayları (yıl sonunda yılın kendisi). Ana ortaklık
+satırı 0 olan şirkette (bölünmeyi boş bırakan, çoğu solo raporlayan) toplam kullanılır: `3Z` → `3L`, `2O` → `2N` (`_first`;
+PHP'de `FinancialsController::pick`, `'3Z|3L'`). ROE = son 12 ay
 net kâr / dönem sonu ana ortaklık özkaynağı. Net borç (şirketler, ABD) = finansal borçlar (XI_29: `2AA + 2AAG + 2BA + 2BB`,
 kiralama yükümlülükleri dahil) − nakit (`1AA`) − kısa vadeli finansal yatırımlar (`1AB`). F/K ve PD/DD backend'de, en yeni
 kapanışla: piyasa değeri = kapanış × pay sayısı (BIST'te ödenmiş sermaye: pay başına 1 TL nominal); zararda ya da negatif

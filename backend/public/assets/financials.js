@@ -73,8 +73,10 @@
   function tiles(d) {
     const s = d.summary, r = d.ratios, cur = d.currency, company = d.group === 'XI_29' || d.group === 'US_GAAP';
     const loss = s.net_profit_ttm !== null && s.net_profit_ttm <= 0;
+    // a bank's equity and an insurer's equity and profit are totals, minorities included (the API's basis)
+    const basis = d.basis || { equity: 'ana ortaklık payı', net: 'ana ortaklık payı' };
     const list = [
-      ['Son 12 ay net kâr', amount(s.net_profit_ttm, cur), s.net_profit_ttm === null ? 'hesaplanamadı (önceki yıl eksik)' : 'ana ortaklık payı', s.net_profit_ttm],
+      ['Son 12 ay net kâr', amount(s.net_profit_ttm, cur), s.net_profit_ttm === null ? 'hesaplanamadı (önceki yıl eksik)' : basis.net, s.net_profit_ttm],
       ['F/K', times(r.pe), loss ? 'zararda: anlamlı değil' : r.price ? `fiyat ${px(r.price)} · ${fdate(r.price_date)}` : 'fiyat yok'],
       ['PD/DD', times(r.pb, 2), r.market_cap ? `piyasa değeri ${amount(r.market_cap, cur)}` : 'fiyat yok'],
       ['Özkaynak kârlılığı', share(s.roe), 'son 12 ay net kâr / özkaynak', s.roe],
@@ -84,7 +86,7 @@
         ['Net marj', share(s.net_margin), 'son 12 ay', s.net_margin],
       ] : [
         ['Toplam aktif', amount(s.total_assets, cur), 'dönem sonu'],
-        ['Özkaynak', amount(s.equity, cur), 'ana ortaklık payı'],
+        ['Özkaynak', amount(s.equity, cur), basis.equity],
       ]),
     ];
     return `<div class="stats" style="margin-bottom:16px">${list.map(([l, v, sub, sign]) => `<div class="stat"><div class="l">${l}</div>

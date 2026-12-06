@@ -94,6 +94,7 @@ US_DUE_DAYS = 125            # a US company whose newest period ended this long 
 US_AGAIN_DAYS = 7            # ... and is asked again weekly until it has
 US_STALE_DAYS = 200          # ... monthly after this (delisted, or a filer that stopped)
 TICKERS_DAYS = 30            # SEC's ticker -> CIK list is fetched again after this long
+FAIL_DAYS, FAIL_TRIES = 7, 3       # a company whose request failed is not asked again that day, nor after this many failures in this many days
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS company (
@@ -268,7 +269,7 @@ US_LINES: tuple[tuple[str, str, int, str, str, tuple[str, ...], int], ...] = (
     ("Assets", "bs", 0, "TOPLAM VARLIKLAR", "Total assets", ("Assets",), 1),
     ("CurrentLiabilities", "bs", 0, "Kısa Vadeli Yükümlülükler", "Current liabilities", ("LiabilitiesCurrent",), 1),
     ("Payables", "bs", 1, "Ticari Borçlar", "Accounts payable", ("AccountsPayableCurrent",), 1),
-    ("ShortDebt", "bs", 1, "Kısa Vadeli Finansal Borçlar", "Short-term debt",
+    ("ShortDebt", "bs", 1, "Kısa Vadeli Finansal Borçlar", "Short-term debt",                     # a sum of these: ``short_debt``
      ("DebtCurrent", "LongTermDebtCurrent", "ShortTermBorrowings", "CommercialPaper"), 1),
     ("LongDebt", "bs", 1, "Uzun Vadeli Finansal Borçlar", "Long-term debt", ("LongTermDebtNoncurrent", "LongTermDebt"), 1),
     ("Liabilities", "bs", 0, "Toplam Yükümlülükler", "Total liabilities", ("Liabilities",), 1),
@@ -380,25 +381,36 @@ def parse_sec(text: str) -> list[dict]:
         months = _months(start, e)
         if months not in (3, 6, 9, 12):
             continue
+        def fact(c: str, st: str) -> float | None:
+            """Concept ``c`` at this period: a position at its end (balance sheet) or the
+            cumulative figure from the fiscal year's start; the latest filing's when restated."""
+            best = None
+            for f in at_end.get(c, {}).get(e, ()):
+                s = _day(f.get("start"))
+                if st == "bs":
+                    if s is not None:
+                        continue
+                elif s is None or abs((s - start).days) > 4:
+                    continue
+                if best is None or str(f.get("filed") or "") > str(best.get("filed") or ""):
+                    best = f
+            return None if best is None else _number(best.get("val"))
+
         items: dict[str, float] = {}
         for code, st, _d, _tr, _en, cands, sign in US_LINES:
             if code == "Shares":
                 continue
+            if code == "ShortDebt":                 # parts that add up, not alternatives (``short_debt``)
+                v = short_debt(lambda c: fact(c, "bs"))
+                if v is not None:
+                    items[code] = sign * v
+                continue
             for c in cands:
-                best = None
-                for f in at_end.get(c, {}).get(e, ()):
-                    s = _day(f.get("start"))
-                    if st == "bs":
-                        if s is not None:
-                            continue
-                    elif s is None or abs((s - start).days) > 4:
-                        continue
-                    if best is None or str(f.get("filed") or "") > str(best.get("filed") or ""):
-                        best = f
-                if best is not None and _number(best.get("val")) is not None:
+                v = fact(c, st)
+                if v is not None:
                     # SEC tags an expense or a payment as a positive amount (a tax benefit as a negative one); the
                     # statements here show what goes out as negative, as Borsa İstanbul's do
-                    items[code] = sign * float(best["val"])
+                    items[code] = sign * v
                     break
         if "OperatingCF" in items and "Capex" in items:
             items["FCF"] = items["OperatingCF"] + items["Capex"]
@@ -407,14 +419,49 @@ def parse_sec(text: str) -> list[dict]:
         docs[period_of(e)] = {"period": period_of(e), "months": months, "fiscal_year": fiscal_year(start),
                               "period_end": e.isoformat(), "items": items}
     # shares outstanding come from the cover page, dated a few weeks after the period: the latest is put on the newest period
-    shares = sorted((f for f in series("EntityCommonStockSharesOutstanding") if _number(f.get("val"))), key=lambda f: (f["end"], str(f.get("filed") or "")))
-    if docs and shares:
-        newest = max(docs)
-        docs[newest]["items"]["Shares"] = float(shares[-1]["val"])
+    if docs:
+        total = cover_shares(series("EntityCommonStockSharesOutstanding"))
+        if total:
+            docs[max(docs)]["items"]["Shares"] = total
     return [docs[k] for k in sorted(docs)]
 
 
+def short_debt(value) -> float | None:
+    """Short-term financial debt at a balance-sheet date, ``value(concept)`` giving a concept's
+    figure there (or None). ``DebtCurrent`` is the whole of it where a company tags it. Otherwise
+    the parts are added up: the current portion of long-term debt, and the short-term borrowings
+    beside it, which are not an alternative to it (Apple: 9.9 bn of the former and 2.0 bn of
+    commercial paper in September 2026). ``ShortTermBorrowings`` usually already includes commercial
+    paper, so commercial paper counts only when it is not tagged."""
+    whole = value("DebtCurrent")
+    if whole is not None:
+        return whole
+    parts = [value("LongTermDebtCurrent"), value("ShortTermBorrowings")]
+    if parts[1] is None:
+        parts[1] = value("CommercialPaper")
+    parts = [p for p in parts if p is not None]
+    return float(sum(parts)) if parts else None
+
+
+def cover_shares(facts: list[dict]) -> float | None:
+    """The shares outstanding of the newest cover page. A company with several classes of common
+    stock (Alphabet, Meta, Fox...) tags one figure per class in the same filing, with the same date:
+    they are added up (taking one of them would make the market value, and P/E and P/B with it, a
+    fraction of what it is). Classes that are not worth the same (Berkshire's A and B) are counted
+    one for one, which is the best a single count can do."""
+    facts = [f for f in facts if _number(f.get("val"))]
+    if not facts:
+        return None
+    newest = max(facts, key=lambda f: (str(f["end"]), str(f.get("filed") or "")))
+    same = [f for f in facts if f["end"] == newest["end"] and f.get("accn") == newest.get("accn")]
+    return float(sum(float(f["val"]) for f in same))
+
+
 # --------------------------------------------------------------------------- key figures (pure)
+# The lines behind each key figure, the first that has one wins (``_first``). Companies: the parent's share
+# (3Z, 2O), the total where a company leaves the split empty (3L, 2N). Banks: "Grubun Karı" (3ZA) is the
+# parent's profit, but their equity (2O, XVI. ÖZKAYNAKLAR) is the total, minorities included; insurers file
+# both totals (3Z, 2O "Özsermaye Toplamı"). ``EQUITY_BASIS`` says which; the page and the assistant say so too.
 KEYS: dict[str, dict[str, tuple[str, ...]]] = {
     "XI_29": {"revenue": ("3C",), "gross": ("3D",), "operating": ("3DF",), "net": ("3Z", "3L"), "da": ("4B",), "assets": ("1BL",),
               "equity": ("2O", "2N"), "capital": ("2OA",), "cash": ("1AA",), "st_invest": ("1AB",)},
@@ -425,15 +472,23 @@ KEYS: dict[str, dict[str, tuple[str, ...]]] = {
 }
 # financial debt: every line is added up (companies: short and long bank loans and other financial liabilities, leases included)
 DEBT = {"XI_29": ("2AA", "2AAG", "2BA", "2BB"), US_GROUP: ("ShortDebt", "LongDebt")}
+EQUITY_BASIS = {"XI_29": "parent", US_GROUP: "parent", "UFRS_K": "total", "UFRS": "total"}
 SUMMARY_COLS = ["symbol", "market", "fin_group", "period", "currency", "revenue_ttm", "gross_profit_ttm", "operating_profit_ttm",
                 "net_profit_ttm", "ebitda_ttm", "total_assets", "equity", "net_debt", "cash", "financial_debt", "paid_capital", "shares",
                 "gross_margin", "net_margin", "roe", "updated_at"]
 
 
 def _first(items: dict, codes: tuple[str, ...]) -> float | None:
-    for c in codes:
-        if items.get(c) is not None:
-            return float(items[c])
+    """The first of ``codes`` that has a figure. A zero is passed over while another candidate is
+    left: İş Yatırım writes 0 for a line that is empty in a layout, and a company that does not
+    split its profit or equity into the parent's and the minorities' share (most solo filers) has
+    0 in "Ana Ortaklık Payları" (3Z) and "Ana Ortaklığa Ait Özkaynaklar" (2O) and the figure in
+    the total (3L, 2N). The last candidate's zero is a zero."""
+    for i, c in enumerate(codes):
+        v = items.get(c)
+        if v is None or (v == 0 and i < len(codes) - 1):
+            continue
+        return float(v)
     return None
 
 
@@ -455,7 +510,8 @@ def summarize(symbol: str, market: str, group: str, docs: list[dict], now: datet
     """One company's key figures from its period documents (``period``, ``months``,
     ``fiscal_year``, ``items``): the newest period's balance sheet and the trailing twelve months of
     the flows. Margins are of revenue; ROE is the trailing twelve months' net profit (the parent's
-    share) over the parent's equity at the period end. Net debt (companies, US) is financial debt
+    share) over the parent's equity at the period end (a bank's and an insurer's equity, and an
+    insurer's profit, are totals with the minorities' share in them: ``EQUITY_BASIS``). Net debt (companies, US) is financial debt
     less cash and short-term financial investments; a bank's or an insurer's has no meaning and is
     left out (for a US filer: one without current assets, which is how banks and insurers file).
     Paid-in capital is the number of shares at Borsa İstanbul (one lira nominal each)."""
@@ -536,6 +592,13 @@ def _raw(conn, market: str, symbol: str, group: str, ask: str, text: str, at: st
     return int(cur.lastrowid)
 
 
+def _gap(conn, symbol: str, period: str, at: str) -> None:
+    """A Borsa İstanbul period asked for and not there (``plan_bist`` reads when and how often)."""
+    conn.execute("""INSERT INTO gap (market, symbol, period, asked_at, tries) VALUES ('bist', ?, ?, ?, 1)
+                    ON CONFLICT (market, symbol, period) DO UPDATE SET asked_at = excluded.asked_at, tries = gap.tries + 1""",
+                 (symbol, period, at))
+
+
 def store_isy(conn, symbol: str, group: str, periods: tuple[str, ...], text: str, now: datetime | None = None) -> dict:
     """One MaliTablo answer into the store: the raw reply, the layout's lines, a document for each
     period that has figures, a gap for each asked period that has none. ``{"empty", "stored",
@@ -555,9 +618,7 @@ def store_isy(conn, symbol: str, group: str, periods: tuple[str, ...], text: str
             conn.execute("DELETE FROM gap WHERE market = 'bist' AND symbol = ? AND period = ?", (symbol, p))
             stored += 1
         else:
-            conn.execute("""INSERT INTO gap (market, symbol, period, asked_at, tries) VALUES ('bist', ?, ?, ?, 1)
-                            ON CONFLICT (market, symbol, period) DO UPDATE SET asked_at = excluded.asked_at, tries = gap.tries + 1""",
-                         (symbol, p, at))
+            _gap(conn, symbol, p, at)
     conn.execute("""INSERT INTO company (market, symbol, grp, checked_at, fetched_at) VALUES ('bist', ?, ?, ?, ?)
                     ON CONFLICT (market, symbol) DO UPDATE SET grp = excluded.grp, checked_at = excluded.checked_at, fetched_at = excluded.fetched_at""",
                  (symbol, group, at, at))
@@ -598,6 +659,7 @@ class Holding:
     periods: set[str] = field(default_factory=set)
     gaps: dict[str, tuple[str, int]] = field(default_factory=dict)      # period -> (asked at, tries)
     newest_end: str | None = None
+    failed: list[str] = field(default_factory=list)                     # when its requests failed (``resting`` reads the recent ones)
 
 
 def holdings(conn, market: str) -> dict[str, Holding]:
@@ -611,6 +673,8 @@ def holdings(conn, market: str) -> dict[str, Holding]:
             h.newest_end = end
     for symbol, period, asked, tries in conn.execute("SELECT symbol, period, asked_at, tries FROM gap WHERE market = ?", (market,)):
         out.setdefault(symbol, Holding()).gaps[period] = (asked, int(tries))
+    for symbol, at in conn.execute("SELECT symbol, at FROM failed WHERE market = ? ORDER BY at", (market,)):
+        out.setdefault(symbol, Holding()).failed.append(str(at))
     return out
 
 
@@ -629,6 +693,18 @@ def _older(stamp: str | None, today: date, days: int) -> bool:
     return d is None or (today - d).days >= days
 
 
+def resting(h: Holding | None, today: date) -> bool:
+    """A company whose request failed today (an answer that could not be read, a server error after
+    the retries) is not asked again before tomorrow, in this run's later rounds either; one that
+    failed ``FAIL_TRIES`` times in the last ``FAIL_DAYS`` days rests until the oldest of those
+    failures is older than that. Without it a broken answer would be asked for in every round of
+    every evening."""
+    if h is None or not h.failed:
+        return False
+    days = [d for d in (_day(at) for at in h.failed) if d is not None and (today - d).days < FAIL_DAYS]
+    return today in days or len(days) >= FAIL_TRIES
+
+
 def _final(h: Holding, period: str, today: date) -> bool:
     """A period that was asked for well after its deadlines and was not there: never asked again."""
     gap = h.gaps.get(period)
@@ -640,7 +716,7 @@ def plan_bist(today: date, universe: list[str], filers: dict[str, date], held: d
     """The İş Yatırım requests of one run, most useful first, at most ``budget``:
 
     1. filed: a company that filed a financial report with KAP in the last ``FILED_DAYS`` days and
-       whose store lacks the quarter before the filing: once a day (the source may take a day or two
+       whose store lacks the quarter the filing is about (``latest_period`` of the filing day): once a day (the source may take a day or two
        to add it), newest filings first;
     2. sweep: a known company that lacks the quarter whose deadlines have all passed
        (``sweep_period``): a filing the KAP list missed, at most every ``SWEEP_EVERY`` days and
@@ -652,6 +728,8 @@ def plan_bist(today: date, universe: list[str], filers: dict[str, date], held: d
        older one. A period asked for once and not there long after its deadline (the company was
        not listed yet) is not asked again.
 
+    A company whose request failed today, or kept failing, is left out (``resting``).
+
     ``universe``: the Borsa İstanbul symbols to cover; ``filers``: symbol -> day of its newest
     financial report on KAP; ``held``: ``holdings``."""
     tasks: list[Task] = []
@@ -660,7 +738,7 @@ def plan_bist(today: date, universe: list[str], filers: dict[str, date], held: d
     known = set(universe)
 
     def add(task: Task) -> None:
-        if task.symbol not in asked:
+        if task.symbol not in asked and not resting(held.get(task.symbol), today):
             asked.add(task.symbol)
             tasks.append(task)
 
@@ -670,7 +748,9 @@ def plan_bist(today: date, universe: list[str], filers: dict[str, date], held: d
         h = held.get(symbol) or Holding()
         if h.group == "" and not _older(h.checked_at, today, 30):
             continue
-        target = quarter_end_before(filed)
+        # the quarter the filing is about: the newest one that had settled on the day it was filed (a late
+        # June report filed on 2 October is June's, not September's, which nobody has reported yet)
+        target = latest_period(filed)
         gap = h.gaps.get(target)
         if target in h.periods or (gap and not _older(gap[0], today, 1)):
             continue
@@ -691,7 +771,7 @@ def plan_bist(today: date, universe: list[str], filers: dict[str, date], held: d
     history: list[list[Task]] = []
     for symbol in universe:
         h = held.get(symbol)
-        if not h or not h.group or symbol in asked:
+        if not h or not h.group or symbol in asked or resting(h, today):
             continue
         missing = [p for p in wanted if p not in h.periods and (today - month_end(p)).days >= FINAL_GAP_DAYS and not _final(h, p, today)]
         chunks = []
@@ -713,6 +793,8 @@ def plan_us(today: date, universe: list[str], held: dict[str, Holding], per_run:
     due = []
     for symbol in universe:
         h = held.get(symbol)
+        if resting(h, today):
+            continue
         if h is None or h.fetched_at is None and h.checked_at is None:
             due.append(("", symbol))
             continue
@@ -803,22 +885,34 @@ class Sec:
         return self.http.get(SEC_FACTS_URL.format(cik=int(cik)))
 
 
+def _sec_form(ticker: str) -> str:
+    return ticker.upper().replace(".", "-").replace("/", "-")
+
+
 def sec_key(symbol: str) -> str:
-    """A US ticker as SEC writes it (BRK.B and BRK-B are both BRK-B there)."""
-    return symbol.upper().replace(".", "-").replace("/", "-")
+    """An app symbol as SEC writes the ticker. BRK.B and BRK-B are both BRK-B there; the serving
+    database stores class shares without the punctuation (BRKB, BFB: ``live.US_YAHOO``, Markets.php,
+    world.py), so those are mapped back first. ``ciks`` also answers the punctuation-free form of
+    every SEC ticker, for a class share that table does not list."""
+    from .live import US_YAHOO
+
+    symbol = symbol.upper()
+    return _sec_form(US_YAHOO.get(symbol, symbol))
 
 
 def ciks(conn, sec: Sec, today: date) -> dict[str, int]:
-    """SEC's ticker -> CIK list, fetched again when older than ``TICKERS_DAYS``."""
+    """SEC's ticker -> CIK list, fetched again when older than ``TICKERS_DAYS``. Each ticker is
+    also there without its dash (BRK-B as BRKB) unless that is another company's ticker."""
     row = conn.execute("SELECT MIN(fetched_at) FROM sec_ticker").fetchone()
     if not row or _older(row[0], today, TICKERS_DAYS):
         data = json.loads(sec.tickers())
         at = _now()
-        rows = [(sec_key(str(v["ticker"])), int(v["cik_str"]), str(v.get("title") or "")[:200], at) for v in data.values()]
+        rows = [(_sec_form(str(v["ticker"])), int(v["cik_str"]), str(v.get("title") or "")[:200], at) for v in data.values()]
         conn.execute("DELETE FROM sec_ticker")
         conn.executemany("INSERT OR REPLACE INTO sec_ticker (ticker, cik, title, fetched_at) VALUES (?, ?, ?, ?)", rows)
         conn.commit()
-    return {t: c for t, c in conn.execute("SELECT ticker, cik FROM sec_ticker")}
+    exact = {t: c for t, c in conn.execute("SELECT ticker, cik FROM sec_ticker")}
+    return {t.replace("-", ""): c for t, c in exact.items() if "-" in t} | exact
 
 
 # --------------------------------------------------------------------------- fetching
@@ -826,7 +920,10 @@ def fetch(settings: Settings, tasks: list[Task], isy: IsYatirim | None = None, s
           budget: int = 300, deadline: float | None = None, today: date | None = None) -> dict:
     """The tasks, in order, until ``budget`` requests were made or ``deadline`` (time.time()) passed.
     ``{"requests", "stored" (new or changed periods), "companies", "none", "failed", "left",
-    "stopped"/"aborted"}``. Everything a reply holds is committed before the next request."""
+    "stopped"/"aborted"}``. Everything a reply holds is committed before the next request. The
+    budget and the deadline are looked at before every request, not only every task: a company
+    whose layout is not known yet can take three (``GROUPS``). A failure is noted with the run's
+    day (``today``), which ``resting`` reads."""
     today = today or date.today()
     out = {"requests": 0, "stored": 0, "companies": 0, "none": 0, "failed": 0, "left": 0}
     if not tasks:
@@ -843,15 +940,22 @@ def fetch(settings: Settings, tasks: list[Task], isy: IsYatirim | None = None, s
     def used() -> int:
         return sum(c.http.requests - start for c, start in clients.values())
 
+    def can_ask() -> bool:
+        return used() < budget and (deadline is None or time.time() <= deadline)
+
     try:
         for n, task in enumerate(tasks):
-            if used() >= budget or (deadline is not None and time.time() > deadline):
+            if not can_ask():
                 out["left"] = len(tasks) - n
                 break
             try:
                 if task.market == "bist":
                     isy = use(isy or IsYatirim(settings))
-                    got = _fetch_isy(conn, isy, task)
+                    got = _fetch_isy(conn, isy, task, can_ask)
+                    if got.get("unfinished"):           # the budget or the deadline ran out between its layouts
+                        conn.commit()
+                        out["left"] = len(tasks) - n
+                        break
                 else:
                     sec = use(sec or Sec(settings))
                     if id_of is None:
@@ -886,7 +990,8 @@ def fetch(settings: Settings, tasks: list[Task], isy: IsYatirim | None = None, s
                 out["failed"] += 1
                 log.warning("financials: %s %s failed: %s", task.market, task.symbol, exc)
                 conn.execute("INSERT INTO failed (market, symbol, ask, at, error) VALUES (?, ?, ?, ?, ?)",
-                             (task.market, task.symbol, ",".join(task.periods), _now(), f"{type(exc).__name__}: {str(exc)[:200]}"))
+                             (task.market, task.symbol, ",".join(task.periods), _now(datetime.combine(today, datetime.now().time())),
+                              f"{type(exc).__name__}: {str(exc)[:200]}"))
                 conn.commit()
                 if failures >= MAX_FAILURES:
                     out["aborted"] = f"{MAX_FAILURES} requests failed in a row"
@@ -898,14 +1003,34 @@ def fetch(settings: Settings, tasks: list[Task], isy: IsYatirim | None = None, s
     return out
 
 
-def _fetch_isy(conn, isy: IsYatirim, task: Task) -> dict:
+def _fetch_isy(conn, isy: IsYatirim, task: Task, can_ask=lambda: True) -> dict:
+    """One task's request(s). A layout not known yet is found by trying (``GROUPS``), asking first
+    whether the run may still ask (``can_ask``): when it may not, ``{"unfinished": True}`` and
+    nothing is concluded about the company.
+
+    The answer with no lines means two things. For four quarters the company has figures in, it is
+    the wrong layout. For four quarters before the company was listed it is the same answer (checked
+    on the real source: ASTOR, XI_29, 2018), so a company known in a layout that answers nothing for
+    quarters older than any it holds (or for a ``history`` task, which only asks for quarters long
+    past their deadlines) gets a gap for each of them: they are older than ``FINAL_GAP_DAYS`` and are
+    never asked again. Forgetting the layout there instead would make every round find it again and
+    ask for the same years once more, every evening. Otherwise the layout it was known in answers
+    nothing now: it is forgotten and the next round finds it again by trying."""
     groups = (task.group,) if task.group else GROUPS
     for group in groups:
+        if not can_ask():
+            return {"stored": 0, "unfinished": True}
         res = store_isy(conn, task.symbol, group, task.periods, isy.table(task.symbol, group, task.periods))
         if not res["empty"]:
             return {"stored": res["stored"]}
     if task.group:
-        # the layout it was known in answers nothing now: the next run finds it again by trying
+        row = conn.execute("SELECT MIN(period) FROM period WHERE market = 'bist' AND symbol = ? AND grp = ?", (task.symbol, task.group)).fetchone()
+        oldest = row[0] if row else None
+        if task.why == "history" or (oldest and task.periods and max(task.periods) < oldest):
+            at = _now()
+            for p in task.periods:
+                _gap(conn, task.symbol, p, at)
+            return {"stored": 0}
         conn.execute("UPDATE company SET grp = NULL WHERE market = 'bist' AND symbol = ?", (task.symbol,))
         return {"stored": 0}
     mark_none(conn, "bist", task.symbol)
@@ -919,6 +1044,10 @@ def backfill(settings: Settings, market: str, symbols: list[str], years: int = Y
     is left to ask or ``budget`` requests were made."""
     today = today or date.today()
     total = {"requests": 0, "stored": 0, "companies": 0, "none": 0, "failed": 0, "rounds": 0}
+    # one client per source for the whole backfill: a new one would not know when the last round's
+    # last request went out, and the next round's first would follow it without the interval
+    isy = isy or (IsYatirim(settings) if market == "bist" else None)
+    sec = sec or (Sec(settings) if market != "bist" else None)
     while total["requests"] < budget and total["rounds"] < 4 * years + 4:
         with connect(settings) as conn:
             held = holdings(conn, market)

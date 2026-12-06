@@ -593,10 +593,15 @@ final class AgentTools
         return $out;
     }
 
-    /** The lines the assistant follows over time, by layout: [code => name]. */
-    private const FIN_KEYS = [
-        'XI_29' => ['3C' => 'satışlar', '3D' => 'brüt kâr', '3DF' => 'faaliyet kârı', '3Z' => 'net kâr (ana ortaklık)', '4C' => 'işletme nakit akışı'],
-        'UFRS_K' => ['3C' => 'net faiz geliri', '3CA' => 'net ücret ve komisyon geliri', '3ZA' => 'net kâr (grup)', '3Z' => 'net kâr'],
+    /**
+     * The lines the assistant follows over time, by layout: [code => name]. "a|b": the first the
+     * document has (FinancialsController::pick): a company that leaves the parent / minority split
+     * empty has its net profit only in the total (3L), a bank document without "Grubun Karı" (3ZA)
+     * only in 3Z.
+     */
+    public const FIN_KEYS = [
+        'XI_29' => ['3C' => 'satışlar', '3D' => 'brüt kâr', '3DF' => 'faaliyet kârı', '3Z|3L' => 'net kâr (ana ortaklık)', '4C' => 'işletme nakit akışı'],
+        'UFRS_K' => ['3C' => 'net faiz geliri', '3CA' => 'net ücret ve komisyon geliri', '3ZA|3Z' => 'net kâr (grup)', '3Z' => 'net kâr (azınlık dahil)'],
         'UFRS' => ['3Z' => 'net kâr'],
         'US_GAAP' => ['Revenue' => 'satışlar', 'GrossProfit' => 'brüt kâr', 'OperatingIncome' => 'faaliyet kârı', 'NetIncome' => 'net kâr', 'OperatingCF' => 'işletme nakit akışı'],
     ];
@@ -617,7 +622,7 @@ final class AgentTools
             $by[$p['fiscal_year'] . '-' . $p['months']] = $p;
         }
         $newest = $d['periods'][0] ?? null;
-        $line = fn(array $p, string $code) => $m($p['items'][$code] ?? null);
+        $line = fn(array $p, string $code) => $m($F::pick($p['items'], $code));
         $annual = [];
         foreach (array_slice(array_values(array_filter($d['periods'], fn($p) => $p['months'] === 12)), 0, 5) as $p) {
             $row = ['fiscal_year' => $p['fiscal_year'], 'period_end' => $p['period_end']];
@@ -640,9 +645,9 @@ final class AgentTools
             'symbol' => $symbol, 'company_type' => $d['group_name'], 'currency' => $d['currency'], 'unit' => $cur . ' (oranlar yüzde ya da kat)',
             'newest_period' => $newest ? ['period_end' => $newest['period_end'], 'months_of_fiscal_year' => $newest['months'], 'fiscal_year' => $newest['fiscal_year']] : null,
             'trailing_12_months' => ['revenue' => $m($s['revenue_ttm']), 'gross_profit' => $m($s['gross_profit_ttm']), 'operating_profit' => $m($s['operating_profit_ttm']),
-                                     'net_profit_parent' => $m($s['net_profit_ttm']), 'ebitda' => $m($s['ebitda_ttm']),
+                                     'net_profit' => $m($s['net_profit_ttm']), 'net_profit_is' => $d['basis']['net'], 'ebitda' => $m($s['ebitda_ttm']),
                                      'gross_margin_pct' => $pc($s['gross_margin']), 'net_margin_pct' => $pc($s['net_margin']), 'roe_pct' => $pc($s['roe'])],
-            'balance_at_period_end' => ['total_assets' => $m($s['total_assets']), 'equity_parent' => $m($s['equity']), 'cash' => $m($s['cash']),
+            'balance_at_period_end' => ['total_assets' => $m($s['total_assets']), 'equity' => $m($s['equity']), 'equity_is' => $d['basis']['equity'], 'cash' => $m($s['cash']),
                                         'financial_debt' => $m($s['financial_debt']), 'net_debt' => $m($s['net_debt'])],
             'valuation' => ['price' => $r['price'], 'price_date' => $r['price_date'], 'market_cap' => $m($r['market_cap']),
                             'pe' => $r['pe'] === null ? null : round($r['pe'], 1), 'pb' => $r['pb'] === null ? null : round($r['pb'], 2)],

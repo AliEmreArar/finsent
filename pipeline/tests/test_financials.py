@@ -59,10 +59,14 @@ class Resp:
 
 class FakeIsy:
     """İş Yatırım as a session: ``companies`` = symbol -> (layout, {period: {code: value}}). Any four
-    periods are answered (null where a period has no figures), the wrong layout with no lines."""
+    periods are answered (null where a period has no figures), the wrong layout with no lines.
+    ``listed_only``: four periods none of which has figures are answered with no lines too, as the
+    real source answers for the quarters before a company was listed. ``broken``: symbols whose
+    answer is an error."""
 
-    def __init__(self, companies: dict, status: int = 200):
+    def __init__(self, companies: dict, status: int = 200, listed_only: bool = False, broken: tuple = ()):
         self.companies, self.status, self.calls, self.headers = companies, status, [], {}
+        self.listed_only, self.broken = listed_only, set(broken)
 
     def get(self, url, params=None, timeout=None):
         assert url == fin.ISY_URL and params["exchange"] == "TRY"
@@ -70,8 +74,12 @@ class FakeIsy:
         self.calls.append((params["companyCode"], params["financialGroup"], periods))
         if self.status != 200:
             return Resp(self.status)
+        if params["companyCode"] in self.broken:
+            return Resp(200, '{"ok": false, "errorCode": "E1", "errorDescription": "beklenmeyen hata"}')
         group, data = self.companies.get(params["companyCode"], (None, {}))
         rows = []
+        if self.listed_only and not any(p in data for p in periods):
+            group = None
         if group == params["financialGroup"]:
             for code in sorted({c for v in data.values() for c in v}):
                 rows.append({"itemCode": code, "itemDescTr": f"Kalem {code}", "itemDescEng": None,
@@ -108,7 +116,7 @@ def test_the_companies_layout_is_read_line_by_line_with_its_statements_and_inden
     assert lines["1AA"][4] == "Cash and Cash Equivalents"                  # the source's no-break spaces are plain spaces
     assert p["values"]["2026-09"]["1BL"] == 2_583_379_000_000 and p["values"]["2026-09"]["3Z"] == 80_330_000_000
     assert p["values"]["2025-12"]["1BL"] == 2_482_297_808_574
-    assert "1BM" not in p["values"]["2026-09"] or p["values"]["2026-09"]["1BM"] == 0      # a heading line: zero, kept in the store
+    assert p["values"]["2026-09"]["1BM"] == 0                              # a heading line: zero, kept in the store
 
 
 def test_banks_and_insurers_have_layouts_of_their_own_and_the_wrong_one_answers_nothing():
@@ -158,6 +166,20 @@ def test_the_key_figures_of_a_company_from_its_last_two_years(settings):
     assert s["currency"] == "TRY" and s["market"] == "bist" and s["fin_group"] == "XI_29"
 
 
+def test_a_zero_in_the_parents_share_falls_back_to_the_total():
+    # a company that leaves the parent / minority split empty: İş Yatırım writes 0 in 3Z and 2O
+    assert fin._first({"3Z": 0.0, "3L": 5.0}, ("3Z", "3L")) == 5.0 and fin._first({"2O": 0.0, "2N": 7.0}, ("2O", "2N")) == 7.0
+    assert fin._first({"3Z": 0.0}, ("3Z", "3L")) is None and fin._first({"3Z": 4.0, "3L": 5.0}, ("3Z", "3L")) == 4.0
+    assert fin._first({"3Z": 0.0, "3L": 0.0}, ("3Z", "3L")) == 0.0          # the last candidate's zero is a zero
+    solo = [{"period": p, "months": int(p[5:]), "fiscal_year": int(p[:4]), "period_end": str(fin.month_end(p)),
+             "items": {"3C": 100.0 * int(p[5:]), "3Z": 0.0, "3L": 10.0 * int(p[5:]), "2O": 0.0, "2N": 400.0, "1BL": 900.0}}
+            for p in ("2026-09", "2025-12", "2025-09")]
+    s = fin.summarize("SOLO", "bist", "XI_29", solo)
+    assert s["net_profit_ttm"] == 90.0 + 120.0 - 90.0 and s["equity"] == 400.0
+    assert s["roe"] == pytest.approx(120.0 / 400.0) and s["net_margin"] == pytest.approx(120.0 / 1200.0)
+    assert fin.EQUITY_BASIS["UFRS_K"] == fin.EQUITY_BASIS["UFRS"] == "total" and fin.EQUITY_BASIS["XI_29"] == "parent"
+
+
 def test_a_banks_figures_have_no_net_debt_and_no_margins(settings):
     conn = fin.connect(settings)
     fin.store_isy(conn, "AKBNK", "UFRS_K", Q26, fixture("isy_akbnk.json"))
@@ -182,8 +204,31 @@ def test_us_company_facts_become_cumulative_periods_of_the_fiscal_year():
     assert fy["items"]["CostOfRevenue"] < 0 < fy["items"]["GrossProfit"]
     assert fy["items"]["Shares"] == 14_532_182_000 and "Shares" not in q3["items"]          # the cover page's count, on the newest period
     assert "2023-09" not in docs and docs["2024-09"]["months"] == 12                          # the first year end has none before it
+    # the current portion of long-term debt and commercial paper are both short-term debt
+    assert fy["items"]["ShortDebt"] == 9_906_000_000 + 1_997_000_000
     s = fin.summarize("AAPL", "us", fin.US_GROUP, [d for p, d in docs.items() if p <= "2026-06"])
     assert s["net_profit_ttm"] == 101_464_000_000 + 112_010_000_000 - 84_544_000_000 and s["currency"] == "USD"
+    assert s["financial_debt"] == docs["2026-06"]["items"]["ShortDebt"] + docs["2026-06"]["items"]["LongDebt"]
+
+
+def test_short_term_debt_adds_its_parts_and_share_classes_add_up():
+    have = lambda d: (lambda c: d.get(c))           # noqa: E731
+    assert fin.short_debt(have({"DebtCurrent": 5.0, "LongTermDebtCurrent": 3.0, "CommercialPaper": 1.0})) == 5.0   # the whole, where tagged
+    assert fin.short_debt(have({"LongTermDebtCurrent": 3.0, "CommercialPaper": 1.0})) == 4.0
+    assert fin.short_debt(have({"LongTermDebtCurrent": 3.0, "ShortTermBorrowings": 2.0, "CommercialPaper": 1.0})) == 5.0   # paper is in the borrowings
+    assert fin.short_debt(have({"CommercialPaper": 1.0})) == 1.0 and fin.short_debt(have({})) is None
+    # Alphabet-like: one cover-page figure per class in the same filing; an older filing is not counted
+    facts = [{"end": "2026-07-20", "val": 5_800_000_000, "accn": "a1", "filed": "2026-07-25"},
+             {"end": "2026-10-20", "val": 5_790_000_000, "accn": "a2", "filed": "2026-10-28"},
+             {"end": "2026-10-20", "val": 860_000_000, "accn": "a2", "filed": "2026-10-28"},
+             {"end": "2026-10-20", "val": 5_450_000_000, "accn": "a2", "filed": "2026-10-28"}]
+    assert fin.cover_shares(facts) == 5_790_000_000 + 860_000_000 + 5_450_000_000
+    assert fin.cover_shares(facts[:1]) == 5_800_000_000 and fin.cover_shares([]) is None
+    data = json.loads(fixture("sec_aapl.json"))
+    data["facts"]["dei"]["EntityCommonStockSharesOutstanding"]["units"]["shares"].append(
+        {"end": "2026-10-23", "val": 1_000_000, "accn": "0000320193-26-000026", "fy": 2026, "fp": "FY", "form": "10-K", "filed": "2026-11-03"})
+    newest = fin.parse_sec(json.dumps(data))[-1]
+    assert newest["items"]["Shares"] == 14_532_182_000 + 1_000_000
 
 
 # --------------------------------------------------------------------------- what a run asks for
@@ -217,6 +262,35 @@ def test_a_run_asks_the_filers_first_then_late_filers_new_companies_and_history(
         assert name not in {t.symbol for t in tasks}, name
     assert len({t.symbol for t in tasks if t.why != "history"}) == len([t for t in tasks if t.why != "history"])    # one request a company
     assert fin.plan_bist(TODAY, universe, filers, held, budget=2) == tasks[:2]
+
+
+def test_a_report_filed_just_after_a_quarter_ends_is_the_quarter_before():
+    full = [fin.shift("2026-03", -i) for i in range(20)]                  # a late filer: has March, lacks June
+    today = date(2026, 10, 3)
+    tasks = fin.plan_bist(today, ["LATE"], {"LATE": date(2026, 10, 2)}, {"LATE": H(periods=full)})
+    assert [(t.why, t.periods) for t in tasks] == [("filed", fin.chunk("2026-06"))]          # not September, which nobody has yet
+    done = {"LATE": H(periods=["2026-06"] + full, gaps={"2026-09": ("2026-10-03 22:20:00", 1)})}
+    assert fin.plan_bist(date(2026, 10, 4), ["LATE"], {"LATE": date(2026, 10, 2)}, done) == []
+
+
+def test_a_company_whose_request_failed_rests():
+    full = [fin.shift("2026-09", -i) for i in range(20)]
+    base = dict(periods=full[1:])
+    filers = {"A": date(2026, 12, 5)}
+    assert [t.symbol for t in fin.plan_bist(TODAY, ["A"], filers, {"A": H(**base)})] == ["A"]
+    today_failed = H(**base)
+    today_failed.failed = ["2026-12-06 22:21:00"]
+    assert fin.plan_bist(TODAY, ["A"], filers, {"A": today_failed}) == []                     # not again today
+    yesterday = H(**base)
+    yesterday.failed = ["2026-12-05 22:21:00"]
+    assert [t.symbol for t in fin.plan_bist(TODAY, ["A"], filers, {"A": yesterday})] == ["A"]
+    thrice = H(**base)
+    thrice.failed = ["2026-12-01 22:21:00", "2026-12-03 22:21:00", "2026-12-05 22:21:00"]
+    assert fin.plan_bist(TODAY, ["A"], filers, {"A": thrice}) == [] and fin.resting(thrice, date(2026, 12, 7))
+    assert not fin.resting(thrice, date(2026, 12, 8)) and not fin.resting(None, TODAY)        # the oldest is a week old: two left
+    us = H(fin.US_GROUP)
+    us.failed = ["2026-12-06 10:00:00"]
+    assert fin.plan_us(TODAY, ["NEW", "BAD"], {"BAD": us}) == [fin.Task("us", "NEW", (), fin.US_GROUP, "due")]
 
 
 def test_history_is_asked_newest_gap_first_across_companies():
@@ -253,6 +327,48 @@ def test_a_company_s_layout_is_found_once_and_remembered(settings):
     assert {t.group for t in nxt} == {"UFRS_K"} and "GONE" not in {t.symbol for t in nxt}
 
 
+def test_a_failure_is_noted_and_the_company_is_not_asked_again_in_the_next_round(settings):
+    fake = FakeIsy({"GOOD": ("XI_29", quarters("2026-09", 4))}, broken=("BAD",))
+    isy = fin.IsYatirim(settings, session=fake)
+    out = fin.fetch(settings, fin.plan_bist(TODAY, ["BAD", "GOOD"], {}, {}), isy=isy, today=TODAY)
+    assert out["failed"] == 1 and out["companies"] == 1
+    with fin.connect(settings) as conn:
+        held = fin.holdings(conn, "bist")
+    assert held["BAD"].failed and held["BAD"].failed[0].startswith("2026-12-06")
+    assert "BAD" not in {t.symbol for t in fin.plan_bist(TODAY, ["BAD", "GOOD"], {}, held)}
+
+
+def test_the_budget_is_looked_at_before_every_layout_tried(settings):
+    fake = FakeIsy({})
+    out = fin.fetch(settings, [fin.Task("bist", "NEWCO", fin.chunk("2026-09"), None, "new"), fin.Task("bist", "OTHER", fin.chunk("2026-09"), None, "new")],
+                    isy=fin.IsYatirim(settings, session=fake), budget=2, today=TODAY)
+    assert out["requests"] == len(fake.calls) == 2 and out["left"] == 2 and out["none"] == 0
+    with fin.connect(settings) as conn:
+        assert "NEWCO" not in fin.holdings(conn, "bist")                 # not concluded to have no statements: it was not asked in every layout
+
+
+def test_quarters_before_the_listing_get_gaps_and_are_not_asked_again(settings):
+    fake = FakeIsy({"NEWCO": ("XI_29", quarters("2026-09", 8))}, listed_only=True)       # listed two years ago
+    isy = fin.IsYatirim(settings, session=fake)
+    out = fin.backfill(settings, "bist", ["NEWCO"], years=5, today=TODAY, isy=isy)
+    with fin.connect(settings) as conn:
+        h = fin.holdings(conn, "bist")["NEWCO"]
+    assert h.group == "XI_29" and h.periods == set(quarters("2026-09", 8)) and out["stored"] == 8
+    assert {"2024-09", "2022-03"} <= set(h.gaps)                      # the years before the listing: asked once, noted
+    calls = len(fake.calls)
+    assert fin.plan_bist(TODAY, ["NEWCO"], {}, {"NEWCO": h}) == [] and fin.plan_bist(date(2026, 12, 7), ["NEWCO"], {}, {"NEWCO": h}) == []
+    again = fin.backfill(settings, "bist", ["NEWCO"], years=5, today=TODAY, isy=isy)
+    assert again["requests"] == 0 and len(fake.calls) == calls
+
+
+def test_a_backfill_uses_one_client_for_all_its_rounds(settings, monkeypatch):
+    fake, made = FakeIsy({"THYAO": ("XI_29", quarters("2026-09", 9))}), []
+    real = fin.IsYatirim
+    monkeypatch.setattr(fin, "IsYatirim", lambda s: made.append(1) or real(s, session=fake))
+    out = fin.backfill(settings, "bist", ["THYAO"], years=3, today=TODAY)
+    assert out["rounds"] >= 2 and made == [1]
+
+
 def test_a_source_that_says_stop_ends_the_run_and_failures_in_a_row_too(settings, monkeypatch):
     tasks = [fin.Task("bist", s, fin.chunk("2026-09"), "XI_29", "filed") for s in ("A", "B", "C")]
     out = fin.fetch(settings, tasks, isy=fin.IsYatirim(settings, session=FakeIsy({}, status=429)), today=TODAY)
@@ -276,6 +392,18 @@ def test_a_backfill_fills_the_years_and_a_second_one_asks_nothing(settings):
     assert again["requests"] == 0 and len(fake.calls) == calls
 
 
+def test_sec_tickers_are_also_found_without_their_dash(settings):
+    class Tickers:
+        def tickers(self):
+            return json.dumps({"0": {"cik_str": 1067983, "ticker": "BRK-B", "title": "BERKSHIRE"}, "1": {"cik_str": 1, "ticker": "ABCD", "title": "A"},
+                               "2": {"cik_str": 2, "ticker": "ABC-D", "title": "B"}})
+
+    with fin.connect(settings) as conn:
+        ids = fin.ciks(conn, Tickers(), TODAY)
+    assert ids["BRK-B"] == ids["BRKB"] == 1067983
+    assert ids["ABCD"] == 1 and ids["ABC-D"] == 2                     # a dashless form never hides another company's ticker
+
+
 def test_us_facts_are_fetched_by_cik_and_an_unknown_ticker_is_noted(settings):
     class FakeSec:
         def __init__(self):
@@ -291,7 +419,7 @@ def test_us_facts_are_fetched_by_cik_and_an_unknown_ticker_is_noted(settings):
     fake = FakeSec()
     out = fin.fetch(settings, fin.plan_us(TODAY, ["AAPL", "ZZZZ"], {}), sec=fin.Sec(settings, session=fake), today=TODAY)
     assert fake.urls == [fin.SEC_TICKERS_URL, fin.SEC_FACTS_URL.format(cik=320193)] and out["none"] == 1 and out["stored"] > 0
-    assert fin.sec_key("BRK.B") == "BRK-B"
+    assert fin.sec_key("BRK.B") == "BRK-B" and fin.sec_key("BRKB") == "BRK-B" and fin.sec_key("bfb") == "BF-B"
     with fin.connect(settings) as conn:
         held = fin.holdings(conn, "us")
         assert conn.execute("SELECT COUNT(*) FROM raw WHERE market = 'us'").fetchone()[0] == 1

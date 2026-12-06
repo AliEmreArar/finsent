@@ -136,7 +136,7 @@ Bilmen gerekenler:
 - **Aynı iş iki kez başlamaz; aynı kaynağa iki iş birden gitmez.** İş başına bir kilit, kaynak
   başına (Yahoo, Binance, KAP, takas servisi) ortak bir kilit vardır. Her işin bir süre sınırı
   vardır (canlı fiyatlar 2–5 dakika, `kap-now` 14 dakika, `daily-bist` 30 dakika, `daily-world`
-  60 dakika, `evening` 90 dakika, `morning` 120 dakika).
+  60 dakika, `financials` 60 dakika, `evening` 90 dakika, `morning` 120 dakika).
 - **Bulut dosyası yokken** (hedef yerel veritabanı) cron'dan yalnızca ücretsiz işler çalışır
   (`live-*`, `daily-*`, `research`, `research-weekly`, `gold`, `watch`); `kap-now`, `evening`,
   `morning`, `x-now`, `funds-*`, `financials`, `follow` ve `bots` "atlandı" yazıp çıkar. `.env`'de
@@ -232,6 +232,8 @@ Hepsi `.env`'de, hepsinin çalışan bir varsayılanı var (`.env.example` açı
 | `FINSENT_LLM_EFFORT` | `low` | Grok'un yapılandırılmış metinlerinde düşünme düzeyi |
 | `FINSENT_FINANCIALS_BUDGET`, `FINSENT_FINANCIALS_US_PER_RUN` | `300`, `40` | `financials` işinin bir akşamda İş Yatırım'a ve SEC'e en çok kaç istek atacağı |
 | `FINSENT_FINANCIALS_INTERVAL_S`, `FINSENT_SEC_INTERVAL_S` | `3`, `1` | İki istek arasındaki saniye (İş Yatırım, SEC) |
+| `FINSENT_FINANCIALS_MINUTES` | `40` | `financials` işinin kaç dakika istek atacağı: İş Yatırım bitimden on dakika önce, SEC bitimde durur; sonrası sunucu veritabanına yüklemedir (işin sınırı 60 dakika) |
+| `FINSENT_FINANCIALS_USER_AGENT` | `finsent/1.0 (personal research project)` | İş Yatırım'a giden isteklerin tarayıcı adı; genel bir ad, kişisel bilgi yok |
 | `FINSENT_SEC_USER_AGENT` | `finsent/1.0 (personal research project)` | SEC bir gün genel adı reddederse buraya bir iletişim adresi eklenebilir (SEC'in adil kullanım kuralı bunu ister); varsayılan kişisel bilgi göndermez |
 
 `.env` düz metin olarak (ANAHTAR=DEĞER) okunur, kabuk kodu olarak çalıştırılmaz; değerin

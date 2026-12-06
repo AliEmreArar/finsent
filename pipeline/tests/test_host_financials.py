@@ -29,9 +29,9 @@ def box(tmp_path, monkeypatch):
     return settings, db, marks
 
 
-def sources(monkeypatch, isy_companies: dict, sec_status: int = 200):
+def sources(monkeypatch, isy_companies: dict, sec_status: int = 200, **isy_kw):
     """İş Yatırım and SEC as sessions behind the module's own clients."""
-    isy = FakeIsy(isy_companies)
+    isy = FakeIsy(isy_companies, **isy_kw)
     sec_urls = []
 
     class FakeSec:
@@ -82,6 +82,35 @@ def test_an_evening_asks_the_filers_and_the_new_writes_and_the_next_evening_asks
     again = host_financials.run(settings, NOW.replace(day=7))
     assert again["ok"] is True and again["planned"] == again["us_planned"] == 0 and len(isy.calls) == calls and marks == []
     assert "requests" not in again and "wrote" not in again and "version" not in again
+
+
+def test_a_company_listed_two_years_ago_costs_nothing_on_the_next_evenings(box, monkeypatch):
+    settings, _, _ = box
+    # the real source answers no lines at all for the quarters before a listing, as for a wrong layout
+    isy, _ = sources(monkeypatch, {"NEWCO": ("XI_29", quarters("2026-09", 8))}, listed_only=True)
+    monkeypatch.setattr(host_financials, "serving_inputs", lambda s, today: (["NEWCO"], [], {}))
+    made = []
+    real = fin.IsYatirim
+    monkeypatch.setattr(fin, "IsYatirim", lambda s: made.append(1) or real(s))
+    out = host_financials.run(settings, NOW)
+    assert out["ok"] is True and out["requests"] == len(isy.calls) and made == [1]       # one client for every round
+    with fin.connect(settings) as conn:
+        assert fin.holdings(conn, "bist")["NEWCO"].group == "XI_29"
+    calls = len(isy.calls)
+    assert host_financials.run(settings, NOW)["planned"] == 0 and len(isy.calls) == calls
+    assert host_financials.run(settings, NOW.replace(day=7))["planned"] == 0 and len(isy.calls) == calls
+
+
+def test_a_company_whose_answer_is_broken_is_asked_once_an_evening(box, monkeypatch):
+    settings, _, _ = box
+    isy, _ = sources(monkeypatch, {"THYAO": ("XI_29", quarters("2026-09", 20))}, broken=("BAD",))
+    monkeypatch.setattr(host_financials, "serving_inputs", lambda s, today: (["BAD", "THYAO"], [], {}))
+    out = host_financials.run(settings, NOW)
+    assert out["failed"] == 1 and [c[0] for c in isy.calls].count("BAD") == 1             # not again in the later rounds
+    calls = len(isy.calls)
+    assert host_financials.run(settings, NOW)["planned"] == 0 and len(isy.calls) == calls
+    host_financials.run(settings, NOW.replace(day=7))
+    assert [c[0] for c in isy.calls].count("BAD") == 2                                    # tomorrow it is asked again
 
 
 def test_a_source_that_says_stop_is_reported_and_the_store_is_still_loaded(box, monkeypatch):

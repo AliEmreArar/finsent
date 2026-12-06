@@ -24,6 +24,17 @@ final class FinancialsController
     public const MAX_PERIODS = 21;
 
     public const GROUPS = ['XI_29' => 'Şirket', 'UFRS_K' => 'Banka', 'UFRS' => 'Sigorta şirketi', 'US_GAAP' => 'ABD şirketi (US GAAP)'];
+    /**
+     * What the summary's equity and net profit are, by layout (financials.py EQUITY_BASIS): companies
+     * and US filers give the parent's share; a bank's equity (XVI. ÖZKAYNAKLAR) and an insurer's equity
+     * and profit are totals with the minorities' share in them.
+     */
+    public const BASIS = [
+        'XI_29' => ['equity' => 'ana ortaklık payı', 'net' => 'ana ortaklık payı'],
+        'US_GAAP' => ['equity' => 'ana ortaklık payı', 'net' => 'ana ortaklık payı'],
+        'UFRS_K' => ['equity' => 'toplam özkaynak (azınlık payları dahil)', 'net' => 'ana ortaklık payı'],
+        'UFRS' => ['equity' => 'toplam özkaynak (azınlık payları dahil)', 'net' => 'toplam (azınlık payları dahil)'],
+    ];
     public const STATEMENTS = ['bs' => 'Bilanço', 'is' => 'Gelir tablosu', 'cf' => 'Nakit akışı', 'ex' => 'Dipnotlar'];
 
     public const NOTE_BIST = 'Tutarlar şirketlerin KAP\'a bildirdiği finansal raporlardandır (derleyen: İş Yatırım). Gelir tablosu ve nakit akışı '
@@ -73,6 +84,7 @@ final class FinancialsController
         return [
             'symbol' => $symbol, 'market' => $market, 'group' => $group, 'group_name' => self::GROUPS[$group] ?? $group,
             'currency' => (string) $summary['currency'], 'as_of' => (string) $summary['period'],
+            'basis' => self::BASIS[$group] ?? self::BASIS['XI_29'],
             'fetched_at' => $rows[0]['fetched_at'] ?? null, 'source' => self::source($symbol, $market),
             'summary' => $numbers, 'ratios' => self::ratios($price ? (float) $price['close'] : null, $numbers) + ['price_date' => $price['trade_date'] ?? null],
             'statements' => self::STATEMENTS, 'periods' => $periods, 'lines' => self::usedLines($lines, $periods),
@@ -105,7 +117,7 @@ final class FinancialsController
     /**
      * Price ratios at a price: market value = price × shares (Borsa İstanbul: paid-in capital, one
      * lira nominal a share); P/E over the trailing twelve months' net profit (the parent's share),
-     * P/B over the parent's equity. A loss or a negative equity has no ratio (null), not a negative one.
+     * P/B over the parent's equity (a bank's and an insurer's: the total, `BASIS`). A loss or a negative equity has no ratio (null), not a negative one.
      *
      * @param array<string,mixed> $s the summary row (numbers)
      * @return array{price: ?float, market_cap: ?float, pe: ?float, pb: ?float}
@@ -150,22 +162,41 @@ final class FinancialsController
     }
 
     /**
+     * A line of a document by its code, or the first of "code|code" that the document has. The
+     * serving copy leaves zeros out, so a company that does not split its net profit into the
+     * parent's and the minorities' share (3Z is 0 at İş Yatırım, the figure is in 3L) has no 3Z:
+     * '3Z|3L' then reads the total, as financials.py's `_first` does for the summary.
+     *
+     * @param array<string,mixed> $items
+     */
+    public static function pick(array $items, string $codes): ?float
+    {
+        foreach (explode('|', $codes) as $code) {
+            if (isset($items[$code]) && is_numeric($items[$code])) {
+                return (float) $items[$code];
+            }
+        }
+        return null;
+    }
+
+    /**
      * One quarter of a cumulative line: the period's figure less the one three months earlier in the
-     * same fiscal year (the first quarter is its own). Null when either is missing.
+     * same fiscal year (the first quarter is its own). Null when either is missing. `$code` may name
+     * alternatives ("3Z|3L", `pick`).
      *
      * @param array<string,array<string,mixed>> $byKey periods keyed "fiscal_year-months"
      */
     public static function quarter(array $byKey, int $fiscalYear, int $months, string $code): ?float
     {
-        $now = $byKey["$fiscalYear-$months"]['items'][$code] ?? null;
+        $now = self::pick($byKey["$fiscalYear-$months"]['items'] ?? [], $code);
         if ($now === null) {
             return null;
         }
         if ($months <= 3) {
-            return (float) $now;
+            return $now;
         }
-        $before = $byKey["$fiscalYear-" . ($months - 3)]['items'][$code] ?? null;
-        return $before === null ? null : (float) $now - (float) $before;
+        $before = self::pick($byKey["$fiscalYear-" . ($months - 3)]['items'] ?? [], $code);
+        return $before === null ? null : $now - $before;
     }
 
     /** Where the figures come from, with a link a reader can follow. @return array{name: string, url: string} */

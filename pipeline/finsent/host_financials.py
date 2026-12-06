@@ -14,6 +14,11 @@ financials   every evening at 22:20. Reports arrive in filing windows (a quarter
                the older quarters of the last five years a company lacks, a few at a time, so the
                history fills in over the first evenings without a backfill by hand.
 
+             A company whose request failed is not asked again that evening (nor after three
+             failures in a week: ``financials.resting``); the budget and the deadline are looked at
+             before every request. İş Yatırım stops ten minutes before ``FINSENT_FINANCIALS_MINUTES``
+             are over and SEC at the end, so the load always has time before the wrapper's hour.
+
              Then up to ``FINSENT_FINANCIALS_US_PER_RUN`` US companies whose next 10-Q or 10-K is due
              (SEC company facts, one request each, a second apart), and the store into the serving
              database: what is new or changed only (``financials.load_serving``).
@@ -41,6 +46,7 @@ log = logging.getLogger(__name__)
 BUDGET = 300                 # İş Yatırım requests per run (FINSENT_FINANCIALS_BUDGET)
 US_PER_RUN = 40              # SEC requests per run (FINSENT_FINANCIALS_US_PER_RUN)
 MINUTES = 40                 # fetching stops after this long (FINSENT_FINANCIALS_MINUTES); the wrapper's limit is an hour
+SEC_SHARE = 600              # ... İş Yatırım's part ends this many seconds before (at most a quarter of it): SEC's time is inside it
 ROUNDS = 4                   # plan-and-fetch rounds per run (a company's layout is found in one, its history asked in the next)
 FILED_SUBJECT = "Finansal Rapor"
 STOCK = re.compile(r"[A-Z0-9]{3,6}")
@@ -102,7 +108,12 @@ def run(settings: Settings, now: datetime) -> dict:
     started = time.time()
     today = now.date()
     budget, us_per_run = _int("FINSENT_FINANCIALS_BUDGET", BUDGET), _int("FINSENT_FINANCIALS_US_PER_RUN", US_PER_RUN)
-    deadline = started + _int("FINSENT_FINANCIALS_MINUTES", MINUTES) * 60
+    # Both sources fetch inside the job's minutes: İş Yatırım stops SEC_SHARE seconds before the end and
+    # SEC at the end, so with a request that hangs to its last retry the load into the serving database
+    # still has a quarter of an hour before the wrapper's limit (an hour) ends the job
+    span = _int("FINSENT_FINANCIALS_MINUTES", MINUTES) * 60
+    deadline = started + span
+    bist_deadline = deadline - min(SEC_SHARE, span / 4)
     out: dict = {"ok": True}
     try:
         bist, us, filers = serving_inputs(settings, today)
@@ -116,14 +127,16 @@ def run(settings: Settings, now: datetime) -> dict:
     out["us_planned"] = len(us_tasks)
     used = planned = rounds = 0
     totals: dict[str, int] = {}
-    while used < budget and rounds < ROUNDS and time.time() < deadline:
+    isy = None                                         # one client for every round: it keeps the interval between them
+    while used < budget and rounds < ROUNDS and time.time() < bist_deadline:
         tasks = plan(settings, today, bist, [], filers, budget - used, 0)[0]
         if not tasks:
             break
         planned += len(tasks)
         rounds += 1
         try:
-            res = financials.fetch(settings, tasks, budget=budget - used, deadline=deadline, today=today)
+            isy = isy or financials.IsYatirim(settings)
+            res = financials.fetch(settings, tasks, isy=isy, budget=budget - used, deadline=bist_deadline, today=today)
         except Exception as exc:  # noqa: BLE001 - what is stored is stored; SEC and the load still run
             log.exception("financials: fetching from İş Yatırım failed")
             out |= {"ok": False, "bist_error": _error(exc)}
@@ -138,8 +151,8 @@ def run(settings: Settings, now: datetime) -> dict:
     out["planned"] = planned
     out |= {k: v for k, v in totals.items() if v}
     if us_tasks:
-        try:                                           # SEC gets ten minutes of its own past the deadline: forty requests a second apart
-            res = financials.fetch(settings, us_tasks, budget=us_per_run, deadline=deadline + 600, today=today)
+        try:                                           # SEC: the job's last minutes, forty requests a second apart
+            res = financials.fetch(settings, us_tasks, sec=financials.Sec(settings), budget=us_per_run, deadline=deadline, today=today)
             out |= {f"us_{k}": res[k] for k in ("requests", "stored", "none", "failed", "left") if res.get(k)}
             _said(out, res, "us")
         except Exception as exc:  # noqa: BLE001 - what is stored is stored; the load still runs

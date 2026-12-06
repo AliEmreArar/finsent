@@ -541,10 +541,10 @@ CREATE TABLE IF NOT EXISTS financial_summary (
     revenue_ttm           DOUBLE      NULL,
     gross_profit_ttm      DOUBLE      NULL,
     operating_profit_ttm  DOUBLE      NULL,
-    net_profit_ttm        DOUBLE      NULL,     -- the parent's share
+    net_profit_ttm        DOUBLE      NULL,     -- the parent's share (insurers: the total, minorities included)
     ebitda_ttm            DOUBLE      NULL,     -- operating profit + depreciation and amortization
     total_assets          DOUBLE      NULL,
-    equity                DOUBLE      NULL,     -- the parent's share
+    equity                DOUBLE      NULL,     -- the parent's share (banks and insurers: the total, minorities included)
     net_debt              DOUBLE      NULL,     -- financial debt - cash - short-term financial investments (not for banks and insurers)
     cash                  DOUBLE      NULL,
     financial_debt        DOUBLE      NULL,

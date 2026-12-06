@@ -1165,6 +1165,16 @@ check('financials: price ratios, the lines a company uses, single quarters, the 
     eq($F::quarter($by, 2026, 3, '3C'), 258.0);                           // the first quarter is its own
     eq($F::quarter($by, 2025, 12, '3C'), null);                           // the nine months of 2025 are not there
     eq($F::quarter($by, 2026, 9, '3Z'), null);
+    // a company that leaves the parent / minority split empty: no 3Z in the serving copy (its zero is left out), the total in 3L
+    $solo = ['2026-9' => ['items' => ['3L' => 90.0]], '2026-6' => ['items' => ['3L' => 60.0]], '2026-3' => ['items' => ['3Z' => 25.0, '3L' => 30.0]]];
+    eq($F::quarter($solo, 2026, 9, '3Z|3L'), 30.0);
+    eq($F::quarter($solo, 2026, 3, '3Z|3L'), 25.0);                       // the parent's share first where there is one
+    eq([$F::pick(['3L' => 7.0], '3Z|3L'), $F::pick(['3Z' => 4.0, '3L' => 7.0], '3Z|3L'), $F::pick([], '3Z|3L'), $F::pick(['3C' => 1.0], '3C')], [7.0, 4.0, null, 1.0]);
+    $keys = \FinSent\Services\AgentTools::FIN_KEYS;
+    eq([isset($keys['XI_29']['3Z|3L']), isset($keys['UFRS_K']['3ZA|3Z'])], [true, true]);
+    eq([$F::BASIS['XI_29']['equity'], $F::BASIS['UFRS_K']['net'], str_starts_with($F::BASIS['UFRS_K']['equity'], 'toplam'), str_starts_with($F::BASIS['UFRS']['net'], 'toplam')],
+       ['ana ortaklık payı', 'ana ortaklık payı', true, true]);
+    eq(array_values(array_diff(array_keys($F::GROUPS), array_keys($F::BASIS))), []);         // every layout says what its equity is
     eq(str_ends_with($F::source('THYAO', 'bist')['url'], 'hisse=THYAO'), true);
     eq(str_starts_with($F::source('AAPL', 'us')['url'], 'https://www.sec.gov/') && str_ends_with($F::source('AAPL', 'us')['url'], 'CIK=AAPL'), true);
     eq(isset($F::GROUPS['XI_29'], $F::GROUPS['UFRS_K'], $F::GROUPS['UFRS'], $F::GROUPS['US_GAAP']), true);
