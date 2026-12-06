@@ -11,7 +11,7 @@ import pyarrow as pa
 
 from . import kap, market, mysql_sink, patterns, quality
 from .config import Settings
-from .dedup import DEDUP_INDEX_KEY, dedup_disclosures, dedup_market
+from .dedup import DEDUP_INDEX_KEY, dedup_disclosures, dedup_market, known_from_records, merge_index
 from .sentiment import analyze_many, get_analyzer
 from .storage import Lake
 
@@ -78,7 +78,20 @@ def ingest_market(settings: Settings, start: date, end: date, run_id: str,
 
 
 # --------------------------------------------------------------------------- KAP
-def ingest_disclosures(settings: Settings, start: date, end: date, run_id: str) -> dict:
+def _known_in_lake(lake: Lake, days) -> dict:
+    """What the lake's raw files hold of these publication days, as a dedup index (see dedup.py)."""
+    return known_from_records(rec for d in sorted(set(days)) for rec in lake.read_jsonl_prefix(f"raw/kap/published_date={d}/"))
+
+
+def ingest_disclosures(settings: Settings, start: date, end: date, run_id: str, index: str = "full",
+                       texts_from: date | None = None) -> dict:
+    """The window's KAP list, what is new in it written to the lake (with the notice texts worth having).
+
+    ``index`` says what "new" is compared with. "full": the big dedup file and the raw files of the
+    days at hand; the file is written when it learned something. "days": the raw files of those
+    days alone, the file neither read nor written (a look at today's list every few minutes).
+    ``texts_from``: texts are downloaded only for rows published on that day or later; older rows
+    are a gap being filled and keep their list data."""
     lake = Lake(settings)
     lake.ensure_bucket()
     df = kap.extract_disclosures(settings, start, end)
@@ -89,19 +102,29 @@ def ingest_disclosures(settings: Settings, start: date, end: date, run_id: str) 
         failed = [c["name"] for c in report["checks"] if not c["passed"] and c["severity"] == "error"]
         raise DataQualityError(f"KAP DQ failed for {start}..{end}: {failed}")
 
-    index = lake.get_json(DEDUP_INDEX_KEY, default=None)
-    new, index, dstats = dedup_disclosures(df, index)
-    bodies = 0
+    # the days of the window and, should the list hand back a row dated outside it, that row's own day
+    days = set(_days(start, end)) | (set(pd.to_datetime(df["published_at"]).dt.date) if not df.empty else set())
+    seen = _known_in_lake(lake, days)
+    stored = lake.get_json(DEDUP_INDEX_KEY, default=None) if index == "full" else None
+    new, known, dstats = dedup_disclosures(df, merge_index(stored, seen) if index == "full" else seen)
+    bodies, limited = 0, False
     if settings.kap_mode == "live" and not new.empty:
         # download full texts only for disclosures we have never seen (dedup runs first)
         from .kap_live import KapLiveClient
-        new, cache = KapLiveClient(settings).enrich_bodies(new)
-        bodies = len(cache)
+        client = KapLiveClient(settings)
+        fresh = new if texts_from is None else new[pd.to_datetime(new["published_at"]).dt.date >= texts_from]
+        if not fresh.empty:
+            got, cache = client.enrich_bodies(fresh)
+            new.loc[got.index, "body"] = got["body"]
+            bodies = len(cache)
+        limited = client.rate_limited
     for day, part in new.groupby(pd.to_datetime(new["published_at"]).dt.date):
         lake.put_jsonl(f"raw/kap/published_date={day}/{run_id}.jsonl", kap.to_records(part))
-    # Persist the index only after the raw data is safely written.
-    lake.put_json(DEDUP_INDEX_KEY, index)
-    return {"fetched": len(df), "new": len(new), "bodies_downloaded": bodies, "dedup": dstats.as_dict(),
+    # Persist the index only after the raw data is safely written, and only when it learned something
+    # (27 MB after six years: a run that found nothing new leaves it alone).
+    if index == "full" and (stored is None or len(known["ids"]) != len(stored["ids"]) or len(known["hashes"]) != len(stored["hashes"])):
+        lake.put_json(DEDUP_INDEX_KEY, known)
+    return {"fetched": len(df), "new": len(new), "bodies_downloaded": bodies, "rate_limited": limited, "dedup": dstats.as_dict(),
             "dq_status": report["status"], "dq_report": report}
 
 
@@ -123,14 +146,16 @@ def _read_raw_disclosures(lake: Lake, start: date, end: date, run_id: str | None
 
 
 # --------------------------------------------------------------------------- sentiment
-def score_sentiment(settings: Settings, start: date, end: date, run_id: str) -> dict:
-    """Score only the disclosures this run ingested (dedup means nothing is re-scored)."""
-    lake = Lake(settings)
-    df = _read_raw_disclosures(lake, start, end, run_id)
-    if df.empty:
-        return {"scored": 0}
+def _read_sentiment(lake: Lake, start: date, end: date) -> pd.DataFrame:
+    """Every reading the lake holds for the window's publication days (all runs, all providers)."""
+    return pd.concat([lake.read_parquet_prefix(f"curated/sentiment/published_date={d}/") for d in _days(start, end)], ignore_index=True)
+
+
+def score_frame(settings: Settings, lake: Lake, df: pd.DataFrame, run_id: str) -> pd.DataFrame:
+    """Scores these disclosures (raw rows) and writes the readings under the run's name, one file
+    per publication day. Returns the readings, with ``published_date``."""
     analyzer = get_analyzer(settings)
-    items = [{"text": f"{r.subject}. {r.summary}. {r.body}", "symbol": r.symbol, "subject": r.subject}
+    items = [{"text": f"{r.subject}. {r.summary}. {r.body}", "symbol": r.symbol, "subject": r.subject, "company": r.company_title}
              for r in df.itertuples()]
     results = analyze_many(analyzer, items)
     scored = pd.DataFrame([r.model_dump() for r in results])
@@ -139,8 +164,56 @@ def score_sentiment(settings: Settings, start: date, end: date, run_id: str) -> 
     for day, part in scored.groupby("published_date"):
         lake.put_parquet(f"curated/sentiment/published_date={day}/{run_id}.parquet",
                          part.drop(columns="published_date"), schema=SENTIMENT_SCHEMA)
+    return scored
+
+
+def score_stats(scored: pd.DataFrame) -> dict:
+    if scored.empty:
+        return {"scored": 0}
     return {"scored": len(scored), "provider": scored["provider"].mode().iat[0],
             "labels": scored["label"].value_counts().to_dict()}
+
+
+def score_sentiment(settings: Settings, start: date, end: date, run_id: str) -> dict:
+    """Score only the disclosures this run ingested (dedup means nothing is re-scored)."""
+    lake = Lake(settings)
+    df = _read_raw_disclosures(lake, start, end, run_id)
+    if df.empty:
+        return {"scored": 0}
+    return score_stats(score_frame(settings, lake, df, run_id))
+
+
+def unscored_disclosures(lake: Lake, start: date, end: date, llm: bool = False, tries: int = 3) -> pd.DataFrame:
+    """The window's raw rows that the lake holds no reading of. A run that was ended between
+    fetching and scoring (the time limit, a crash) leaves them known but unscored, and no later
+    run would see them as new.
+
+    With ``llm`` (a model is configured) also the rows only the offline lexicon has scored: that
+    is what the analyzers fall back to, without a word, when the model does not answer. They are
+    owed a model reading and are tried again, ``tries`` times in all (each try that falls back
+    again leaves one more lexicon row in the lake, which is what is counted).
+
+    Only rows this lake's own runs fetched count. What was written into the lake from the serving
+    database (``lake_rebuild``: the ``rebuild.jsonl`` files) was fetched and scored elsewhere, and
+    is neither scored nor paid for here."""
+    from .kap_live import NOISE_SUBJECTS
+
+    records = [rec for d in _days(start, end) for key in lake.list_keys(f"raw/kap/published_date={d}/")
+               if not key.endswith("/rebuild.jsonl") for rec in lake.read_jsonl_prefix(key)]
+    disc = pd.DataFrame(records)
+    if disc.empty:
+        return disc
+    disc["published_at"] = pd.to_datetime(disc["published_at"])
+    disc = disc[~disc["subject"].isin(NOISE_SUBJECTS)].drop_duplicates("disclosure_id", keep="last")
+    sent = _read_sentiment(lake, start, end)
+    if sent.empty:
+        return disc.reset_index(drop=True)
+    owed = ~disc["disclosure_id"].isin(set(sent["disclosure_id"]))
+    if llm:
+        real = set(sent.loc[sent["provider"] != "lexicon", "disclosure_id"])
+        lexicon = sent[sent["provider"] == "lexicon"].groupby("disclosure_id").size()
+        owed |= disc["disclosure_id"].isin({i for i, n in lexicon.items() if i not in real and n < tries})
+    return disc[owed].reset_index(drop=True)
 
 
 # --------------------------------------------------------------------------- patterns
@@ -155,13 +228,39 @@ def detect_patterns(settings: Settings, start: date, end: date, run_id: str) -> 
 
 
 # --------------------------------------------------------------------------- serving
-def _load_disclosures(conn, lake: Lake, settings: Settings, start: date, end: date) -> dict[str, int]:
-    """Disclosures of the window from the lake into the serving DB, with their sentiment and the
-    price reaction measured so far. Shared by the daily load and the intraday KAP feed."""
-    counts: dict[str, int] = {}
+def _prepare_disclosures(lake: Lake, settings: Settings, start: date, end: date, ids=None,
+                         sentiment: pd.DataFrame | None = None) -> dict[str, pd.DataFrame]:
+    """What a load of the window's disclosures writes, read and computed before any connection is
+    opened: the rows, their readings, the price reaction measured so far. ``ids`` keeps those
+    disclosures only (a run that loads what it has just scored, not the whole day again);
+    ``sentiment`` is their readings when the caller holds them (else every reading in the lake)."""
     disc = _read_raw_disclosures(lake, start, end)
+    if ids is not None and not disc.empty:
+        disc = disc[disc["disclosure_id"].isin(set(ids))].reset_index(drop=True)
     if disc.empty:
+        return {}
+    sent = _read_sentiment(lake, start, end) if sentiment is None else sentiment
+    if not sent.empty:
+        sent = sent.drop_duplicates(["disclosure_id", "provider"], keep="last")
+        sent = sent[sent["disclosure_id"].isin(disc["disclosure_id"])]
+    # Event returns need prices after the event, so read a little past the window.
+    mk_ext = market.extract_market(settings, start - timedelta(days=15), end + timedelta(days=15))
+    ev = patterns.event_returns(disc, mk_ext)
+    for c in mysql_sink.EVENT_COLS:
+        if c not in ev.columns:
+            ev[c] = None
+    return {"disclosures": disc, "sentiment": sent, "event_returns": ev}
+
+
+def _write_disclosures(conn, frames: dict[str, pd.DataFrame], body: bool = True) -> dict[str, int]:
+    """Upserts what ``_prepare_disclosures`` made, in the caller's transaction. Without ``body``
+    the notice text is not written (the column is left as it is for a row already there): the
+    always-on host keeps texts in its lake, the serving database holds the link, KAP's subject
+    and summary, the class and the model's reading."""
+    counts: dict[str, int] = {}
+    if not frames:
         return counts
+    disc = frames["disclosures"]
     # a content hash already stored under another id would make the upsert rewrite that
     # row's primary key (and break child rows): keep the stored one, skip the newcomer
     with conn.cursor() as cur:
@@ -179,37 +278,40 @@ def _load_disclosures(conn, lake: Lake, settings: Settings, start: date, end: da
     companies = disc[["symbol", "company_title"]].drop_duplicates("symbol")
     mysql_sink.upsert(conn, "companies", companies.rename(columns={"company_title": "title"}),
                       ["symbol", "title"])
-    counts["disclosures"] = mysql_sink.upsert(conn, "disclosures", disc, mysql_sink.DISCLOSURE_COLS)
-
-    sent = pd.concat([lake.read_parquet_prefix(f"curated/sentiment/published_date={d}/")
-                      for d in _days(start, end)], ignore_index=True)
+    columns = mysql_sink.DISCLOSURE_COLS if body else [c for c in mysql_sink.DISCLOSURE_COLS if c != "body"]
+    counts["disclosures"] = mysql_sink.upsert(conn, "disclosures", disc, columns)
+    sent = frames["sentiment"]
     if not sent.empty:
-        sent = sent.drop_duplicates(["disclosure_id", "provider"], keep="last")
         sent = sent[sent["disclosure_id"].isin(disc["disclosure_id"])]
         counts["disclosure_sentiment"] = mysql_sink.upsert(
             conn, "disclosure_sentiment", sent, mysql_sink.SENTIMENT_COLS)
-
-    # Event returns need prices after the event, so read a little past the window.
-    mk_ext = market.extract_market(settings, start - timedelta(days=15), end + timedelta(days=15))
-    ev = patterns.event_returns(disc, mk_ext)
-    for c in mysql_sink.EVENT_COLS:
-        if c not in ev.columns:
-            ev[c] = None
-    counts["event_returns"] = mysql_sink.upsert(conn, "event_returns", ev, mysql_sink.EVENT_COLS)
+    ev = frames["event_returns"]
+    counts["event_returns"] = mysql_sink.upsert(conn, "event_returns", ev[ev["disclosure_id"].isin(disc["disclosure_id"])],
+                                                mysql_sink.EVENT_COLS)
     return counts
 
 
+def _load_disclosures(conn, lake: Lake, settings: Settings, start: date, end: date, ids=None, body: bool = True) -> dict[str, int]:
+    """Disclosures of the window from the lake into the serving DB, with their sentiment and the
+    price reaction measured so far. Shared by the daily load and the intraday KAP feed."""
+    return _write_disclosures(conn, _prepare_disclosures(lake, settings, start, end, ids), body)
+
+
 def live_kap(settings: Settings, day: date, run_id: str) -> dict:
-    """Intraday KAP feed: fetch today's list (one request), keep what is new, score it and load it.
-    The evening run stays the complete daily load; this only makes news appear during the day."""
+    """Intraday KAP feed: fetch today's list (one request), keep what is new, score it and load it
+    (the new rows only, not the day again). The evening run stays the complete daily load; this
+    only makes news appear during the day. (The always-on host's own version is ``host.kap_now``.)"""
     k = ingest_disclosures(settings, day, day, run_id)
     if not k["new"]:
         return {"new": 0, "fetched": k["fetched"]}
-    scored = score_sentiment(settings, day, day, run_id)
+    lake = Lake(settings)
+    scored = score_frame(settings, lake, _read_raw_disclosures(lake, day, day, run_id), run_id)
+    frames = _prepare_disclosures(lake, settings, day, day, ids=scored["disclosure_id"], sentiment=scored)
     with mysql_sink.connect(settings) as conn:
-        counts = _load_disclosures(conn, Lake(settings), settings, day, day)
+        counts = _write_disclosures(conn, frames)
+    stats = score_stats(scored)
     return {"new": k["new"], "fetched": k["fetched"], "bodies": k["bodies_downloaded"],
-            "scored": scored.get("scored", 0), "provider": scored.get("provider"), "labels": scored.get("labels"),
+            "scored": stats.get("scored", 0), "provider": stats.get("provider"), "labels": stats.get("labels"),
             "loaded": counts.get("disclosures", 0)}
 
 

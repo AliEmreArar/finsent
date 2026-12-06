@@ -497,9 +497,23 @@ def load_serving_db(settings: Settings, since: date | None = None, everything: b
             held = {str(s): (str(d)[:10], int(n)) for s, d, n in cur.fetchall()}
         mysql_sink.upsert(conn, "brokers", brokers, ["code", "name", "kind"])
         mine_days = day_of.value_counts().to_dict()
-        send = set(mine_days) if everything else set(days_to_send(mine_days, per_day))
-        differ = days_to_send(mine_days, per_day, tail=0)      # without the tail: what the serving database did not have as the store has it
-        n_daily = mysql_sink.upsert(conn, "takas_daily", daily[day_of.isin(send)], DAILY_COLS)
+        # A day of which the serving database holds MORE stocks than this store (a period end fetched
+        # for the funds' holdings only, a month end of the most traded stocks) gains nothing from the
+        # stocks both have: a row is one stock's own snapshot. Counted as a day that differs it would
+        # be written again by every run, each time with a new data version. Only the stocks the
+        # serving rows of such a day lack are sent.
+        fuller = [] if everything else sorted(d for d, n in mine_days.items() if per_day.get(d, 0) > n)
+        lacking = pd.Series(False, index=daily.index)
+        if fuller:
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT trade_date, symbol FROM takas_daily WHERE trade_date IN ({','.join(['%s'] * len(fuller))})", fuller)
+                there = {(str(d)[:10], str(sym)) for d, sym in cur.fetchall()}
+            lacking = pd.Series([d in fuller and (d, sym) not in there for d, sym in zip(day_of, daily["symbol"])], index=daily.index)
+        send = set(mine_days) if everything else set(days_to_send(mine_days, per_day)) - set(fuller)
+        # without the tail: what the serving database did not have as the store has it
+        differ = [d for d in days_to_send(mine_days, per_day, tail=0) if d not in fuller] + sorted(set(day_of[lacking]))
+        n_daily = mysql_sink.upsert(conn, "takas_daily", daily[day_of.isin(send) | lacking], DAILY_COLS)
+        send |= set(day_of[lacking])
         mine = {str(s): (str(g["trade_date"].iloc[0]), len(g)) for s, g in holds.groupby("symbol")}
         replace = holdings_to_replace(mine, held)
         with conn.cursor() as cur:      # the holdings table keeps only each stock's newest snapshot

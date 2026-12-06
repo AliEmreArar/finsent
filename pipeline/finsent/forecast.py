@@ -34,7 +34,7 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from . import market
+from . import market, model_files
 from .config import Settings
 
 log = logging.getLogger(__name__)
@@ -61,6 +61,9 @@ PARAMS = dict(max_iter=200, learning_rate=0.03, max_leaf_nodes=15, min_samples_l
 TARGETS = {"abs": "fwd_{h}", "beat": "xs_{h}"}
 DISCLAIMER = ("Olasılıksal bir tahmindir: tüm BIST hisselerinin 2008'den bu yana verisiyle eğitilmiş "
               "bir model kullanılır ve isabeti sınırlıdır. Yatırım tavsiyesi değildir.")
+RETRAIN_DAYS = 7       # the models are trained again once the saved ones were trained on a day this far back
+AUC_SLACK = 0.02       # a new model whose mean holdout AUC is this much under the saved one's does not replace it
+HOLDOUT_SHARE = 0.5    # ... nor one whose holdout has under this share of the saved one's rows (a history cut short)
 
 
 # --------------------------------------------------------------------------- features
@@ -199,6 +202,66 @@ def _load_models(path):
     if main is not None and not hasattr(main, "CalibratedModel"):
         main.CalibratedModel = CalibratedModel
     return joblib.load(path)
+
+
+def complete(trained) -> bool:
+    """Whether a set of models holds what a forecast needs: per target and horizon a model and its holdout figures, and the day it was trained on."""
+    try:
+        return bool(trained["as_of"]) and all(h in trained["models"][t] and "auc" in trained["metrics"][t][h] for t in TARGETS for h in HORIZONS)
+    except (KeyError, TypeError):
+        return False
+
+
+def load_models(path) -> dict | None:
+    """The saved models, or None when there are none to forecast with: no file, a file that cannot
+    be read (a save that was cut short left two bytes once), or one that lacks a model."""
+    trained = model_files.load(path, _load_models)
+    if trained is not None and not complete(trained):
+        log.warning("%s lacks a model or its figures: it counts as missing", getattr(path, "name", path))
+        return None
+    return trained
+
+
+def model_age_days(trained: dict, today: date) -> int:
+    """Days since the day the models were trained on (what they know), not since their file was written."""
+    return (today - date.fromisoformat(str(trained["as_of"])[:10])).days
+
+
+def _mean_auc(trained: dict) -> float:
+    return float(np.mean([trained["metrics"][t][h]["auc"] for t in TARGETS for h in HORIZONS]))
+
+
+def worse(new, old: dict | None) -> str | None:
+    """Why ``new`` must not take the place of the saved models ``old``; None when it may. A set
+    that is not whole never does. Beside a saved one: not one trained on an earlier day, not one
+    whose holdout is far smaller (the price history was cut short), not one that tells up from
+    down clearly worse on its holdout (a week more of data does not move the figure that far)."""
+    if not complete(new):
+        return "the new models are not complete"
+    if old is None:
+        return None
+    if str(new["as_of"])[:10] < str(old["as_of"])[:10]:
+        return f"trained on {new['as_of']}, the saved models on {old['as_of']}"
+    for t in TARGETS:
+        for h in HORIZONS:
+            n, had = new["metrics"][t][h].get("n_test") or 0, old["metrics"][t][h].get("n_test") or 0
+            if n < HOLDOUT_SHARE * had:
+                return f"the holdout of {t} {h} has {n} rows, the saved models' had {had}: the price history looks cut short"
+    a, b = _mean_auc(new), _mean_auc(old)
+    if not np.isfinite(a) or a < b - AUC_SLACK:
+        return f"mean holdout AUC {a:.3f}, the saved models' {b:.3f}"
+    return None
+
+
+def save_models(trained: dict, path, old: dict | None = None, force: bool = False) -> str | None:
+    """Writes the models (whole or not at all) unless they are ``worse`` than the saved ones
+    ``old``; ``force`` writes a complete set anyway. Returns why they were not written, or None."""
+    why = worse(trained, old)
+    if why and (not force or not complete(trained)):
+        log.warning("forecast: the new models were not saved: %s", why)
+        return why
+    model_files.dump(trained, path)
+    return None
 
 
 def _fit_calibrated(fit: pd.DataFrame, cal: pd.DataFrame, ycol: str) -> CalibratedModel:
@@ -380,19 +443,40 @@ def stock_ranges(raw: pd.DataFrame, settings: Settings, refresh_study: bool = Tr
     the direction model retrains (weekly) or is missing. Failures only drop the bands."""
     from . import stock_range
 
-    study_file = model_path(settings).parent / "stock_range_study.json"
+    study_file = range_study_path(settings)
     try:
         d = stock_range.stock_rows(raw)
-        study = json.loads(study_file.read_text()) if study_file.exists() else None
-        if refresh_study or study is None:
-            study = stock_range.walk_forward(d)
-            study_file.parent.mkdir(parents=True, exist_ok=True)
-            study_file.write_text(json.dumps(study, indent=1))
-            log.info("stock range study: %s", {h: round(r["coverage_90"], 3) for h, r in study.items()})
+        study = model_files.read_json(study_file)
+        if refresh_study or not study:
+            study = _range_study(d, study_file)
         return stock_range.compute(d, study)
     except Exception as e:  # noqa: BLE001 - bands are optional; never block the direction forecast
         log.warning("stock ranges failed: %s", e)
         return {}
+
+
+def range_study_path(settings: Settings):
+    return model_path(settings).parent / "stock_range_study.json"
+
+
+def _range_study(d: pd.DataFrame, study_file) -> dict:
+    """The walk-forward coverage study over a ``stock_range`` frame, kept in its file with the day it reaches."""
+    from . import stock_range
+
+    study = stock_range.walk_forward(d)
+    study["as_of"] = str(d["trade_date"].max().date())
+    model_files.write_json(study_file, study, indent=1)
+    log.info("stock range study: %s", {h: round(r["coverage_90"], 3) for h, r in study.items() if isinstance(r, dict)})
+    return study
+
+
+def range_study(settings: Settings, as_of: date | None = None) -> dict:
+    """The coverage study alone (the weekly job): prices from the local stores, the study file, nothing else."""
+    from . import stock_range
+
+    raw = market.extract_market(settings, date(2004, 1, 1), as_of or date.today())
+    study = _range_study(stock_range.stock_rows(raw[["symbol", "trade_date", "close", "bist100", "source"]]), range_study_path(settings))
+    return {"as_of": study["as_of"], "coverage_90": {h: round(r["coverage_90"], 3) for h, r in study.items() if isinstance(r, dict)}}
 
 
 def _release_memory() -> None:
@@ -416,22 +500,29 @@ def model_path(settings: Settings):
 
 
 def run(settings: Settings, as_of: date | None = None, symbols: list[str] | None = None,
-        predict_only: bool = False, retrain_after_days: int | None = None) -> dict:
-    """Train (or load), evaluate and write one forecast per active symbol to MySQL (``forecasts``)."""
-    import gc
+        predict_only: bool = False, retrain_after_days: int | None = None, write: bool = True,
+        force_save: bool = False) -> dict:
+    """Train (or load), evaluate and write one forecast per active symbol to MySQL (``forecasts``).
 
-    import joblib
+    ``predict_only`` uses the saved models; without usable ones (none, or a file that cannot be
+    read) the models are trained here all the same, so a forecast is never lost to a missing
+    file. ``retrain_after_days`` decides instead: train when the saved models were trained on a
+    day that far back. New models take the saved ones' place only when they are not ``worse``
+    (``force_save``: also then); otherwise the saved ones stay and make the forecast.
+    ``write`` false trains and saves without making or writing a forecast (``train``)."""
+    import gc
 
     from . import mysql_sink
 
     end = as_of or date.today()
-    raw = market.extract_market(settings, date(2004, 1, 1), end)
     path = model_path(settings)
-    if retrain_after_days is not None and path.exists():
-        import time
-        age_days = (time.time() - path.stat().st_mtime) / 86400
-        predict_only = age_days < retrain_after_days
-    refresh_study = not (predict_only and path.exists())
+    saved = load_models(path)
+    if saved is None:
+        predict_only = False
+    elif retrain_after_days is not None:
+        predict_only = model_age_days(saved, end) < retrain_after_days
+    raw = market.extract_market(settings, date(2004, 1, 1), end)
+    refresh_study = not predict_only
     # The price ranges need four columns. They are computed further down, once the wide feature
     # frame has been slimmed: doing both at full width pushed the job past the container's 5 GB.
     slim = raw[["symbol", "trade_date", "close", "bist100", "source"]].copy()
@@ -440,13 +531,24 @@ def run(settings: Settings, as_of: date | None = None, symbols: list[str] | None
     feat = build_features(raw, chunk_symbols=80, dtype="float32")
     del raw
     _release_memory()
-    if predict_only and path.exists():
-        trained = _load_models(path)
+    kept = None
+    if predict_only:
+        trained = saved
         log.info("loaded models from %s (trained %s)", path, trained.get("as_of"))
     else:
         trained = train_models(feat)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        joblib.dump(trained, path)
+        kept = save_models(trained, path, saved, force=force_save)
+        if kept:                               # the new ones are not used either: the forecast comes from the saved models
+            if saved is None:
+                raise RuntimeError(f"no models to forecast with: {kept}")
+            trained = saved
+    made = {"trained": not predict_only and not kept, "model_as_of": str(trained["as_of"])[:10], **({"model_kept": kept} if kept else {})}
+    if not write:
+        summary = {"version": VERSION, **made,
+                   "holdout": {t: {str(h): {k: round(v, 4) for k, v in m.items() if isinstance(v, float)}
+                                   for h, m in by.items()} for t, by in trained["metrics"].items()}}
+        log.info("forecast models: %s", summary)
+        return summary
     # keep only what prediction and analogs need (the wide frame is ~2 GB)
     need = list(dict.fromkeys(["symbol", "trade_date", "close", "clean", *FEATURES, *ANALOG_FEATURES,
                                *[f"fwd_{h}" for h in HORIZONS]]))
@@ -476,14 +578,45 @@ def run(settings: Settings, as_of: date | None = None, symbols: list[str] | None
         cur.executemany("REPLACE INTO forecasts (symbol, as_of, payload) VALUES (%s, %s, %s)",
                         [(s, p["as_of"], json.dumps(p, ensure_ascii=False, default=float)) for s, p in rows])
     summary = {"version": VERSION, "symbols": len(rows), "as_of": str(last_day.date()),
-               "ranges": sum("ranges" in p for _, p in rows),
+               "ranges": sum("ranges" in p for _, p in rows), **made,
                "holdout": {t: {str(h): {k: round(v, 4) for k, v in m.items() if isinstance(v, float)}
                                for h, m in by.items()} for t, by in trained["metrics"].items()}}
     log.info("forecast run: %s", summary)
+    summary["written"] = [s for s, _ in rows]
     return summary
 
 
-if __name__ == "__main__":
+def prune(settings: Settings, symbols: list[str], before: date, batch: int = 100, limit: int = 500) -> int:
+    """Removes the forecasts of ``symbols`` made on a day before ``before``; returns how many rows.
+
+    Every page and tool reads a symbol's newest forecast only, and a day's rows are 8.6 MB: left
+    alone the table would fill a small database in two years. Only symbols that were just given a
+    new forecast are named, so a symbol's last forecast is never the one removed. The rows are
+    found by primary key (symbol, then the day): no scan of the table. Small transactions, a few
+    megabytes each: a distributed database bounds the size of one."""
+    from . import mysql_sink
+
+    removed = 0
+    with mysql_sink.connect(settings) as conn, conn.cursor() as cur:
+        for i in range(0, len(symbols), batch):
+            part = symbols[i:i + batch]
+            marks = ", ".join(["%s"] * len(part))
+            while True:
+                got = cur.execute(f"DELETE FROM forecasts WHERE symbol IN ({marks}) AND as_of < %s LIMIT {int(limit)}", (*part, before))
+                conn.commit()
+                removed += got
+                if got < limit:
+                    break
+    return removed
+
+
+def train(settings: Settings, as_of: date | None = None, force_save: bool = False) -> dict:
+    """Train the models on the history up to ``as_of`` and save them; no forecast is made or
+    written (the weekly job: the next evening's forecast uses them)."""
+    return run(settings, as_of=as_of, predict_only=False, write=False, force_save=force_save)
+
+
+def _main() -> None:
     import argparse
 
     from .config import get_settings
@@ -493,5 +626,16 @@ if __name__ == "__main__":
     ap.add_argument("--symbols")
     ap.add_argument("--predict-only", action="store_true", help="reuse the saved models instead of retraining")
     a = ap.parse_args()
-    print(json.dumps(run(get_settings(), symbols=a.symbols.split(",") if a.symbols else None,
-                         predict_only=a.predict_only), indent=2))
+    out = run(get_settings(), symbols=a.symbols.split(",") if a.symbols else None, predict_only=a.predict_only)
+    out.pop("written", None)               # 628 codes: the count is in "symbols"
+    print(json.dumps(out, indent=2))
+
+
+if __name__ == "__main__":
+    # Run as ``python -m finsent.forecast`` this file is the module "__main__", a second copy beside
+    # the package's own: models trained in it could not be saved (pickle looks ``CalibratedModel`` up
+    # under its package name and finds another class object). The work is done by the package's copy.
+    # (``finsent forecast-now`` is the command to use.)
+    from finsent import forecast as _package
+
+    _package._main()

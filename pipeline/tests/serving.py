@@ -1,20 +1,26 @@
 """A stand-in for the MySQL serving database in tests: SQLite behind the few statements the
 loads use (``%s`` placeholders, ``INSERT ... ON DUPLICATE KEY UPDATE`` as written by
-``mysql_sink.upsert``). The tables are made by the test, with the keys of backend/sql/schema.sql;
-the loads' own CREATE TABLE statements (MySQL syntax) are skipped."""
+``mysql_sink.upsert``: the row is added, or the columns the statement names are changed in the
+row that has its key, and the row's other columns stay). The tables are made by the test, with
+the keys of backend/sql/schema.sql; the loads' own CREATE TABLE statements (MySQL syntax) are skipped."""
 import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import date, datetime
 
-UPSERT = re.compile(r"INSERT INTO (\S+) (\(.*?\)) VALUES (\(.*?\)) ON DUPLICATE KEY UPDATE .*", re.S)
+UPSERT = re.compile(r"(INSERT INTO \S+ \(.*?\) VALUES \(.*?\)) ON DUPLICATE KEY UPDATE (.*)", re.S)
+
+
+def upsert(m: re.Match) -> str:
+    """MySQL's upsert as SQLite's: ``c=VALUES(c)`` is ``c=excluded.c`` there."""
+    return f"{m.group(1)} ON CONFLICT DO UPDATE SET " + re.sub(r'VALUES\((["\w]+)\)', r"excluded.\1", m.group(2))
 
 
 def translate(sql: str) -> str | None:
     sql = sql.strip().replace("`", '"')
     if sql.upper().startswith(("CREATE TABLE", "ALTER TABLE")):
         return None
-    sql = UPSERT.sub(r"INSERT OR REPLACE INTO \1 \2 VALUES \3", sql)
+    sql = UPSERT.sub(upsert, sql)
     sql = sql.replace("%s + INTERVAL 1 DAY", "date(%s, '+1 day')")
     sql = re.sub(r'^DELETE FROM (\S+) LIMIT (\d+)$', r"DELETE FROM \1 WHERE rowid IN (SELECT rowid FROM \1 LIMIT \2)", sql)
     return sql.replace("%s", "?")
@@ -59,8 +65,11 @@ class Cursor:
 
 
 class Serving:
+    utc_now = "2025-11-20 16:10:00"
+
     def __init__(self, ddl: str = ""):
         self.db = sqlite3.connect(":memory:")
+        self.db.create_function("UTC_TIMESTAMP", 0, lambda: self.utc_now)          # the database's own clock (the writer mark is dated by it)
         self.db.executescript(ddl)
         self.statements: list[str] = []
 

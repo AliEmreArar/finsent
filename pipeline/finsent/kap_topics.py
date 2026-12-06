@@ -11,13 +11,20 @@ increases are split into bonus (bedelsiz) and rights (bedelli) issues from the t
 Each window is demeaned by the month's average daily abnormal return over all stock-days times the
 window length (equal-weighted market vs index; removes market-wide clustering); t-statistics use monthly means. Corporate-action days (|r| > 25%) are dropped.
 
-    finsent kap-topics                       # MySQL -> research_results 'kap_topics'
+Prices are Borsa İstanbul's only, read from the local price stores. (``market_daily`` also holds
+crypto and US rows since 30 Nov 2026; read whole, they entered the monthly baseline, put holes
+into the index's daily return and priced nine KAP codes with a US stock of the same ticker: the
+one published drift result, bonus issues, came out as -0.2 % instead of -2.4 %.) Reading them
+locally also spares the serving database its largest read, 160 MiB.
+
+    finsent kap-topics                       # local prices + MySQL disclosures -> research_results 'kap_topics'
     python scripts/kap_event_type_study.py DIR   # same study on release Parquet files
 """
 from __future__ import annotations
 
 import json
 import logging
+from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
@@ -25,6 +32,11 @@ import pandas as pd
 log = logging.getLogger(__name__)
 
 RKEY = "kap_topics"
+PRICES = "bist"        # written into the result: a stored study without it was made from every market's rows
+SHRINK = 0.8           # a new study with under this share of the stored one's events does not replace it (an input cut short)
+LEAD_DAYS = 60         # prices are read from this long before the first event (one bar before it is needed)
+# The serving database holds the notice text of disclosures up to here; later ones keep theirs in the lake only
+LAKE_TEXT_FROM = date(2026, 12, 1)
 JUMP = 0.25
 MIN_N = 40
 TOPICS = {
@@ -169,25 +181,90 @@ def _prefer_llm(s: pd.DataFrame) -> pd.DataFrame:
     return s.drop_duplicates("disclosure_id")[["disclosure_id", "label", "event_type"]]
 
 
+def bist_prices(settings, conn, since: date) -> pd.DataFrame:
+    """Borsa İstanbul closes with the index, from ``since`` on: the local price stores (the
+    history file and the updates beside it), or, on a machine without them, the serving table's
+    BIST sources only (never "every row that is not an instrument": that is three markets)."""
+    from . import market, world
+
+    try:
+        m = market.extract_market(settings, since, date.today())[["symbol", "trade_date", "close", "bist100"]]
+        if len(m):
+            return m
+        log.warning("kap topics: the local price stores hold nothing since %s: the serving table is read", since)
+    except Exception as exc:  # noqa: BLE001 - no price files on this machine
+        log.warning("kap topics: the local price stores were not read (%s): the serving table is read", str(exc)[:120])
+    frames = [pd.read_sql_query("SELECT symbol, trade_date, close, bist100 FROM market_daily WHERE source = %s AND trade_date >= %s",
+                                conn, params=(source, since)) for source in world.bist_sources(conn)]
+    return pd.concat(frames, ignore_index=True)
+
+
+def lake_texts(settings, wanted: dict[str, set[str]]) -> dict[str, str]:
+    """{disclosure_id: notice text} from the lake's raw KAP files of the days named (``{day: ids}``)."""
+    from .storage import Lake
+
+    lake, out = Lake(settings), {}
+    for day, ids in sorted(wanted.items()):
+        for rec in lake.read_jsonl_prefix(f"raw/kap/published_date={day}/"):
+            if rec.get("disclosure_id") in ids and rec.get("body"):
+                out[rec["disclosure_id"]] = str(rec["body"])[:3000]
+    return out
+
+
 def load_mysql(settings) -> tuple[pd.DataFrame, ...]:
+    """Disclosures, their labels and event days from the serving database; prices from the local
+    stores. A capital increase is told bonus from rights by its text: KAP's summary line says it
+    for nearly all of them; the notice text is added where the serving database holds it (rows
+    up to December 2026) and from the lake after that (the host no longer sends it there)."""
     from . import mysql_sink
 
     with mysql_sink.connect(settings) as conn:
-        m = pd.read_sql_query("SELECT symbol, trade_date, close, bist100 FROM market_daily WHERE source <> 'instrument'", conn)
         dis = pd.read_sql_query(
-            "SELECT disclosure_id, subject, CASE WHEN subject LIKE 'Sermaye Artırımı%' "
-            "THEN CONCAT(COALESCE(summary, ''), ' ', LEFT(COALESCE(body, ''), 3000)) ELSE '' END AS text FROM disclosures", conn)
+            "SELECT disclosure_id, subject, CASE WHEN subject LIKE 'Sermaye Artırımı%%' "
+            "THEN CONCAT(COALESCE(summary, ''), ' ', LEFT(COALESCE(body, ''), 3000)) ELSE '' END AS text, "
+            "CASE WHEN subject LIKE 'Sermaye Artırımı%%' AND published_at >= %s THEN DATE(published_at) END AS day FROM disclosures",
+            conn, params=(LAKE_TEXT_FROM,))
         s = _prefer_llm(pd.read_sql_query("SELECT disclosure_id, provider, label, event_type FROM disclosure_sentiment", conn))
         e = pd.read_sql_query("SELECT disclosure_id, symbol, event_date FROM event_returns WHERE event_date IS NOT NULL", conn)
-    return m, dis, s, e
+        first = pd.to_datetime(e["event_date"]).min()
+        since = (first.date() if pd.notna(first) else date.today()) - timedelta(days=LEAD_DAYS)
+        m = bist_prices(settings, conn, since)
+    recent = dis[dis["day"].notna()]
+    open_ = recent[[not any(w in tr_lower(t) for w in ("bedelsiz", "bedelli")) for t in recent["text"]]]
+    if len(open_):
+        try:
+            wanted: dict[str, set[str]] = {}
+            for did, day in zip(open_["disclosure_id"], open_["day"]):
+                wanted.setdefault(str(day)[:10], set()).add(did)
+            texts = lake_texts(settings, wanted)
+            hit = dis["disclosure_id"].isin(list(texts))
+            dis.loc[hit, "text"] = dis.loc[hit, "text"] + " " + dis.loc[hit, "disclosure_id"].map(texts)
+        except Exception as exc:  # noqa: BLE001 - the summary line alone decides nearly all of them
+            log.warning("kap topics: the lake's notice texts were not read: %s", str(exc)[:120])
+    return m, dis.drop(columns="day"), s, e
 
 
-def run(settings) -> dict:
-    """Recompute from the serving DB and store under research_results 'kap_topics'."""
+def stored(conn) -> dict | None:
+    """What the stored study says of itself (not its rows): events, period, how its prices were read, its age in hours by the database's clock."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT JSON_EXTRACT(payload, '$.n_events'), JSON_UNQUOTE(JSON_EXTRACT(payload, '$.prices')), "
+                    "TIMESTAMPDIFF(HOUR, updated_at, NOW()) FROM research_results WHERE rkey = %s", (RKEY,))
+        row = cur.fetchone()
+    return None if row is None else {"n_events": int(row[0] or 0), "prices": row[1], "age_hours": int(row[2] or 0)}
+
+
+def run(settings, force: bool = False) -> dict:
+    """Recompute from the local prices and the serving DB and store under research_results
+    'kap_topics'. A result with far fewer events than the stored study's is not written (an
+    input was cut short: a good study is not replaced by a thin one) unless ``force``."""
     from . import mysql_sink
 
-    res = study(*load_mysql(settings))
-    with mysql_sink.connect(settings) as conn, conn.cursor() as cur:
-        cur.execute("REPLACE INTO research_results (rkey, payload) VALUES (%s, %s)", (RKEY, json.dumps(res, ensure_ascii=False)))
+    res = study(*load_mysql(settings)) | {"prices": PRICES}
+    with mysql_sink.connect(settings) as conn:
+        had = stored(conn)
+        if had and res["n_events"] < SHRINK * had["n_events"] and not force:
+            raise RuntimeError(f"the new study has {res['n_events']} events, the stored one {had['n_events']}: not written (an input looks cut short)")
+        with conn.cursor() as cur:
+            cur.execute("REPLACE INTO research_results (rkey, payload) VALUES (%s, %s)", (RKEY, json.dumps(res, ensure_ascii=False)))
     log.info("kap topics: %d rows over %d events", len(res["rows"]), res["n_events"])
     return {"rows": len(res["rows"]), "events": res["n_events"], "period": res["period"]}

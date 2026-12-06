@@ -195,6 +195,47 @@ CREATE TABLE IF NOT EXISTS social_sentiment (
     KEY idx_social_date (as_of)
 ) ENGINE=InnoDB;
 
+-- Which Borsa İstanbul stocks X talks about most (pipeline/finsent/host_social.py): one ranked list a
+-- look, keyed by the day and the slot of the look (noon | evening), so a rerun replaces its own rows.
+-- source: x = Grok's ranking from one seeded X search; pool = our own order (turnover, moves, scored
+-- KAP news) when X was not asked or the call failed. posts and volume are Grok's impression from
+-- samples of a few dozen posts, not counts. cost_usd is the whole call's, on rank 1 only. Written
+-- straight into each database by the host, never pushed (cloud.SKIP).
+CREATE TABLE IF NOT EXISTS social_trending (
+    as_of         DATE         NOT NULL,
+    slot          VARCHAR(8)   NOT NULL,
+    rank_no       TINYINT      NOT NULL,
+    symbol        VARCHAR(12)  NOT NULL,
+    posts         INT          NULL,
+    volume        VARCHAR(8)   NULL,           -- low | medium | high
+    mood          VARCHAR(8)   NULL,           -- bullish | bearish | mixed | neutral
+    reason        TEXT         NULL,           -- one Turkish sentence
+    links         JSON         NULL,           -- one or two X status links
+    source        VARCHAR(8)   NOT NULL,       -- x | pool
+    window_start  DATE         NOT NULL,
+    window_end    DATE         NOT NULL,
+    model         VARCHAR(64)  NULL,
+    posts_fetched INT          NULL,
+    cost_usd      DOUBLE       NULL,
+    note          VARCHAR(500) NULL,
+    fetched_at    DATETIME     NOT NULL,
+    PRIMARY KEY (as_of, slot, rank_no),
+    KEY idx_trending_symbol (symbol, as_of)
+) ENGINE=InnoDB;
+
+-- What a day's X searches cost, as the API reported it, by writer (host = the scheduled runs,
+-- web = the page's "Şimdi ara") and kind (discover | read). FINSENT_SOCIAL_DAILY_USD is checked
+-- against the day's sum before every paid search (host_social.py, backend/src/SocialBudget.php).
+-- Each database keeps its own; never pushed (cloud.SKIP).
+CREATE TABLE IF NOT EXISTS social_spend (
+    day    DATE        NOT NULL,
+    who    VARCHAR(8)  NOT NULL,
+    kind   VARCHAR(16) NOT NULL,
+    calls  INT         NOT NULL DEFAULT 0,
+    usd    DOUBLE      NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, who, kind)
+) ENGINE=InnoDB;
+
 -- Daily market brief (Grok web + X search).
 CREATE TABLE IF NOT EXISTS market_briefs (
     as_of       DATE        NOT NULL PRIMARY KEY,
@@ -358,7 +399,8 @@ CREATE TABLE IF NOT EXISTS paper_accounts (
     initial_cash DOUBLE       NOT NULL,
     fee_bps      DOUBLE       NOT NULL DEFAULT 10,
     strategy_id  BIGINT       NULL,
-    model_basket TINYINT(1)   NOT NULL DEFAULT 0,   -- follows the model basket (finsent.basket_follow)
+    model_basket TINYINT(1)   NOT NULL DEFAULT 0,   -- follows the model basket (finsent.basket_follow at home, Services\BasketFollow on the always-on copy)
+    basket_signal DATE        NULL,                 -- the signal day of the basket it was last brought to (written with the trades; the app adds the column where it is missing)
     market       VARCHAR(8)   NOT NULL DEFAULT 'bist',   -- bist (virtual TL) | crypto | us (virtual USD)
     created_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     KEY idx_paper_accounts_owner (owner)

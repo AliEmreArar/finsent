@@ -110,7 +110,7 @@ def test_rebuild_lake_from_serving_db(settings):
 
 @mock_aws
 def test_live_kap_loads_only_when_something_is_new(settings):
-    """The intraday feed: the first run of a day scores and loads the new disclosures, a repeat does nothing."""
+    """The intraday feed: the first run of a day scores and loads the new disclosures (those alone), a repeat does nothing."""
     from contextlib import contextmanager
 
     day = date(2025, 2, 3)
@@ -120,10 +120,44 @@ def test_live_kap_loads_only_when_something_is_new(settings):
     def fake_db(_settings):
         yield object()
 
-    with mock.patch("finsent.mysql_sink.connect", fake_db), \
-         mock.patch("finsent.jobs._load_disclosures", side_effect=lambda conn, lake, s, a, b: loads.append((a, b)) or {"disclosures": 7}):
+    def fake_write(conn, frames, body=True):
+        loads.append((len(frames["disclosures"]), len(frames["sentiment"]), len(frames["event_returns"])))
+        return {"disclosures": len(frames["disclosures"])}
+
+    mk = make_market(symbols=("THYAO", "GARAN"), start="2024-10-01", days=150)
+    with mock.patch("finsent.mysql_sink.connect", fake_db), mock.patch("finsent.jobs._write_disclosures", side_effect=fake_write), \
+         mock.patch("finsent.market.extract_market", side_effect=lambda s, a, b, symbols=None: mk[(mk.trade_date >= a) & (mk.trade_date <= b)]):
         first = jobs.live_kap(settings, day, "live1")
         again = jobs.live_kap(settings, day, "live2")
-    assert first["new"] > 0 and first["scored"] == first["new"] and first["loaded"] == 7
+    assert first["new"] > 0 and first["scored"] == first["new"] == first["loaded"]
     assert again == {"new": 0, "fetched": first["fetched"]}
-    assert loads == [(day, day)]            # the serving DB is only touched when there is something to load
+    assert loads == [(first["new"],) * 3]            # the serving DB is only touched when there is something to load, and with the new rows only
+
+
+@mock_aws
+def test_the_days_own_files_say_what_is_known(settings):
+    """A look that compares with the day's raw files alone never touches the big index; a pass
+    that reads the big index learns from those files what such a look took."""
+    day = date(2025, 2, 3)
+    lake = Lake(settings)
+    quick = jobs.ingest_disclosures(settings, day, day, "now1", index="days")
+    assert quick["new"] > 0 and lake.get_json("state/kap_dedup_index.json", default=None) is None
+    assert jobs.ingest_disclosures(settings, day, day, "now2", index="days")["new"] == 0          # known from now1's file
+    full = jobs.ingest_disclosures(settings, day, day, "eve1")                                    # the evening's pass: nothing is new to it either
+    assert full["new"] == 0 and len(lake.get_json("state/kap_dedup_index.json")["ids"]) == quick["new"]     # and the index has learned the rows
+    stamp = lake.get_bytes("state/kap_dedup_index.json")
+    with mock.patch.object(Lake, "put_json", side_effect=lambda self, key, obj: (_ for _ in ()).throw(AssertionError(key)) if key.startswith("state/") else None,
+                           autospec=True):
+        assert jobs.ingest_disclosures(settings, day, day, "eve2")["new"] == 0                    # nothing learned: the 27 MB file is not written again
+    assert lake.get_bytes("state/kap_dedup_index.json") == stamp
+    # fetched, never scored: owed a reading; scored: not owed
+    owed = jobs.unscored_disclosures(lake, day, day)
+    assert len(owed) == quick["new"]
+    jobs.score_frame(settings, lake, owed, "now3")
+    assert jobs.unscored_disclosures(lake, day, day).empty
+    # only the lexicon scored them: owed a model's reading while a model is configured, three tries in all
+    assert len(jobs.unscored_disclosures(lake, day, day, llm=True)) == quick["new"]
+    jobs.score_frame(settings, lake, owed, "now4")
+    assert len(jobs.unscored_disclosures(lake, day, day, llm=True)) == quick["new"]
+    jobs.score_frame(settings, lake, owed, "now5")
+    assert jobs.unscored_disclosures(lake, day, day, llm=True).empty

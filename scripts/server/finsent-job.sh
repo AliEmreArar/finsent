@@ -11,18 +11,32 @@
 #   daily-bist                                          the finished session's bars, and the index's
 #   daily-world                                         crypto and US daily bars, then the warm-up
 #   daily-instrument                                    metals' and currencies' daily bars, once their day has ended in New York
-#   kap-now                                             today's KAP disclosures, scored
+#   kap-now                                             today's KAP disclosures, scored (every day of the week)
+#   research                                            the direction forecast with its ranges and the model basket (predict only)
 #   evening                                             the day's complete KAP pass, patterns, broker distribution, X, the brief
+#   follow                                              the copy trades the portfolios that follow the model basket
+#   funds-returns  funds-reports                        the funds' return table; newly filed fund reports
+#   x-now                                               which stocks X talks about most (one call)
+#   gold                                                the gold and silver forecast
 #   morning                                             custody of the previous session, broker distribution once more, then the warm-up
+#   research-weekly                                     the weekly retrain and the studies
+#   watch                                               freshness and job results for the app's system page; the writer's heartbeat
 #   bootstrap                                           first run on a new target; safe to run again
 #
 # What this wrapper adds:
 #   - the environment (env.sh): the target is the cloud database when ~/.finsent-cloud.env exists,
 #     the local development MySQL otherwise. This host only ever adds rows: it never runs cloud-push.
-#   - on the local target only the price jobs (live-*, daily-*) run: kap-now, evening and morning
-#     (the model, KAP, the custody and broker feed) are skipped unless FINSENT_LOCAL_ALL_JOBS=1.
+#   - on the local target only the jobs that cost nothing and ask no feed run (live-*, daily-*,
+#     research, research-weekly, gold, watch): kap-now, evening, morning, x-now, funds-returns,
+#     funds-reports and follow (the paid model, KAP, the custody and broker feed, TEFAS, the copy)
+#     are skipped unless FINSENT_LOCAL_ALL_JOBS=1.
 #   - one run of a job at a time (a second one leaves at once), and one stream of requests per
-#     outside source: jobs that ask the same source wait for each other's lock.
+#     outside source: jobs that ask the same source wait for each other's lock. "models" is not a
+#     source: it keeps the jobs apart that load the whole price history into memory. The job is
+#     told which locks it holds (FINSENT_LOCK_FDS) and may give one back when it is done with that
+#     source (host.release_lock: the evening job frees KAP after its KAP pass).
+#   - an order where one job feeds the next: research waits for a daily-bist that is still running,
+#     evening for both, gold and morning for daily-instrument (AFTER in the table below).
 #   - a time limit, a log (~/finsent-data/logs/<job>.log, one older file kept) and the last result
 #     (~/finsent-data/status/<job>.json: start, end, seconds, exit code, the job's one-line summary).
 # Exit code: the job's own (0 fine, 2 a part failed or a source said to slow down, 1 an error),
@@ -34,7 +48,14 @@ umask 077       # logs, status files, the lake and the stores are the owner's al
 JOB="${1:-}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# job -> the sources it asks (their locks, taken in this order), how long to wait for them, the time limit (seconds)
+# job -> the sources it asks (their locks), how long to wait for each, the time limit (seconds).
+# Every job names its locks in ONE order (kap, feed, tefas, yahoo, binance, models), so two jobs
+# can never each hold the lock the other waits for.
+# AFTER: the jobs that feed this one. When one of them is still running at this job's hour, this
+# start waits for it to end (up to WAIT seconds each) and then runs whatever happened: the hours in
+# crontab.txt leave a few minutes between them, and a slow evening must not make a forecast from
+# yesterday's bars.
+AFTER=""
 case "$JOB" in
     live-bist|live-us)   LOCKS="yahoo";               WAIT=120; LIMIT=300 ;;
     live-instrument)     LOCKS="yahoo";               WAIT=120; LIMIT=120 ;;
@@ -43,10 +64,20 @@ case "$JOB" in
     daily-world)         LOCKS="yahoo binance";       WAIT=900; LIMIT=3600 ;;
     daily-instrument)    LOCKS="yahoo";               WAIT=300; LIMIT=600 ;;
     kap-now)             LOCKS="kap";                 WAIT=60;  LIMIT=840 ;;
-    evening)             LOCKS="kap feed";            WAIT=900; LIMIT=5400 ;;
-    morning)             LOCKS="feed";                WAIT=900; LIMIT=7200 ;;
+    research)            LOCKS="models";              WAIT=900; LIMIT=1800; AFTER="daily-bist" ;;
+    evening)             LOCKS="kap feed";            WAIT=900; LIMIT=5400; AFTER="daily-bist research" ;;
+    follow)              LOCKS="";                    WAIT=600; LIMIT=900;  AFTER="research" ;;
+    funds-returns)       LOCKS="tefas";               WAIT=120; LIMIT=600 ;;
+    funds-reports)       LOCKS="kap feed";            WAIT=900; LIMIT=9000 ;;
+    x-now)               LOCKS="";                    WAIT=0;   LIMIT=900 ;;
+    gold)                LOCKS="yahoo models";        WAIT=300; LIMIT=900;  AFTER="daily-instrument" ;;
+    morning)             LOCKS="feed";                WAIT=900; LIMIT=7200; AFTER="daily-instrument gold" ;;
+    research-weekly)     LOCKS="yahoo models";        WAIT=900; LIMIT=3600 ;;
+    watch)               LOCKS="";                    WAIT=0;   LIMIT=60 ;;
     bootstrap)           LOCKS="kap yahoo binance";   WAIT=60;  LIMIT=3600 ;;
-    *) echo "usage: $(basename "$0") <live-bist|live-us|live-crypto|live-instrument|daily-bist|daily-world|daily-instrument|kap-now|evening|morning|bootstrap>" >&2
+    *) echo "usage: $(basename "$0") <job> [--if-not-done]" >&2
+       echo "jobs: live-bist live-us live-crypto live-instrument daily-bist daily-world daily-instrument kap-now research evening" >&2
+       echo "      follow funds-returns funds-reports x-now gold morning research-weekly watch bootstrap" >&2
        exit 64 ;;
 esac
 
@@ -126,19 +157,34 @@ PY
     exit "$code"
 }
 
-# On the local development database only the free price jobs (live-*, daily-*) run by default. The
-# others call the model, which costs money, and ask KAP and the custody and broker feed: that is for
-# the cloud target, where the rows are shown to people. FINSENT_LOCAL_ALL_JOBS=1 (in .env or the
-# environment) runs every job here too. bootstrap is started by hand and is not held back.
+# On the local development database only the free jobs run by default: prices (live-*, daily-*),
+# and what is computed from the local stores alone (research, research-weekly, gold, watch). The
+# others call the paid model, ask KAP, the custody and broker feed or TEFAS, or drive the copy:
+# that is for the cloud target, where the rows are shown to people. FINSENT_LOCAL_ALL_JOBS=1 (in
+# .env or the environment) runs every job here too. bootstrap is started by hand and is not held back.
 if [ "$FINSENT_TARGET" != "cloud" ] && [ "${FINSENT_LOCAL_ALL_JOBS:-0}" != "1" ]; then
     case "$JOB" in
-        kap-now|evening|morning)
-            echo '{"ok": true, "skipped": "the target is the local development database: only the price jobs run there (FINSENT_LOCAL_ALL_JOBS=1 runs every job)"}' > "$OUT"
+        kap-now|evening|morning|x-now|funds-returns|funds-reports|follow)
+            echo '{"ok": true, "skipped": "the target is the local development database: this job runs only on the cloud target (FINSENT_LOCAL_ALL_JOBS=1 runs every job)"}' > "$OUT"
             finish 0 skipped ;;
     esac
 fi
 
-# one stream of requests per source
+# The jobs that feed this one: wait for a run of theirs that is still going. Their own run lock is
+# taken and given straight back, so a job that is not running costs nothing; for that instant a
+# start of the other job would leave ("still running"), which is why a job and one that waits
+# for it never share a minute in crontab.txt (tested).
+for other in $AFTER; do
+    if ! flock -w "$WAIT" "$FINSENT_DATA/locks/job-$other.lock" true; then
+        note "$other was still running after $WAIT s: this job starts without waiting longer"
+    fi
+done
+
+# One stream of requests per source. The descriptors stay open in the job (a lock belongs to the
+# open file, which the job inherits), and FINSENT_LOCK_FDS names them ("kap:10 feed:11"): a job
+# that is done with a source long before it ends gives that lock back itself (host.release_lock).
+# Everything still held is freed when this script and the job have ended.
+FINSENT_LOCK_FDS=""
 for name in $LOCKS; do
     exec {fd}>"$FINSENT_DATA/locks/source-$name.lock"
     if ! flock -w "$WAIT" "$fd"; then
@@ -146,7 +192,9 @@ for name in $LOCKS; do
         echo '{"ok": true, "skipped": "another job was using the same source"}' > "$OUT"
         finish 0 busy
     fi
+    FINSENT_LOCK_FDS="$FINSENT_LOCK_FDS$name:$fd "
 done
+export FINSENT_LOCK_FDS FINSENT_JOB="$JOB"
 
 note "start (target: $FINSENT_TARGET)"
 cd "$FINSENT_REPO/pipeline" || finish 1 failed

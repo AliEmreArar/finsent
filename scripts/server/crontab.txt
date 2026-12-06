@@ -7,12 +7,22 @@
 # (~/finsent-data/logs, ~/finsent-data/status), so nothing is mailed. Jobs that ask the same
 # outside source wait for each other, and a job that is still running is not started twice.
 #
+# This host is the writer of everything the app shows. A data version (it makes the copy compute
+# its kept answers again, which costs request units) is left by few jobs only: daily-bist, evening,
+# daily-world and morning. The others write and note that a version is owed (host.mark_pending);
+# the next of those four leaves ONE version for everything that waited.
+#
+# Nothing but the price quotes starts between 23:50 and 00:05: this machine's clock is not exact
+# (it ran two minutes fast when this was written), and a job that asks "which day is it" there
+# could get the wrong one. The night's first look at KAP is at ten past for the same reason.
+#
 # m      h      dom mon dow   command
 
 # --- latest delayed quotes (market_live; never changes the data version) -------------------------
-# Borsa İstanbul: 10:00-18:30 on weekdays (the last runs take the closing price)
+# Borsa İstanbul: 10:00-18:30 on weekdays. The closing price reaches the source about 18:25; the
+# 18:30 run has it with a few minutes to spare, the 18:45 run for certain.
 */15     10-17  *   *   1-5   @JOB@ live-bist
-0,15,30  18     *   *   1-5   @JOB@ live-bist
+0,15,30,45 18   *   *   1-5   @JOB@ live-bist
 # New York: the hours its session can fall in, summer or winter time; the job itself leaves at
 # once when New York is not in session
 */15     16-23  *   *   1-5   @JOB@ live-us
@@ -23,37 +33,67 @@
 */15     *      *   *   1-5   @JOB@ live-instrument
 0        *      *   *   0,6   @JOB@ live-instrument
 
-# --- KAP disclosures during the session: 09:30-18:45 on weekdays ---------------------------------
-# (a new data version at most once an hour, and only when a disclosure arrived)
-30,45    9      *   *   1-5   @JOB@ kap-now
-*/15     10-18  *   *   1-5   @JOB@ kap-now
-# and after it: a fifth of a weekday's disclosures are published after 19:00, when the evening pass
-# has run. Three more looks at the day's list (one request each; only what is new is scored), so
-# that they are shown the same night. What comes after the last look is taken by the next
-# evening's pass, which asks the day before once more.
-45       20     *   *   1-5   @JOB@ kap-now
-15       22     *   *   1-5   @JOB@ kap-now
-45       23     *   *   1-5   @JOB@ kap-now
+# --- KAP disclosures: every day of the week ------------------------------------------------------
+# One request for the day's list; only what is new is scored. No data version: the app asks for
+# what is newer than its kept answer by itself (/api/kap-live). Every 15 minutes from 07:00 to
+# 23:45, hourly in the night (at ten past: see the note on midnight above).
+*/15     7-23   *   *   *     @JOB@ kap-now
+10       0-6    *   *   *     @JOB@ kap-now
 
-# --- once a day -----------------------------------------------------------------------------------
+# --- during the day ------------------------------------------------------------------------------
+# the funds' return table (TEFAS publishes the day before's prices in the morning; the second look
+# takes a late update). No version of its own.
+20       11     *   *   1-5   @JOB@ funds-returns
+40       19     *   *   1-5   @JOB@ funds-returns
+# which stocks X talks about most: one discovery call at midday
+45       12     *   *   1-5   @JOB@ x-now
+
+# --- the evening chain (weekdays) ----------------------------------------------------------------
 # the finished session's bars (a bar is stored 30 minutes after the close at the earliest), and the
-# index's own bar of the day with them
+# index's own bar of the day with them; new data version
 50       18     *   *   1-5   @JOB@ daily-bist
-# the day's complete KAP pass, patterns, broker distribution, X, the brief; new data version; warm-up
+# the direction forecast with its ranges and the model basket, from the bars just stored (predict
+# only, about a minute). No version of its own: the evening job leaves it.
+58       18     *   *   1-5   @JOB@ research
+# the day's complete KAP pass, patterns, broker distribution, X, the brief; ONE new data version
+# for all of the above; warm-up
 10       19     *   *   1-5   @JOB@ evening
-# a second try of the two the same evening, only when the first did not do its work (the host was
-# off, the database could not be reached, a time limit): otherwise it leaves at once, asking nobody.
+# the copy trades the portfolios that follow the model basket (after the basket was rebuilt)
+15       20     *   *   1-5   @JOB@ follow
+# a second try the same evening, only when the first did not do its work (the host was off, the
+# database could not be reached, a time limit): otherwise it leaves at once, asking nobody.
 # Without it a failure on Friday would leave the day out of the copy until Monday evening.
 40       20     *   *   1-5   @JOB@ daily-bist --if-not-done
+50       20     *   *   1-5   @JOB@ research --if-not-done
 30       21     *   *   1-5   @JOB@ evening --if-not-done
-# crypto (the UTC day ended at 03:00) and US bars of the day before; warm-up
+
+# --- the night -----------------------------------------------------------------------------------
+# newly filed fund reports (KAP, 3 s between pages: long in the first week of a month). Tuesday
+# to Saturday: what was filed on the weekday before. No version of its own.
+30       0      *   *   2-6   @JOB@ funds-reports
+# crypto (the UTC day ended at 03:00) and US bars of the day before; a new data version when it
+# wrote or when something waited for one; warm-up
 20       3      *   *   *     @JOB@ daily-world
+
+# --- the morning ---------------------------------------------------------------------------------
 # metals and currencies of the day before. Not with the 03:20 run: the source counts a future's day
 # from midnight to midnight in New York (08:00 here in winter, 07:00 in summer) and a bar is taken
 # half an hour after its day ended, so at 03:20 yesterday's bar was never finished and every metal
 # and gram price was stored a day late. Tuesday to Saturday: Friday's bar is there on Saturday.
-# No warm-up of its own: the morning job below starts ten minutes later and asks for one.
+# No version of its own: the morning job below leaves it.
 35       8      *   *   2-6   @JOB@ daily-instrument
+# the gold and silver forecast, from the bars just stored. No version of its own.
+40       8      *   *   2-6   @JOB@ gold
 # custody of the previous session (published late in the evening), broker distribution once more;
-# when something was written: new data version; warm-up
+# ONE new data version when it wrote or when something waited for one; warm-up
 45       8      *   *   2-6   @JOB@ morning
+
+# --- weekly --------------------------------------------------------------------------------------
+# the models are trained again and the studies recomputed: Saturday morning, when no market of
+# ours but crypto trades
+30       4      *   *   6     @JOB@ research-weekly
+
+# --- watch ---------------------------------------------------------------------------------------
+# freshness and job results for the app's system page, the writer's heartbeat, and once a day the
+# tables of schema.sql the database lacks. No outside request.
+5        *      *   *   *     @JOB@ watch

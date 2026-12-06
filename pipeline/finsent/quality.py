@@ -17,7 +17,19 @@ from datetime import date
 
 import pandas as pd
 
-# Borsa Istanbul full-day closures (official + religious holidays), 2024-2026.
+# Borsa Istanbul full-day closures on weekdays (official + religious holidays), 2021-2027.
+#
+# 2027, added on 2026-12-06. Borsa İstanbul had not published its own table for 2027 yet (its page
+# borsaistanbul.com/resmi-tatil-gunleri ended at 2026; the notice for a year comes out in December
+# of the year before: 4 Dec 2025 for 2026, 24 Dec 2024 for 2025). The dates below are therefore the
+# public holidays themselves, on which the exchange has closed every year of this list:
+#   - the fixed ones of law 2429: 1 Jan (Fri), 23 Apr (Fri), 19 May (Wed), 15 Jul (Thu), 30 Aug (Mon),
+#     29 Oct (Fri); 1 May 2027 is a Saturday;
+#   - Ramazan Bayramı 9-11 March (Tue-Thu) and Kurban Bayramı 16-19 May (Sun-Wed: Mon 17, Tue 18 and
+#     Wed 19, which is 19 May as well), by the Diyanet calendar as the press gives it (cnnturk.com
+#     "2027 resmi tatiller takvimi", milligazete.com.tr, jibble.io: the same dates in each).
+# Compare with the exchange's "Pay Piyasası 2027 Yılı Tatil Tablosu" when it is out. A wrong day
+# here is not fatal: the host asks the data first and this list only when the data cannot say yet.
 BIST_HOLIDAYS = {
     date(2021, 1, 1), date(2021, 4, 23), date(2021, 5, 13), date(2021, 5, 14),
     date(2021, 5, 19), date(2021, 7, 15), date(2021, 7, 20), date(2021, 7, 21),
@@ -37,6 +49,19 @@ BIST_HOLIDAYS = {
     date(2026, 1, 1), date(2026, 3, 20), date(2026, 4, 23), date(2026, 5, 1),
     date(2026, 5, 19), date(2026, 5, 27), date(2026, 5, 28), date(2026, 5, 29),
     date(2026, 7, 15), date(2026, 10, 29),
+    date(2027, 1, 1), date(2027, 3, 9), date(2027, 3, 10), date(2027, 3, 11),
+    date(2027, 4, 23), date(2027, 5, 17), date(2027, 5, 18), date(2027, 5, 19),
+    date(2027, 7, 15), date(2027, 8, 30), date(2027, 10, 29),
+}
+
+# Half days: the eve of a religious holiday and 28 October, when they fall on a weekday. The
+# session ends at 12:40 (closing auction 12:30-12:40). They ARE trading days (a bar is stored), so
+# they are not in the set above; the list is here for whoever shows or checks session hours.
+# 2026 from the exchange's own table (pay-piyasasi-2026-yili-tatil-tablosu.pdf); 2027 as above
+# (the eve of Kurban Bayramı, 15 May 2027, is a Saturday).
+BIST_HALF_DAYS = {
+    date(2026, 3, 19), date(2026, 5, 26), date(2026, 10, 28),
+    date(2027, 3, 8), date(2027, 10, 28),
 }
 
 

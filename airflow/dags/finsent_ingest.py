@@ -7,6 +7,14 @@ data-quality gates) -> LLM sentiment (Grok/Claude/lexicon) + pattern detection
 
 Scheduled on weekdays after Borsa Istanbul closes. For backfills trigger it
 manually with params, e.g. ``{"start": "2025-06-02", "end": "2025-11-21"}``.
+
+Who writes the always-on copy: since December 2026 the always-on host does (scripts/server,
+pipeline/finsent/host.py): it adds rows straight into the cloud database all day and leaves its
+name there (app_settings "writer", renewed every hour). This DAG still fills the database of this
+machine as before, and nothing was taken out of it; only its last task, ``cloud_push``, now fails
+with the reason while that mark is fresh: a push replaces whole parts with this machine's rows and
+would remove what the host added. To stop the nightly attempt, empty FINSENT_CLOUD_DB_HOST in
+.env (the task then does nothing). ``finsent cloud-push --force`` pushes all the same.
 """
 from __future__ import annotations
 
@@ -284,12 +292,20 @@ def finsent_ingest():
         finsent.cloud.guard) fail the task after everything else was sent and warmed: the copy keeps
         its rows, and the owner sees it here instead of in a return value nobody opens. It is the
         same every evening until `finsent cloud-push --allow-drop` / `--force` (when this database is
-        right) or the missing rows are back, so the task is not tried again."""
+        right) or the missing rows are back, so the task is not tried again.
+
+        The same when another machine is the writer of the cloud database (finsent.cloud.NotWriter):
+        the task fails at once with the reason and is not tried again."""
         try:
             from finsent import cloud
         except ImportError:          # the DAG file is mounted, the package is part of the image: an image built before this step
             return {"skipped": "this pipeline image has no finsent.cloud yet: rebuild it (docker compose build airflow)"}
-        out = cloud.run()
+        try:
+            out = cloud.run()
+        except getattr(cloud, "NotWriter", ()) as exc:
+            # the always-on host is the writer of the cloud database (see the top of this file):
+            # nothing was sent, and trying again in five minutes would change nothing
+            raise AirflowFailException(f"cloud push refused: {exc}") from exc
         if out.get("held_back"):
             raise AirflowFailException("cloud push: parts were held back and left as they are in the cloud ("
                                        + cloud.held_text(out["held_back"]) + "). The rest was sent. " + str(out.get("note") or ""))

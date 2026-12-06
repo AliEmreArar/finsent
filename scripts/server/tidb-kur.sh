@@ -16,6 +16,10 @@
 # - The test prints dates only: the newest day of market_daily and of disclosures.
 # - Nothing is sent to the cloud database by this script. The jobs only ever add rows; this host
 #   never runs cloud-push.
+# - The bootstrap it offers at the end makes this host the database's writer: it creates the
+#   tables schema.sql has and the database lacks, and leaves this host's name there (app_settings
+#   "writer"), after which a cloud-push from the desktop is refused. The script then says, in
+#   Turkish, what runs here from now on and that the desktop's push is to be switched off.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # the file the jobs read: env.sh decides (the repository's .env may name another path than the default)
@@ -156,15 +160,59 @@ case "$(printf '%s\n' "$SUMMARY" | head -n 1)" in
         ;;
 esac
 
+after_bootstrap() {     # what the bootstrap left: this host as the writer, or the reason it is not
+    local status_dir verdict
+    status_dir="$(bash -c '. "$1/env.sh" >/dev/null 2>&1; printf "%s" "${FINSENT_STATUS_DIR:-}"' _ "$HERE")"
+    verdict="$("$HERE/../../pipeline/.venv/bin/python" -c '
+import json, sys
+try:
+    s = json.load(open(sys.argv[1] + "/bootstrap.json", encoding="utf-8")).get("summary") or {}
+except (OSError, ValueError):
+    s = {}
+writer = (s.get("writer") or {}) if isinstance(s, dict) else {}
+print("YAZAR " + str(writer.get("writer")) if isinstance(s, dict) and s.get("ok") and writer.get("writer") else "DEGIL")
+if isinstance(s, dict) and (s.get("schema") or {}).get("created"):
+    print("TABLO " + ", ".join(s["schema"]["created"]))
+' "$status_dir" 2>/dev/null)"
+    case "$(printf '%s\n' "$verdict" | head -n 1)" in
+        YAZAR*)
+            say "Bu sunucu artık bulut veritabanının yazarı ($(printf '%s\n' "$verdict" | head -n 1 | cut -d' ' -f2-))."
+            printf '%s\n' "$verdict" | grep '^TABLO ' | sed 's/^TABLO /Veritabanında eksik olan tablolar kuruldu: /' >&2
+            say ""
+            say "Bundan sonra uygulamanın gösterdiği her şeyi bu sunucu yazar:"
+            say "  - Fiyatlar: anlık fiyatlar 15 dakikada bir; günlük çubuklar (BIST 18:50, kripto ve ABD 03:20, altın/döviz 08:35)."
+            say "  - KAP bildirimleri: haftanın her günü 07:00-23:45 arasında 15 dakikada bir, gece saatte bir; Grok yorumuyla."
+            say "  - Akşam (hafta içi): 18:58 yön tahmini ve model sepeti; 19:10 günün KAP taraması, formasyonlar, aracı kurum"
+            say "    dağılımı, X'te en çok konuşulanlar ve günün özeti; 20:15 model sepetini izleyen portföyler."
+            say "  - Fonlar: getiri tablosu 11:20 ve 19:40; yeni portföy raporları gece 00:30."
+            say "  - Sabah (salı-cumartesi): 08:40 altın ve gümüş tahmini, 08:45 takas verisi."
+            say "  - Cumartesi 04:30 modellerin yeniden eğitimi; her saat başı beş geçe veri tazeliği denetimi (#/sistem sayfası)."
+            say ""
+            say "ÖNEMLİ: Masaüstündeki gece gönderimi (cloud-push) artık kapatılmalı. Masaüstünün .env dosyasında"
+            say "FINSENT_CLOUD_DB_HOST satırını boşaltıp Airflow'u yeniden başlatın. Kapatılmazsa veriye bir şey olmaz:"
+            say "cloud_push görevi her akşam \"veritabanını başka bir makine yazıyor\" diyerek hata verir ve hiçbir şey göndermez."
+            say ""
+            say "Zamanlayıcı: scripts/server/install-cron.sh  (daha önce kurulduysa yeniden çalıştırın: yeni işleri alır,"
+            say "crontab'daki başka satırlara dokunmaz). Durum: scripts/server/durum.sh"
+            ;;
+        *)
+            say "Bootstrap tamamlanmadı: bu sunucu henüz yazar olarak işaretlenmedi, masaüstünün gönderimi çalışmaya devam eder."
+            say "Yukarıdaki tabloda bootstrap satırındaki notu giderip yeniden çalıştırın: scripts/server/finsent-job.sh bootstrap"
+            ;;
+    esac
+}
+
 say ""
-say "İlk kurulum (bootstrap): hedefte veri olduğunu doğrular, KAP dizinini oradan hazırlar (daha önce"
-say "alınmış bildirimler yeniden puanlanmasın diye) ve eksikse kripto/ABD deposunu kurar. Birkaç dakika sürebilir."
+say "İlk kurulum (bootstrap): hedefte veri olduğunu doğrular, veritabanında eksik olan tabloları kurar, KAP dizinini"
+say "oradan hazırlar (daha önce alınmış bildirimler yeniden puanlanmasın diye), eksikse kripto/ABD deposunu kurar ve bu"
+say "sunucuyu veritabanının yazarı olarak işaretler (masaüstünün gönderimi o andan sonra reddedilir). Birkaç dakika sürebilir."
 if yes_no "Şimdi çalıştırılsın mı? [E/h]" e; then
     "$HERE/finsent-job.sh" bootstrap
     say ""
     "$HERE/durum.sh" >&2
     say ""
-    say "Zamanlayıcıyı kurmak için: scripts/server/install-cron.sh"
+    after_bootstrap
 else
     say "Sonra çalıştırmak için: scripts/server/finsent-job.sh bootstrap"
+    say "(Bootstrap çalışana dek bu sunucu yazar olarak işaretlenmez; masaüstünün gönderimi engellenmez.)"
 fi

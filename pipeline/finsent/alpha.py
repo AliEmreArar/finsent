@@ -478,6 +478,7 @@ def score_panel(settings: Settings, data: dict, refit: bool = False) -> pd.Serie
                 state = saved
         except Exception as e:  # noqa: BLE001 - an unreadable cache is simply rebuilt
             log.warning("alpha model cache unreadable (%s); refitting", e)
+            state = {"version": VERSION, "cols": cols, "models": {}}
     years = panel["date"].dt.year.to_numpy()
     scores = np.full(len(panel), np.nan, dtype="float32")
     changed = False
@@ -492,9 +493,10 @@ def score_panel(settings: Settings, data: dict, refit: bool = False) -> pd.Serie
         test = years == year
         if test.any():
             scores[test] = state["models"][year].predict(panel.loc[test, cols])
-    if changed:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        joblib.dump(state, path)
+    if changed:                                # whole or not at all: a save cut short leaves the cache of the run before
+        from . import model_files
+
+        model_files.dump(state, path)
     return pd.Series(scores, index=panel.index, name="score")
 
 
@@ -622,9 +624,33 @@ def build_payload(data: dict, score: pd.Series) -> tuple[dict, pd.DataFrame]:
     return payload, long
 
 
+SCORE_COLS = ["score", "rank_pct", "liq_rank"]
+SCORE_DAYS = 45        # the days of scores a daily run looks at again (a corrected bar moves the scores of the days after it)
+
+
+def day_sums(rows) -> dict[date, tuple]:
+    """{day: (rows, sum of score, of rank_pct, of liq_rank)} of ``(day, n, score, rank, liq)`` rows:
+    what two sets of a day's scores are compared by."""
+    return {d: (int(n), float(a or 0), float(b or 0), float(c or 0)) for d, n, a, b, c in rows}
+
+
+def days_to_send(mine: dict[date, tuple], theirs: dict[date, tuple]) -> list[date]:
+    """The days whose scores are written: those the serving database lacks, holds another number
+    of rows for, or holds other values for (sums compared to a relative 1e-6: the same numbers
+    summed in another order still agree, a changed score does not)."""
+    def same(a: tuple, b: tuple) -> bool:
+        return a[0] == b[0] and all(abs(x - y) <= 1e-6 * (1.0 + abs(x)) for x, y in zip(a[1:], b[1:]))
+
+    return sorted(d for d, m in mine.items() if d not in theirs or not same(m, theirs[d]))
+
+
 def run(settings: Settings, as_of: date | None = None, refit: bool = False, full_history: bool | None = None) -> dict:
     """Daily job: score today's universe with the walk-forward model and refresh the evidence, the
-    basket and the score history in the serving DB (``research_results['model_basket']``, ``model_scores``)."""
+    basket and the score history in the serving DB (``research_results['model_basket']``, ``model_scores``).
+
+    Of the last ``SCORE_DAYS`` days of scores only the days that differ from what the serving
+    database holds are sent (on an ordinary evening: the new day's 200 rows, not 6,600 upserts
+    that change nothing). Whether the table is empty is one row read, never a count over it."""
     import json
 
     from . import mysql_sink
@@ -633,20 +659,33 @@ def run(settings: Settings, as_of: date | None = None, refit: bool = False, full
     data = prepare(settings, end)
     score = score_panel(settings, data, refit=refit)
     payload, long = build_payload(data, score)
+    since = end - timedelta(days=SCORE_DAYS)
     with mysql_sink.connect(settings) as conn:
         with conn.cursor() as cur:
             cur.execute(SCORES_DDL)
-            cur.execute("SELECT COUNT(*) FROM model_scores")
-            have = cur.fetchone()[0]
+            cur.execute("SELECT 1 FROM model_scores LIMIT 1")
+            empty = cur.fetchone() is None
         if full_history is None:
-            full_history = have == 0
-        part = long if full_history else long[long["trade_date"] >= end - timedelta(days=45)]
-        n = mysql_sink.upsert(conn, "model_scores", part, ["symbol", "trade_date", "score", "rank_pct", "liq_rank"], batch=5000)
+            full_history = empty
+        if full_history:
+            part = long
+        else:
+            part = long[long["trade_date"] >= since]
+            # liq_rank is an INT column: a tied rank (x.5) is stored rounded half up, and summed here the same way
+            mine = day_sums((d, len(g), g["score"].astype("float64").sum(), g["rank_pct"].astype("float64").sum(),
+                             np.floor(g["liq_rank"].astype("float64") + 0.5).sum()) for d, g in part.groupby("trade_date"))
+            with conn.cursor() as cur:         # a range of the day index (named, so that it is never a scan of the table): one small row a day comes back
+                cur.execute("SELECT trade_date, COUNT(*), SUM(score), SUM(rank_pct), SUM(liq_rank) FROM model_scores "
+                            "USE INDEX (idx_model_scores_date) WHERE trade_date >= %s GROUP BY trade_date", (since,))
+                send = days_to_send(mine, day_sums(cur.fetchall()))
+            part = part[part["trade_date"].isin(send)]
+        n = mysql_sink.upsert(conn, "model_scores", part, ["symbol", "trade_date", *SCORE_COLS], batch=5000)
         with conn.cursor() as cur:
             cur.execute("REPLACE INTO research_results (rkey, payload) VALUES (%s, %s)",
                         (RKEY, json.dumps(payload, ensure_ascii=False, default=float)))
     b = payload["backtest"]
-    summary = {"as_of": payload["as_of"], "scores_written": n, "signal": payload["signal"],
+    summary = {"as_of": payload["as_of"], "scores_written": n, "score_days": sorted({str(d) for d in part["trade_date"]})[-5:],
+               "signal": payload["signal"],
                "basket": [r["symbol"] for r in payload["basket"]], "excess": round(b["excess"], 4),
                "excess_t": round(b["excess_t"], 2), "years_ahead": f"{b['years_ahead']}/{b['years_total']}"}
     log.info("alpha run: %s", summary)

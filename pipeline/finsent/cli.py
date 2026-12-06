@@ -140,7 +140,25 @@ def main(argv: list[str] | None = None) -> None:
                     help="the serving database is the always-on copy's (TLS, FINSENT_TARGET=cloud) and emptying its tables is meant")
 
     sub.add_parser("jarvis-push", help="upload a compact snapshot to the Jarvis assistant (JARVIS_URL/JARVIS_TOKEN)")
-    sub.add_parser("kap-topics", help="KAP event-type study (reaction and 20-day drift by topic) -> research_results")
+    kt = sub.add_parser("kap-topics", help="KAP event-type study (reaction and 20-day drift by topic) -> research_results; prices from the local stores, Borsa İstanbul only")
+    kt.add_argument("--force", action="store_true", help="write the study also when it has far fewer events than the stored one (refused by default)")
+    fn = sub.add_parser("forecast-now", help="the direction forecast with price ranges for the newest stored session -> forecasts (the saved models; "
+                                             "trained first when there are none); a day that has its forecasts is left alone")
+    fn.add_argument("--day", type=_d, help="another session than the newest in the local price stores")
+    fn.add_argument("--retrain", action="store_true", help="train the models again before forecasting (a minute more, 3 GB)")
+    fn.add_argument("--force", action="store_true", help="also when the day has its forecasts already (the same rows are written again)")
+    ft = sub.add_parser("forecast-train", help="train the direction models on the history up to the newest stored session and redo the range study; "
+                                               "writes the model files only, no forecast (the weekly job)")
+    ft.add_argument("--day", type=_d, help="train on the history up to this day")
+    ft.add_argument("--force-save", action="store_true", help="save the new models also when they look worse than the saved ones (refused by default)")
+    gn = sub.add_parser("gold-now", help="the gold and silver price ranges for the newest stored day of gold -> forecasts (five requests; "
+                                         "the study is redone when a week behind); a day that has its forecasts is left alone")
+    gn.add_argument("--study", action="store_true", help="redo the walk-forward study whatever its age (half a minute)")
+    gn.add_argument("--force", action="store_true", help="also when the day has its forecasts already")
+    rn = sub.add_parser("research-now", help="the host's research job by hand: forecast, model basket and ranks for a session, old forecasts removed (host_research.nightly)")
+    rn.add_argument("--day", type=_d, help="another session than the newest in the local price stores")
+    rn.add_argument("--force", action="store_true", help="also when the day has its rows already")
+    rn.add_argument("--weekly", action="store_true", help="the weekly job instead: retrain, range study, gold study, KAP topic study (with --force: all of them, whatever their age)")
     sub.add_parser("paper-follow", help="apply today's signals of linked strategies to their paper portfolios (needs the strategy-runner service)")
 
     mb = sub.add_parser("model-basket", help="score the liquid universe with the walk-forward model; refresh the basket, its evidence and model_scores")
@@ -204,12 +222,18 @@ def main(argv: list[str] | None = None) -> None:
     sn.add_argument("--day", type=_d)
     sn.add_argument("--symbols", help="only these stocks, comma-separated, instead of the watchlist")
     sn.add_argument("--force", action="store_true", help="also when the day has its rows already")
+    sl = sub.add_parser("social-list", help="which stocks X talks about most: our own candidates, one Grok search, the ranked list (host_social)")
+    sl.add_argument("--evening", action="store_true", help="the evening look: the list, then a detailed read of the first FINSENT_SOCIAL_TOP_N stocks")
+    sl.add_argument("--dry-run", action="store_true", help="the candidates and the window only: no model is asked, nothing is written")
+    sl.add_argument("--force", action="store_true", help="ask X again although the slot holds today's list from X already")
     bn = sub.add_parser("brief-now", help="the day's market brief (one Grok call with web and X search)")
     bn.add_argument("--day", type=_d)
     bn.add_argument("--force", action="store_true", help="also when the session has its brief already")
     hj = sub.add_parser("host", help="a job of the always-on host (scripts/server/finsent-job.sh), its status table, or a check of the target")
     hj.add_argument("job", choices=["live-bist", "live-us", "live-crypto", "live-instrument", "daily-bist", "daily-world", "daily-instrument",
-                                    "kap-now", "evening", "morning", "bootstrap", "status", "check"])     # host.JOBS, and the two that only look
+                                    "kap-now", "research", "evening", "follow", "funds-returns", "funds-reports", "x-now", "gold",
+                                    "morning", "research-weekly", "watch", "bootstrap", "schema",
+                                    "status", "check"])     # host.JOBS, the schema step, and the two that only look
     hj.add_argument("--reprime", action="store_true", help="bootstrap: write the lake's index and last month again from the serving database")
     hj.add_argument("--json", action="store_true", help="status: the figures instead of the table")
 
@@ -219,7 +243,8 @@ def main(argv: list[str] | None = None) -> None:
     cp.add_argument("--tables", help="only these tables, comma-separated")
     cp.add_argument("--dry-run", action="store_true", help="say what would be sent, send nothing")
     cp.add_argument("--allow-drop", action="store_true", help="also remove there the parts this database no longer holds (held back by default)")
-    cp.add_argument("--force", action="store_true", help="also replace the parts of which this database holds far fewer rows than were sent (held back by default)")
+    cp.add_argument("--force", action="store_true", help="also replace the parts of which this database holds far fewer rows than were sent (held back by default); "
+                                                         "and push although another machine is the writer of the cloud database (refused by default)")
     sub.add_parser("cloud-status", help="what a push would send now and how much the cloud database holds")
     cw = sub.add_parser("cloud-warm", help="have the always-on copy prepare its heavy pages (done after every push; run it after a deploy)")
     cw.add_argument("--url", help="the copy's address; default: FINSENT_CLOUD_URL, else what the copy recorded in its database")
@@ -248,6 +273,9 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("funds-custody", help="fetch the period-end custody snapshot of the held stocks that have none")
     fl = sub.add_parser("funds-load", help="(re)load the fund tables of the serving DB from the local store")
     fl.add_argument("--force", action="store_true", help="also when the local store would leave a table clearly smaller than it is (refused by default)")
+    fl.add_argument("--returns", action="store_true", help="only the returns table: the rows whose figures moved, nothing else (what the host's funds-returns job writes)")
+    fl.add_argument("--months", action="store_true", help="only the report months the store holds, fund by fund; older months and other funds stay (the host's funds-reports job)")
+    fl.add_argument("--since", help="with --months: the first month written, YYYY-MM (default: funds.HOST_FROM)")
     sub.add_parser("funds-status", help="what the local fund store holds")
 
     args = ap.parse_args(argv)
@@ -270,7 +298,14 @@ def main(argv: list[str] | None = None) -> None:
         elif args.cmd == "funds-custody":
             out = funds.fill_custody(settings)
         elif args.cmd == "funds-load":
-            out = funds.load_serving_db(settings, force=args.force)
+            if args.returns or args.months:           # the additive writes of the always-on host; the full rebuild is the default
+                out = {}
+                if args.returns:
+                    out["returns"] = funds.load_returns(settings)
+                if args.months:
+                    out["months"] = funds.load_months(settings, args.since or funds.HOST_FROM)
+            else:
+                out = funds.load_serving_db(settings, force=args.force)
         else:
             out = funds.status(settings)
         print(json.dumps(out, indent=2, default=str, ensure_ascii=False))
@@ -311,6 +346,10 @@ def main(argv: list[str] | None = None) -> None:
                 from . import mysql_sink
                 with mysql_sink.connect(settings) as conn:
                     out = {"ok": True, **host.target_state(conn)}
+            elif args.job == "schema":          # the tables schema.sql has and the serving database lacks (never an ALTER)
+                from . import mysql_sink
+                with mysql_sink.connect(settings) as conn:
+                    out = {"ok": True, **host.ensure_schema(conn)}
             elif args.job == "bootstrap":
                 out = host.bootstrap(settings, reprime=args.reprime)
             else:
@@ -319,8 +358,21 @@ def main(argv: list[str] | None = None) -> None:
             logging.getLogger("finsent.host").exception("%s failed", args.cmd if args.cmd != "host" else args.job)
             print(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}, ensure_ascii=False))
             raise SystemExit(1)
+        if args.cmd == "host":                  # this machine's clock against the sources the job asked anyway (no request of its own)
+            from . import timecheck
+            timecheck.annotate(out)
+            timecheck.save()
         print(json.dumps(host.brief(out), default=str, ensure_ascii=False))         # one line: a log reads as one entry a run
         if out.get("ok") is False or out.get("errors"):
+            raise SystemExit(2)
+        return
+
+    if args.cmd == "social-list":
+        from . import host_social
+        out = host_social.run(settings, datetime.now(), "evening" if args.evening else "noon", reads=args.evening,
+                              force=args.force, dry_run=args.dry_run)
+        print(json.dumps(out, default=str, ensure_ascii=False, indent=2 if args.dry_run else None))
+        if out.get("ok") is False:
             raise SystemExit(2)
         return
 
@@ -365,6 +417,8 @@ def main(argv: list[str] | None = None) -> None:
                                  since=args.since, dry_run=args.dry_run, allow_drop=args.allow_drop, force=args.force)
             else:
                 out = cloud.status(settings)
+        except cloud.NotWriter as exc:          # the always-on host is the writer now: the reason, then what to do in the owner's language
+            raise SystemExit(f"{exc}\n\n{cloud.NOT_WRITER_HINT}")
         except (cloud.NotConfigured, cloud.Refused) as exc:
             raise SystemExit(str(exc))
         print(json.dumps(out, indent=2, default=str, ensure_ascii=False))
@@ -416,7 +470,33 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.cmd == "kap-topics":
         from .kap_topics import run as kap_topics_run
-        print(json.dumps(kap_topics_run(settings), indent=2, default=str))
+        print(json.dumps(kap_topics_run(settings, force=args.force), indent=2, default=str))
+        return
+    if args.cmd in ("forecast-now", "forecast-train", "gold-now", "research-now"):
+        from . import host_research
+        now = datetime.now()
+        if args.cmd == "research-now":
+            out = host_research.weekly(settings, now, force=args.force) if args.weekly else host_research.nightly(settings, now, day=args.day, force=args.force)
+        elif args.cmd == "gold-now":
+            out = host_research.gold(settings, now, force=args.force, study=args.study)
+        else:
+            day = args.day or host_research.newest_session(settings, now.date())
+            if day is None:
+                raise SystemExit("finsent: the local price stores hold no whole session in the last days: nothing to forecast from")
+            if args.cmd == "forecast-train":
+                out = {"ok": True, "day": str(day), "models": host_research._train(settings, day, force=True, force_save=args.force_save),
+                       "ranges": host_research._ranges(settings, day, force=True)}
+            else:
+                out = {"ok": True, "day": str(day), "forecast": host_research.forecast_step(settings, day, force=args.force, retrain=args.retrain)}
+                written = out["forecast"].pop("_written", [])
+                if out["forecast"].get("wrote"):
+                    from . import host
+                    host.mark_pending(settings, "forecast-now")
+                    out["prune"] = host_research.prune_step(settings, written, day)
+            out["ok"] = not any(isinstance(v, dict) and v.get("ok") is False for v in out.values())
+        print(json.dumps(out, indent=2, default=str, ensure_ascii=False))
+        if out.get("ok") is False:
+            raise SystemExit(2)
         return
     if args.cmd == "paper-follow":
         from .paper_follow import run as follow

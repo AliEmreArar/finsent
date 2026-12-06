@@ -44,13 +44,14 @@ import logging
 import os
 import re
 import secrets
+import socket
 import time
 from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pymysql
 
-from . import snapshot
+from . import snapshot, timecheck
 from .config import Settings, get_settings
 
 log = logging.getLogger(__name__)
@@ -58,7 +59,11 @@ log = logging.getLogger(__name__)
 STATE = "cloud_sync"
 CACHE = "api_cache"                    # the answers a copy keeps for itself (backend/src/Cache.php): never sent
 LIVE = "market_live"                   # the latest delayed quotes (live.py), written straight into each database: never sent
-SKIP = snapshot.PERSONAL | {STATE, CACHE, LIVE}
+# What X talks about (host_social.py) and what the day's X searches cost: the host writes the list
+# straight into each database and the copy adds its own searches to the ledger. A push sends a table
+# without parts whole (every row there replaced by this machine's), which would remove both: never sent.
+X_LISTS = {"social_trending", "social_spend"}
+SKIP = snapshot.PERSONAL | {STATE, CACHE, LIVE} | X_LISTS
 BATCH = 500
 # A few values in the cloud database's app_settings that the copy and this module leave for each other.
 SETTINGS = "app_settings"
@@ -67,6 +72,11 @@ OPEN_KEY = "push_open"                 # there while a push is changing data; st
 WARM_KEY = "warm_key"                  # SHA-256 of the key of the warm-up in progress, and when it ends
 URL_KEY = "copy_url"                   # where the copy is, written by the copy itself (SignIn::rememberUrl)
 SCHEMA_KEY = "schema_hash"             # the schema.sql the cloud tables were last built from
+# Which machine writes this database: {"host", "since", "seen"} as JSON, the times in UTC by the
+# database's own clock. The always-on host leaves it (host.claim_writer) and renews "seen" every
+# hour; a push from any other machine is refused while it is fresh (``other_writer``).
+WRITER_KEY = "writer"
+WRITER_FRESH_DAYS = 3                  # a writer not seen for this long has stopped: a push is let through again
 # The addresses asked for after a push, written exactly as the pages ask for them
 # (backend/public/assets/*.js): an answer is kept under its address. These are the ones that read
 # every row of a large table, seconds each on the cloud database. A stock's own page reads a few
@@ -114,6 +124,18 @@ class NotConfigured(RuntimeError):
 
 class Refused(RuntimeError):
     """This push would empty the cloud database instead of bringing it up to date: nothing was sent."""
+
+
+class NotWriter(Refused):
+    """Another machine is the writer of the cloud database: a push from here would replace whole
+    parts and remove the rows that machine added. Nothing was sent."""
+
+
+# what the command line adds for the owner when a push is refused for that reason (cli.py)
+NOT_WRITER_HINT = ("Bulut veritabanını artık sunucu yazıyor; bu makineden hiçbir şey gönderilmedi.\n"
+                   "Gönderim bütün bölümleri (ör. bir ayın tahminlerini) buradaki satırlarla değiştirir: sunucunun eklediği satırlar silinirdi.\n"
+                   "  - Bu makinedeki gece gönderimini kapatmak için .env dosyasında FINSENT_CLOUD_DB_HOST satırını boşaltıp Airflow'u yeniden başlatın.\n"
+                   "  - Yine de bu makineden göndermek gerekiyorsa: finsent cloud-push --force")
 
 
 WHOLE = 0.8                            # a part that still holds this share of the rows that were sent has not lost them
@@ -257,6 +279,49 @@ def held_text(held_back: dict[str, dict[str, list[str]]]) -> str:
                      for table, kinds in sorted(held_back.items()))
 
 
+def machine_name(env: dict | None = None) -> str:
+    """The name this machine goes by in the writer mark: FINSENT_WRITER_NAME, else its host name."""
+    env = os.environ if env is None else env
+    return (env.get("FINSENT_WRITER_NAME") or "").strip()[:64] or socket.gethostname()[:64] or "unknown"
+
+
+def read_writer(text: str | None) -> dict | None:
+    """The writer mark as stored -> {"host", "since", "seen"}; None when there is none or it is not one."""
+    try:
+        mark = json.loads(text or "")
+    except ValueError:
+        return None
+    return mark if isinstance(mark, dict) and isinstance(mark.get("host"), str) and mark["host"] else None
+
+
+def writer_value(name: str, now: datetime, previous: dict | None = None) -> str:
+    """The mark ``name`` leaves at ``now`` (UTC, the database's clock): "since" stays what it was
+    while the same machine goes on writing, "seen" is now."""
+    stamp = f"{now:%Y-%m-%d %H:%M:%S}"
+    since = previous["since"] if previous and previous.get("host") == name and previous.get("since") else stamp
+    return json.dumps({"host": name, "since": since, "seen": stamp}, ensure_ascii=False)
+
+
+def other_writer(mark: dict | None, me: str, now: datetime, fresh_days: float = WRITER_FRESH_DAYS) -> str | None:
+    """Why ``me`` must not push at ``now`` (UTC, the database's clock): the text for the log when
+    the mark names another machine that was seen in the last ``fresh_days`` days; None when there
+    is no mark, it is this machine's, or its writer has gone quiet (a mark without a readable
+    "seen" counts as fresh: better one refusal too many than rows lost)."""
+    if not mark or mark.get("host") == me:
+        return None
+    try:
+        age_days = (now - datetime.strptime(str(mark.get("seen")), "%Y-%m-%d %H:%M:%S")).total_seconds() / 86400
+    except ValueError:
+        age_days = 0.0
+    if age_days > fresh_days:
+        return None
+    return (f"the cloud database is written by another machine: {mark['host']} has been its writer since {mark.get('since') or '?'} UTC "
+            f"and was last seen at {mark.get('seen') or '?'} UTC. A push replaces whole parts with this machine's rows and would remove "
+            f"what that machine added. Nothing was sent. To stop the nightly attempt, empty FINSENT_CLOUD_DB_HOST in this machine's .env; "
+            f"to push from here all the same: finsent cloud-push --force. (This machine: {me}. A writer not seen for "
+            f"{fresh_days:g} days no longer blocks a push.)")
+
+
 def same_endpoint(a: dict, b: dict) -> bool:
     """Whether two connection settings ({"host", "port", "database"}) name the same database, as far
     as their text says: "localhost" and 127.0.0.1 are one machine, case does not matter."""
@@ -314,6 +379,7 @@ def _post(url: str, headers: dict, payload: dict, timeout: float = 180.0) -> tup
     except requests.RequestException as exc:
         log.info("cloud: warm: no answer from %s (%s)", url, type(exc).__name__)
         return 0, None
+    timecheck.note(r.headers, "copy")          # the sender's clock against ours, for free
     try:
         body = r.json()
     except ValueError:
@@ -446,6 +512,18 @@ def set_setting(conn, key: str, value: str | None) -> None:
     conn.commit()
 
 
+def writer_block(conn, env: dict | None = None) -> str | None:
+    """Why this machine must not push into the database behind ``conn`` (``other_writer``), by that database's own clock."""
+    mark = read_writer(setting(conn, WRITER_KEY))
+    if mark is None:
+        return None
+    with conn.cursor() as cur:
+        cur.execute("SELECT UTC_TIMESTAMP()")
+        now = cur.fetchone()[0]
+    conn.commit()
+    return other_writer(mark, machine_name(env), now if isinstance(now, datetime) else datetime.strptime(str(now)[:19], "%Y-%m-%d %H:%M:%S"))
+
+
 def mark_changed(conn, finished: bool = True) -> str:
     """Tells the copy its data changed: a new data version, under which nothing it kept before is
     served again. The kept rows are removed too (they would only take room). ``finished`` false =
@@ -564,6 +642,10 @@ def push(settings: Settings | None = None, tables: list[str] | None = None, sinc
       push would delete each part and then find nothing left to copy);
     * the source must hold prices (``Refused`` when its ``market_daily`` is empty or missing: a
       machine that never ran the pipeline, whose push would empty every table over there);
+    * no other machine may be the writer of the cloud database (``NotWriter`` when the always-on
+      host left its mark there and was seen in the last days: it adds rows every few minutes, and a
+      push would replace whole parts with this machine's older ones). ``force`` overrides it; a dry
+      run only says so (``writer`` in the result);
     * part by part, rows that are missing here in a way a healthy source does not lose them are not
       removed there (``guard``: the rule and its two overrides, ``allow_drop`` and ``force``).
       What was held back is named in the result (``held_back``) and the push goes on with the rest.
@@ -592,6 +674,15 @@ def push(settings: Settings | None = None, tables: list[str] | None = None, sinc
         if not priced:
             raise Refused("the source database holds no prices (market_daily is empty): it is not the database the pipeline fills, and "
                           "pushing it would empty the cloud database. Nothing was sent.")
+        blocked = writer_block(dst)
+        if blocked:
+            if dry_run:
+                out["writer"] = blocked
+            elif force:
+                log.warning("cloud: pushing although another machine is the writer (--force): %s", blocked)
+            else:
+                log.error("cloud: %s", blocked)
+                raise NotWriter(blocked)
         ensure_state(dst)
         if not dry_run:
             ensure_schema(dst)
