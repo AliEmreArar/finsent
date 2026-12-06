@@ -194,6 +194,7 @@ SETS: tuple[tuple[str, str, str, str, str, Daily | None], ...] = (
     ("weekly", "Modeller", "Haftalık yeniden eğitim ve çalışmalar", "research-weekly", "cumartesi 04:30'da", None),
     ("fund_returns", "Fonlar", "Fon getirileri (TEFAS)", "funds-returns", "iş günleri 11:20 ve 19:40'ta", Daily("weekday", time(11, 20), time(20, 30), runs=MON_FRI)),
     ("fund_reports", "Fonlar", "Fon portföy raporları (KAP)", "funds-reports", "her ayın ilk günlerinde, önceki ayın raporları", None),
+    ("financials", "Şirketler", "Mali tablolar (bilanço)", "financials", "her akşam 22:20'de, yeni rapor açıklayanlar", None),
 )
 
 
@@ -252,6 +253,13 @@ def data_sets(facts: dict, jobs: dict[str, dict], calendars: dict[str, list[date
             state, newest = follow_state(facts.get("basket_signal"), facts.get("followed"), now)
         elif key == "weekly":
             state = age_state(_when(newest), now, timedelta(days=7, hours=12), timedelta(days=1))
+        elif key == "financials":
+            # reports come in filing windows, so the newest period says little about this host: what must be
+            # regular is the evening look (a run that asked nothing is a good run)
+            run = jobs.get("financials") or {}
+            looked = _when(run.get("start")) if run.get("result") == "ok" else None
+            state = age_state(looked, now, timedelta(hours=26), timedelta(hours=24))
+            note = f"son bakış: {looked:%d.%m %H:%M}" if looked else "son akşam bakışı başarısız ya da hiç yapılmadı"
         else:                                  # fund_reports
             state, want = month_state(str(newest)[:7] if newest else None, now.date())
             if state != OK:
@@ -329,6 +337,7 @@ def read_facts(conn) -> dict:
         facts[f"live_{market}"] = one(f"SELECT MAX(fetched_at) FROM `{live.TABLE}` WHERE market = %s", (market,))
     facts["fund_returns"] = one("SELECT MAX(returns_as_of) FROM funds")          # a table of a few thousand funds
     facts["fund_reports"] = one("SELECT MAX(period) FROM funds")
+    facts["financials"] = one("SELECT MAX(period) FROM financial_summary")      # one row per company
     facts["weekly"] = one("SELECT updated_at FROM research_results WHERE rkey = %s", ("kap_topics",))
     payload = None
     try:

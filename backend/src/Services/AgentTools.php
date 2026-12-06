@@ -171,6 +171,10 @@ final class AgentTools
                 'code' => ['type' => 'string', 'description' => 'three-character fund code as on TEFAS, e.g. AK3'],
             ], ['code']),
             $fn('get_fund_holders', 'Which funds hold a stock, from the funds\' newest portfolio reports: each fund\'s weight in it, value, share of the stock\'s lots in custody, change against its previous report, and the funds that left. Use for "X hissesini hangi fonlar tutuyor", "X\'te hangi fon var".', ['symbol' => $sym], ['symbol']),
+            $fn('get_financials', 'Financial statements of a company: Borsa İstanbul stocks from the reports filed with KAP (compiled by İş Yatırım), US stocks from their SEC 10-Q / 10-K filings. Returns the newest period, the trailing-twelve-month revenue, gross / operating / net profit (the parent\'s share), EBITDA, margins, ROE, net debt, total assets and equity, P/E and P/B at the latest close, the annual figures of the last five fiscal years and the single-quarter revenue and net profit of the last quarters. With `statement`, also every line of that statement in the newest period. Use for "bilanço", "mali tablo", "gelir tablosu", "nakit akışı", "ciro", "satışlar", "net kâr", "kârlılık", "F/K", "PD/DD", "borçluluk", "özkaynak" questions. Amounts are in millions of the company\'s currency (TL for Borsa İstanbul, dollars for US). Banks and insurers file their own layouts: no gross margin, no net debt. Turkish companies under inflation accounting (TMS 29) report every period in its own purchasing power, so quarter differences and twelve-month sums are approximate. Always say which period the figures are for.', [
+                'symbol' => $sym,
+                'statement' => ['type' => 'string', 'enum' => ['bs', 'is', 'cf', 'ex'], 'description' => 'optional: every line of the newest period of one statement: bs balance sheet, is income statement, cf cash flow, ex notes (depreciation, export sales, net FX position)'],
+            ], ['symbol']),
             $fn('get_fund_company', 'A portfolio management company: its funds and what they hold together (value, share of each stock\'s custody, position against daily traded value). Give the company name or part of it, e.g. "Ak", "Azimut", "Tera".', [
                 'name' => ['type' => 'string', 'description' => 'company name or part of it'],
             ], ['name']),
@@ -317,7 +321,7 @@ final class AgentTools
      */
     private static function catalog(): array
     {
-        $file = sys_get_temp_dir() . '/finsent-catalog-tr2.json';
+        $file = sys_get_temp_dir() . '/finsent-catalog-tr3.json';
         $cached = is_file($file) && time() - (int) @filemtime($file) < 3600 ? json_decode((string) @file_get_contents($file), true) : null;
         if (is_array($cached)) {
             return $cached;
@@ -334,7 +338,7 @@ final class AgentTools
         $notes = [
             'bist' => 'Aşağıdaki bütün veri türleri bu piyasa için vardır. Göstergeleriyle günlük mumlar; gün içi mumlar istendiğinde çekilir (15 dakikalık yaklaşık 60 gün, saatlik yaklaşık 3 yıl). Fiyatlar TL, istenirse dolar.',
             'crypto' => 'Yalnızca fiyat verisi: Binance\'te en çok işlem gören 150 USDT paritesinin günlük mumları ve göstergeleri, dolar cinsinden; Bitcoin 2011\'e kadar gider (Binance öncesi günler başka bir borsadan). KAP, takas, aracı kurum, fon ya da model verisi yok.',
-            'us' => 'Yalnızca fiyat verisi: bugünkü S&P 500 üyelerinin ve endeksin günlük mumları ve göstergeleri, dolar cinsinden, 2015\'ten bugüne. Endeksten çıkmış şirketler yok; bu yüzden bu piyasadaki uzun dönem istatistikleri ayakta kalanları olduğundan iyi gösterir. KAP, takas, aracı kurum, fon ya da model verisi yok.',
+            'us' => 'Fiyat verisi: bugünkü S&P 500 üyelerinin ve endeksin günlük mumları ve göstergeleri, dolar cinsinden, 2015\'ten bugüne; ayrıca şirketlerin SEC\'e verdiği mali tablolar (get_financials). Endeksten çıkmış şirketler yok; bu yüzden bu piyasadaki uzun dönem istatistikleri ayakta kalanları olduğundan iyi gösterir. KAP, takas, aracı kurum, fon ya da model verisi yok.',
         ];
         $markets = [];
         foreach (\FinSent\Controllers\WorldController::markets()['markets'] as $m) {
@@ -363,9 +367,10 @@ final class AgentTools
                 'funds' => $span('funds', 'returns_as_of') + ['what' => 'yatırım fonları: aylık KAP portföy raporlarından (gecikmeli) varlıkları, getirileri, para giriş çıkışları; fon araçları'],
                 'social_sentiment_x' => $span('social_sentiment', 'as_of') + ['what' => 'bazı hisseler için kayıtlı X duygu özetleri (günlerce eski olabilir; güncel konuşmalar için x_search); get_social_sentiment'],
             ],
+            'financial_statements' => $span('financial_summary', 'period') + ['what' => 'şirketlerin bilanço, gelir tablosu ve nakit akışı: Borsa İstanbul için KAP\'a bildirilen çeyreklik raporlar (derleyen İş Yatırım), ABD için SEC 10-Q/10-K; son beş yıl, son 12 ay kâr, marjlar, F/K, PD/DD; get_financials. rows = mali tablosu olan şirket sayısı, from/to = en eski ve en yeni son dönem'],
             'studies' => ['available' => $studies, 'how' => 'get_study(key) her çalışmanın tablolarını ve sınırlarını verir'],
             'the_user_own' => 'kayıtlı stratejiler (get_saved_strategies), sanal portföyler (list_paper_accounts, get_paper_account), alarmlar (list_alerts), grafik çizimleri (get_user_drawings), kalıcı hafıza (bağlamın başında; remember_memory, forget_memory)',
-            'not_in_the_data' => ['mali tablolar ve oranlar (bilanço, gelir tablosu, F/K)', 'emir defteri ve gün içi işlem (tick) verisi', 'gün içi takas ve aracı kurum dağılımı (lisanslı)',
+            'not_in_the_data' => ['emir defteri ve gün içi işlem (tick) verisi', 'gün içi takas ve aracı kurum dağılımı (lisanslı)',
                                   'opsiyon ve vadeli işlemler', 'kripto için zincir üstü veriler ve fonlama oranları', 'S&P 500\'den çıkmış şirketler', 'analist hedef fiyatları ve tavsiyeleri'],
             'which_tool' => [
                 'bir varlığın fiyatı, trendi, seviyeleri (her piyasa)' => 'get_price_history, get_technical_indicators, find_support_resistance',
@@ -376,6 +381,7 @@ final class AgentTools
                 'tek varlıkta basit bir kuralın sınanması' => 'backtest_strategy; daha kapsamlısı: open_strategy_lab',
                 'bir şirketle ilgili haberler' => 'get_kap_disclosures; güncel haber ve konuşulanlar: web_search, x_search',
                 'kim tutuyor / kim alıp sattı' => 'get_takas, get_akd, get_broker_trades',
+                'bir şirketin bilançosu, gelir tablosu, nakit akışı, kârı, F/K, PD/DD, borcu (Borsa İstanbul ve ABD)' => 'get_financials',
                 'fonlar' => 'funds_overview, search_funds, get_fund, get_fund_holders, get_fund_company, analyze_fund_basket',
                 'X getiriyi öngörüyor mu? taramada ne çıktı?' => 'get_study',
             ],
@@ -412,6 +418,7 @@ final class AgentTools
             'search_funds' => FundTools::search($a),
             'get_fund' => FundTools::fund((string) ($a['code'] ?? '')),
             'get_fund_holders' => FundTools::holders($sym()),
+            'get_financials' => self::financials($sym(), isset($a['statement']) ? (string) $a['statement'] : null),
             'get_fund_company' => FundTools::company((string) ($a['name'] ?? '')),
             'analyze_fund_basket' => FundTools::basket(is_array($a['items'] ?? null) ? $a['items'] : []),
             'get_user_drawings' => DrawingController::summarise($sym()),
@@ -582,6 +589,76 @@ final class AgentTools
                     'same_in_the_other_bands_pct' => $pc($b, 'others_lost_30_before'),
                     'band_vs_average_in_autumn_2026_selloff_pct' => $pc($b, 'mean_crash', 0)], $lines),
             ];
+        }
+        return $out;
+    }
+
+    /** The lines the assistant follows over time, by layout: [code => name]. */
+    private const FIN_KEYS = [
+        'XI_29' => ['3C' => 'satışlar', '3D' => 'brüt kâr', '3DF' => 'faaliyet kârı', '3Z' => 'net kâr (ana ortaklık)', '4C' => 'işletme nakit akışı'],
+        'UFRS_K' => ['3C' => 'net faiz geliri', '3CA' => 'net ücret ve komisyon geliri', '3ZA' => 'net kâr (grup)', '3Z' => 'net kâr'],
+        'UFRS' => ['3Z' => 'net kâr'],
+        'US_GAAP' => ['Revenue' => 'satışlar', 'GrossProfit' => 'brüt kâr', 'OperatingIncome' => 'faaliyet kârı', 'NetIncome' => 'net kâr', 'OperatingCF' => 'işletme nakit akışı'],
+    ];
+
+    /** @return array<string,mixed> */
+    private static function financials(string $symbol, ?string $statement): array
+    {
+        $F = \FinSent\Controllers\FinancialsController::class;
+        $d = $F::show($symbol);
+        $s = $d['summary'];
+        $r = $d['ratios'];
+        $cur = $d['currency'] === 'USD' ? 'milyon dolar' : 'milyon TL';
+        $m = fn($v) => $v === null ? null : round((float) $v / 1e6, 1);
+        $pc = fn($v) => $v === null ? null : round((float) $v * 100, 1);
+        $keys = self::FIN_KEYS[$d['group']] ?? [];
+        $by = [];
+        foreach ($d['periods'] as $p) {
+            $by[$p['fiscal_year'] . '-' . $p['months']] = $p;
+        }
+        $newest = $d['periods'][0] ?? null;
+        $line = fn(array $p, string $code) => $m($p['items'][$code] ?? null);
+        $annual = [];
+        foreach (array_slice(array_values(array_filter($d['periods'], fn($p) => $p['months'] === 12)), 0, 5) as $p) {
+            $row = ['fiscal_year' => $p['fiscal_year'], 'period_end' => $p['period_end']];
+            foreach ($keys as $code => $name) {
+                $row[$name] = $line($p, $code);
+            }
+            $annual[] = $row;
+        }
+        $quarters = [];
+        foreach (array_slice($d['periods'], 0, 6) as $p) {
+            $row = ['period_end' => $p['period_end'], 'fiscal_quarter' => intdiv($p['months'], 3)];
+            foreach ($keys as $code => $name) {
+                if ($code !== '4C' && $code !== 'OperatingCF') {
+                    $row[$name] = $m($F::quarter($by, $p['fiscal_year'], $p['months'], $code));
+                }
+            }
+            $quarters[] = $row;
+        }
+        $out = [
+            'symbol' => $symbol, 'company_type' => $d['group_name'], 'currency' => $d['currency'], 'unit' => $cur . ' (oranlar yüzde ya da kat)',
+            'newest_period' => $newest ? ['period_end' => $newest['period_end'], 'months_of_fiscal_year' => $newest['months'], 'fiscal_year' => $newest['fiscal_year']] : null,
+            'trailing_12_months' => ['revenue' => $m($s['revenue_ttm']), 'gross_profit' => $m($s['gross_profit_ttm']), 'operating_profit' => $m($s['operating_profit_ttm']),
+                                     'net_profit_parent' => $m($s['net_profit_ttm']), 'ebitda' => $m($s['ebitda_ttm']),
+                                     'gross_margin_pct' => $pc($s['gross_margin']), 'net_margin_pct' => $pc($s['net_margin']), 'roe_pct' => $pc($s['roe'])],
+            'balance_at_period_end' => ['total_assets' => $m($s['total_assets']), 'equity_parent' => $m($s['equity']), 'cash' => $m($s['cash']),
+                                        'financial_debt' => $m($s['financial_debt']), 'net_debt' => $m($s['net_debt'])],
+            'valuation' => ['price' => $r['price'], 'price_date' => $r['price_date'], 'market_cap' => $m($r['market_cap']),
+                            'pe' => $r['pe'] === null ? null : round($r['pe'], 1), 'pb' => $r['pb'] === null ? null : round($r['pb'], 2)],
+            'annual' => $annual,
+            'single_quarters' => $quarters,
+            'source' => $d['source']['name'], 'note' => $d['note'],
+        ];
+        if ($statement !== null && isset($d['statements'][$statement]) && $newest) {
+            $rows = [];
+            foreach ($d['lines'] as $l) {
+                if ($l['statement'] === $statement && isset($newest['items'][$l['code']])) {
+                    $rows[] = ['line' => str_repeat('  ', (int) $l['depth']) . $l['label'], 'value' => $m($newest['items'][$l['code']])];
+                }
+            }
+            $out['statement'] = ['name' => $d['statements'][$statement], 'period_end' => $newest['period_end'],
+                                 'cumulative_months' => $statement === 'bs' ? null : $newest['months'], 'lines' => array_slice($rows, 0, 90)];
         }
         return $out;
     }

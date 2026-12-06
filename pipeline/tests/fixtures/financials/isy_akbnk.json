@@ -1,0 +1,107 @@
+{
+"ok": true,
+"errorCode": null,
+"errorDescription": null,
+"transactionId": "trimmed-for-tests",
+"value": [
+{
+"itemCode": "1A",
+"itemDescTr": "I. NAKİT DEĞERLER VE MERKEZ BANKASI",
+"itemDescEng": "I. CASH AND BALANCES WITH THE CENTRAL BANK OF TURKEY",
+"value1": "550948000000",
+"value2": "570496000000",
+"value3": "501657473000",
+"value4": "559433768000"
+},
+{
+"itemCode": "1AAC",
+"itemDescTr": "2.1.2 Sermayede Payı Temsil Eden Menkul Değerler",
+"itemDescEng": "2.1.2 Share Certificates",
+"value1": "0",
+"value2": "0",
+"value3": "0",
+"value4": "0"
+},
+{
+"itemCode": "1AF",
+"itemDescTr": "VI. KREDİLER",
+"itemDescEng": "VI. LOANS",
+"value1": "2334451000000",
+"value2": "2232877000000",
+"value3": "2024256851000",
+"value4": "1920958252000"
+},
+{
+"itemCode": "1Z",
+"itemDescTr": "AKTİF TOPLAMI",
+"itemDescEng": "TOTAL ASSETS",
+"value1": "4197902000000",
+"value2": "4012479000000",
+"value3": "3643975000000",
+"value4": "3558949685000"
+},
+{
+"itemCode": "2A",
+"itemDescTr": "I. MEVDUAT",
+"itemDescEng": "I. DEPOSITS",
+"value1": "2641432000000",
+"value2": "2511089000000",
+"value3": "2318398125000",
+"value4": "2173421167000"
+},
+{
+"itemCode": "2O",
+"itemDescTr": "XVI. ÖZKAYNAKLAR",
+"itemDescEng": "XVI. SHAREHOLDERS' EQUITY",
+"value1": "330260000000",
+"value2": "324751000000",
+"value3": "302574628000",
+"value4": "310169116000"
+},
+{
+"itemCode": "2OA",
+"itemDescTr": "16.1 Ödenmiş Sermaye",
+"itemDescEng": "16.1 Paid-in Capital",
+"value1": "5200000000",
+"value2": "5200000000",
+"value3": "5200000000",
+"value4": "5200000000"
+},
+{
+"itemCode": "3C",
+"itemDescTr": "III. NET FAİZ GELİRİ/GİDERİ (I - II)",
+"itemDescEng": "III. NET INTEREST INCOME/EXPENSES (I - II)",
+"value1": "130373000000",
+"value2": "88026000000",
+"value3": "43086086000",
+"value4": "108985221000"
+},
+{
+"itemCode": "3Z",
+"itemDescTr": "XXIII. NET DÖNEM KARI/ZARARI (XVII+XXII)",
+"itemDescEng": "XXIII. NET PROFIT/LOSSES (XVII+XXII)",
+"value1": "45933000000",
+"value2": "34333000000",
+"value3": "19142710000",
+"value4": "57224231000"
+},
+{
+"itemCode": "3ZA",
+"itemDescTr": "23.1 Grubun Karı/Zararı",
+"itemDescEng": "23.1. Group's Profit/Losses",
+"value1": "45950000000",
+"value2": "34350000000",
+"value3": "19151711000",
+"value4": "57254821000"
+},
+{
+"itemCode": "3ZB",
+"itemDescTr": "23.2 Azınlık Hakları Karı/Zararı (-)",
+"itemDescEng": "23.2. Minority Shares' Profits/Losses",
+"value1": "-17000000",
+"value2": "-17000000",
+"value3": "-9001000",
+"value4": "-30590000"
+}
+]
+}

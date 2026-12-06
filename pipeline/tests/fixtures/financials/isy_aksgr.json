@@ -1,0 +1,89 @@
+{
+"ok": true,
+"errorCode": null,
+"errorDescription": null,
+"transactionId": "trimmed-for-tests",
+"value": [
+{
+"itemCode": "1A",
+"itemDescTr": "  A- Nakit Ve Nakit Benzeri Varlıklar ",
+"itemDescEng": "  A- Cash and Equivalents",
+"value1": "11494395707",
+"value2": "11948980204",
+"value3": "10784781680",
+"value4": "8735326350"
+},
+{
+"itemCode": "1AC",
+"itemDescTr": "   3- Bankalar",
+"itemDescEng": "   3- Banks",
+"value1": "7543824907",
+"value2": "7706215336",
+"value3": "6076351823",
+"value4": "5691769370"
+},
+{
+"itemCode": "1H",
+"itemDescTr": " I- Cari Varlıklar Toplamı",
+"itemDescEng": " I- Total Current Assets",
+"value1": "39174864173",
+"value2": "37466004012",
+"value3": "35454360527",
+"value4": "32130934914"
+},
+{
+"itemCode": "1Z",
+"itemDescTr": " AKTİF TOPLAMI",
+"itemDescEng": " TOTAL ASSETS",
+"value1": "42008649223",
+"value2": "40113838628",
+"value3": "37983014490",
+"value4": "34489408604"
+},
+{
+"itemCode": "2MEA",
+"itemDescTr": "  A- Ödenmiş Sermaye ",
+"itemDescEng": "  A- Paid in Capital ",
+"value1": "1612000000",
+"value2": "1612000000",
+"value3": "1612000000",
+"value4": "1612000000"
+},
+{
+"itemCode": "2O",
+"itemDescTr": " Özsermaye Toplamı",
+"itemDescEng": " Total Equity",
+"value1": "9387891847",
+"value2": "8586827283",
+"value3": "7810665698",
+"value4": "7646155683"
+},
+{
+"itemCode": "2Z",
+"itemDescTr": "PASİF TOPLAMI",
+"itemDescEng": "TOTAL LIABILITIES",
+"value1": "42008649223",
+"value2": "40113838628",
+"value3": "37983014490",
+"value4": "34489408604"
+},
+{
+"itemCode": "3AAAA",
+"itemDescTr": "    1.1.1- Brüt Yazılan Primler (+)",
+"itemDescEng": "    1.1.1-Premiums (Gross amount) ",
+"value1": "32607367177",
+"value2": "22096932144",
+"value3": "11693047117",
+"value4": "35101021882"
+},
+{
+"itemCode": "3Z",
+"itemDescTr": " N- Dönem Net Karı veya Zararı",
+"itemDescEng": " N- Net Profit (Loss)",
+"value1": "1893551980",
+"value2": "1018491244",
+"value3": "268169185",
+"value4": "2485797839"
+}
+]
+}

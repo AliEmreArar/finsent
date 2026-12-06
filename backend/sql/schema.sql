@@ -494,6 +494,69 @@ CREATE TABLE IF NOT EXISTS fund_peers (
     r1m DOUBLE NULL, r3m DOUBLE NULL, r6m DOUBLE NULL, rytd DOUBLE NULL, r1y DOUBLE NULL, r3y DOUBLE NULL, r5y DOUBLE NULL
 ) ENGINE=InnoDB;
 
+-- Company financial statements (written by pipeline/finsent/financials.py from its local store,
+-- by the host's financials job; mirrored in its SERVING_DDL). Borsa İstanbul from İş Yatırım's
+-- tables of the reports filed with KAP, US stocks from SEC EDGAR's XBRL company facts. One
+-- document per company and period: income-statement and cash-flow lines are cumulative from the
+-- start of the fiscal year (`months`), balance-sheet lines the position at the period end. Amounts
+-- in `currency` (TL for Borsa İstanbul, dollars for US stocks). Kept out of the public snapshot.
+CREATE TABLE IF NOT EXISTS financial_periods (
+    symbol       VARCHAR(12)  NOT NULL,
+    period       CHAR(7)      NOT NULL,     -- YYYY-MM: the month the period ends in
+    market       VARCHAR(8)   NOT NULL,     -- bist / us
+    fin_group    VARCHAR(8)   NOT NULL,     -- the layout: XI_29 companies, UFRS_K banks, UFRS insurers, US_GAAP
+    months       TINYINT      NOT NULL,     -- the flows cover this many months of the fiscal year: 3, 6, 9 or 12
+    fiscal_year  SMALLINT     NOT NULL,     -- named after the calendar year it ends in
+    period_end   DATE         NOT NULL,
+    currency     CHAR(3)      NOT NULL,
+    items        JSON         NOT NULL,     -- {line code: amount}, lines without a figure or at zero left out
+    digest       CHAR(16)     NOT NULL,     -- hash of the document: what the writer compares instead of reading it back
+    source       VARCHAR(16)  NOT NULL,     -- isyatirim / sec
+    fetched_at   DATETIME     NOT NULL,
+    PRIMARY KEY (symbol, period)
+) ENGINE=InnoDB;
+
+-- The lines of each layout in order, with their Turkish names.
+CREATE TABLE IF NOT EXISTS financial_lines (
+    fin_group  VARCHAR(8)   NOT NULL,
+    code       VARCHAR(40)  NOT NULL,
+    position   SMALLINT     NOT NULL,
+    statement  CHAR(2)      NOT NULL,       -- bs balance sheet, is income statement, cf cash flow, ex notes
+    depth      TINYINT      NOT NULL,       -- indentation under its total
+    label_tr   VARCHAR(160) NOT NULL,
+    label_en   VARCHAR(160) NULL,
+    PRIMARY KEY (fin_group, code)
+) ENGINE=InnoDB;
+
+-- One row per company: the newest period's balance sheet and the trailing twelve months of the
+-- flows (ttm). Margins and ROE are fractions (0.25 = 25 %). Ratios that need a price (P/E, P/B) are
+-- computed by the backend from the newest close and `shares` (Borsa İstanbul: paid-in capital,
+-- one lira nominal a share).
+CREATE TABLE IF NOT EXISTS financial_summary (
+    symbol                VARCHAR(12) NOT NULL PRIMARY KEY,
+    market                VARCHAR(8)  NOT NULL,
+    fin_group             VARCHAR(8)  NOT NULL,
+    period                CHAR(7)     NOT NULL,
+    currency              CHAR(3)     NOT NULL,
+    revenue_ttm           DOUBLE      NULL,
+    gross_profit_ttm      DOUBLE      NULL,
+    operating_profit_ttm  DOUBLE      NULL,
+    net_profit_ttm        DOUBLE      NULL,     -- the parent's share
+    ebitda_ttm            DOUBLE      NULL,     -- operating profit + depreciation and amortization
+    total_assets          DOUBLE      NULL,
+    equity                DOUBLE      NULL,     -- the parent's share
+    net_debt              DOUBLE      NULL,     -- financial debt - cash - short-term financial investments (not for banks and insurers)
+    cash                  DOUBLE      NULL,
+    financial_debt        DOUBLE      NULL,
+    paid_capital          DOUBLE      NULL,
+    shares                DOUBLE      NULL,
+    gross_margin          DOUBLE      NULL,
+    net_margin            DOUBLE      NULL,
+    roe                   DOUBLE      NULL,
+    updated_at            DATETIME    NOT NULL,
+    KEY idx_financial_summary_period (period)
+) ENGINE=InnoDB;
+
 -- ---------------------------------------------------------------------------------------------
 -- Sharing the app with invited people (docs/paylasim.md). Personal rows above carry an `owner`:
 -- '' for the app's owner, the signed-in e-mail for a guest.

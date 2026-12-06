@@ -86,6 +86,24 @@ class Settings:
         default_factory=lambda: _env("FINSENT_TEFAS_RETURNS_URL", "https://www.tefas.gov.tr/tr/fon-getirileri")
     )
 
+    # --- company financial statements (see financials.py): İş Yatırım's MaliTablo for Borsa
+    # İstanbul, SEC EDGAR's XBRL company facts for US stocks. Both asked with an honest, generic
+    # User-Agent; SEC's fair-access policy asks for a contact, which the owner may add here
+    # (FINSENT_SEC_USER_AGENT) if SEC ever refuses the generic one. Nothing personal is sent by default.
+    financials_db_path: str = field(
+        default_factory=lambda: _env("FINSENT_FINANCIALS_DB", str(_repo_root() / "data" / "market" / "financials.db"))
+    )
+    financials_user_agent: str = field(
+        default_factory=lambda: _env("FINSENT_FINANCIALS_USER_AGENT", "finsent/1.0 (personal research project)")
+    )
+    # seconds between two requests to İş Yatırım (its robots.txt does not invite robots to this path: stay slow)
+    financials_interval_s: float = field(default_factory=lambda: float(_env("FINSENT_FINANCIALS_INTERVAL_S", "3.0")))
+    sec_user_agent: str = field(
+        default_factory=lambda: _env("FINSENT_SEC_USER_AGENT", "finsent/1.0 (personal research project)")
+    )
+    # SEC allows ten requests a second; one a second is far below that
+    sec_interval_s: float = field(default_factory=lambda: float(_env("FINSENT_SEC_INTERVAL_S", "1.0")))
+
     # --- LLM -----------------------------------------------------------------
     llm_provider: str = field(default_factory=lambda: _env("FINSENT_LLM_PROVIDER", "auto"))
     llm_model: str = field(default_factory=lambda: _env("FINSENT_LLM_MODEL", "claude-opus-5"))

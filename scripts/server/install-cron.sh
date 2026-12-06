@@ -59,8 +59,9 @@ else
     if [ "$target" != "cloud" ]; then
         echo "Note: no cloud database is set up yet (scripts/server/tidb-kur.sh), so the target is the local development"
         echo "      database: only the free jobs run there (prices, research, research-weekly, gold, watch). kap-now, evening,"
-        echo "      morning, x-now, funds-returns, funds-reports and follow, which call the paid model, ask KAP, the custody"
-        echo "      feed or TEFAS, or drive the copy, are skipped until then (FINSENT_LOCAL_ALL_JOBS=1 runs them too)."
+        echo "      morning, x-now, funds-returns, funds-reports, financials, follow and bots, which call the paid model, ask KAP,"
+        echo "      the custody feed, TEFAS, İş Yatırım or SEC, or drive the copy, are skipped until then (FINSENT_LOCAL_ALL_JOBS=1"
+        echo "      runs them too)."
     fi
     # the files that hold keys should be the owner's alone
     for secret in "$HERE/../../.env" "$HERE/../../grok"; do

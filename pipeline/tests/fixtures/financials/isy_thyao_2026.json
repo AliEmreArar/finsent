@@ -1,0 +1,278 @@
+{
+"ok": true,
+"errorCode": null,
+"errorDescription": null,
+"transactionId": "trimmed-for-tests",
+"value": [
+{
+"itemCode": "1A",
+"itemDescTr": "Dönen Varlıklar",
+"itemDescEng": "CURRENT ASSETS",
+"value1": "559178000000",
+"value2": "512191000000",
+"value3": "485646000000",
+"value4": "542535251740"
+},
+{
+"itemCode": "1AA",
+"itemDescTr": "  Nakit ve Nakit Benzerleri",
+"itemDescEng": "Cash and Cash Equivalents",
+"value1": "85290000000",
+"value2": "80346000000",
+"value3": "71141000000",
+"value4": "106956317387"
+},
+{
+"itemCode": "1AB",
+"itemDescTr": "  Finansal Yatırımlar",
+"itemDescEng": "Short-Term Financial Investments",
+"value1": "229277000000",
+"value2": "213510000000",
+"value3": "212420000000",
+"value4": "227167336418"
+},
+{
+"itemCode": "1AI",
+"itemDescTr": "    (Ara Toplam)",
+"itemDescEng": "  (Subtotal)",
+"value1": "559178000000",
+"value2": "512191000000",
+"value3": "485646000000",
+"value4": "542535251740"
+},
+{
+"itemCode": "1BL",
+"itemDescTr": "TOPLAM VARLIKLAR",
+"itemDescEng": "TOTAL ASSETS",
+"value1": "2583379000000",
+"value2": "2360037000000",
+"value3": "2158033000000",
+"value4": "2482297808574"
+},
+{
+"itemCode": "1BM",
+"itemDescTr": "KAYNAKLAR",
+"itemDescEng": "LIABILITIES",
+"value1": "0",
+"value2": "0",
+"value3": "0",
+"value4": "0"
+},
+{
+"itemCode": "2A",
+"itemDescTr": "Kısa Vadeli Yükümlülükler",
+"itemDescEng": "SHORT TERM LIABILITIES",
+"value1": "578404000000",
+"value2": "566751000000",
+"value3": "498369000000",
+"value4": "549576578894"
+},
+{
+"itemCode": "2AA",
+"itemDescTr": "  Finansal Borçlar",
+"itemDescEng": "Short-Term Financial Loans",
+"value1": "198276000000",
+"value2": "187257000000",
+"value3": "166590000000",
+"value4": "201935914117"
+},
+{
+"itemCode": "2AAG",
+"itemDescTr": "  Diğer Finansal Yükümlülükler",
+"itemDescEng": "Other Short-Term Financial Liabilities",
+"value1": "4000000",
+"value2": "5000000",
+"value3": "7000000",
+"value4": "1243172"
+},
+{
+"itemCode": "2B",
+"itemDescTr": "Uzun Vadeli Yükümlülükler",
+"itemDescEng": "LONG TERM LIABILITIES",
+"value1": "869926000000",
+"value2": "774833000000",
+"value3": "693301000000",
+"value4": "799873133479"
+},
+{
+"itemCode": "2BA",
+"itemDescTr": "  Finansal Borçlar",
+"itemDescEng": "Long-Term Financial Loans",
+"value1": "813564000000",
+"value2": "726977000000",
+"value3": "647365000000",
+"value4": "748162144021"
+},
+{
+"itemCode": "2BB",
+"itemDescTr": "  Diğer Finansal Yükümlülükler",
+"itemDescEng": "Other Short-Term Financial Liabilities",
+"value1": "0",
+"value2": "0",
+"value3": "0",
+"value4": "0"
+},
+{
+"itemCode": "2BE",
+"itemDescTr": "    Uzun vadeli karşılıklar",
+"itemDescEng": "Long-Term Provisions",
+"value1": "27534000000",
+"value2": "25549000000",
+"value3": "21678000000",
+"value4": "25456436463"
+},
+{
+"itemCode": "2N",
+"itemDescTr": "Özkaynaklar",
+"itemDescEng": "SHAREHOLDERS EQUITY",
+"value1": "1135049000000",
+"value2": "1018453000000",
+"value3": "966363000000",
+"value4": "1132848096201"
+},
+{
+"itemCode": "2O",
+"itemDescTr": "  Ana Ortaklığa Ait Özkaynaklar",
+"itemDescEng": "Parent Shareholders Capital",
+"value1": "1135117000000",
+"value2": "1018517000000",
+"value3": "966388000000",
+"value4": "1132805828348"
+},
+{
+"itemCode": "2OA",
+"itemDescTr": "  Ödenmiş Sermaye",
+"itemDescEng": "Share Capital",
+"value1": "1380000000",
+"value2": "1380000000",
+"value3": "1380000000",
+"value4": "1380000000"
+},
+{
+"itemCode": "2ODB",
+"itemDescTr": "TOPLAM KAYNAKLAR",
+"itemDescEng": "TOTAL LIABILITIES AND S.HOLDERS EQUITY",
+"value1": "2583379000000",
+"value2": "2360037000000",
+"value3": "2158033000000",
+"value4": "2482297808574"
+},
+{
+"itemCode": "3C",
+"itemDescTr": "Satış Gelirleri",
+"itemDescEng": "Net Sales",
+"value1": "981030000000",
+"value2": "585069000000",
+"value3": "257961000000",
+"value4": "1187816196737"
+},
+{
+"itemCode": "3CA",
+"itemDescTr": "Satışların Maliyeti (-)",
+"itemDescEng": "Cost Of Sales",
+"value1": "-870649000000",
+"value2": "-542482000000",
+"value3": "-236393000000",
+"value4": "-994428334440"
+},
+{
+"itemCode": "3D",
+"itemDescTr": "BRÜT KAR (ZARAR)",
+"itemDescEng": "GROSS PROFIT (LOSS)",
+"value1": "110381000000",
+"value2": "42587000000",
+"value3": "21568000000",
+"value4": "193387862297"
+},
+{
+"itemCode": "3DF",
+"itemDescTr": "FAALİYET KARI (ZARARI)",
+"itemDescEng": "OPERATING PROFITS",
+"value1": "39026000000",
+"value2": "-5098000000",
+"value3": "-2451000000",
+"value4": "112045864239"
+},
+{
+"itemCode": "3L",
+"itemDescTr": "DÖNEM KARI (ZARARI)",
+"itemDescEng": "NET PROFIT AFTER TAXES",
+"value1": "80228000000",
+"value2": "18766000000",
+"value3": "9856000000",
+"value4": "146839766848"
+},
+{
+"itemCode": "3Z",
+"itemDescTr": "Ana Ortaklık Payları",
+"itemDescEng": "Parent Shares",
+"value1": "80330000000",
+"value2": "18864000000",
+"value3": "9915000000",
+"value4": "146952895515"
+},
+{
+"itemCode": "3ZD",
+"itemDescTr": "Hisse Başına Kazanç",
+"itemDescEng": "Earnings per Share",
+"value1": "58",
+"value2": "14",
+"value3": "7",
+"value4": "0"
+},
+{
+"itemCode": "4B",
+"itemDescTr": "Amortisman Giderleri",
+"itemDescEng": "Depreciation & Amortization",
+"value1": "92559000000",
+"value2": "58665000000",
+"value3": "28358000000",
+"value4": "117706027115"
+},
+{
+"itemCode": "4BD",
+"itemDescTr": "Yurtdışı Satışlar",
+"itemDescEng": "Export Sales",
+"value1": "846201000000",
+"value2": "519794000000",
+"value3": "230605000000",
+"value4": "1045308885"
+},
+{
+"itemCode": "4BE",
+"itemDescTr": "Net Yabancı Para Pozisyonu",
+"itemDescEng": "Net Fx Position",
+"value1": "-355567000000",
+"value2": "-299075000000",
+"value3": "-258931000000",
+"value4": "-345160536304"
+},
+{
+"itemCode": "4C",
+"itemDescTr": " İşletme Faaliyetlerinden Kaynaklanan Net Nakit",
+"itemDescEng": " Net Cash from Operations",
+"value1": "138336000000",
+"value2": "74326000000",
+"value3": "43336000000",
+"value4": "230997549865"
+},
+{
+"itemCode": "4CAI",
+"itemDescTr": "  Sabit Sermaye Yatırımları",
+"itemDescEng": "  Capital Expenditures (CapEx)",
+"value1": "-82038000000",
+"value2": "-43613000000",
+"value3": "-20125000000",
+"value4": "-95495513179"
+},
+{
+"itemCode": "4CB",
+"itemDescTr": "Serbest Nakit Akım",
+"itemDescEng": "Free Cash Flow",
+"value1": "24314000000",
+"value2": "13887000000",
+"value3": "-2921000000",
+"value4": "51149075639"
+}
+]
+}
