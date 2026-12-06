@@ -711,7 +711,7 @@ check('assistant plans: orders spelled out are sized by the paper engine, sales 
 check('assistant plans: tickers as people write them, and what makes two pricings the same plan', function () {
     $P = \FinSent\Services\AgentPlans::class;
     eq([$P::ticker(' thyao '), $P::ticker('thyao.is'), $P::ticker('İşctr'), $P::ticker('BTCUSDT')], ['THYAO', 'THYAO', 'ISCTR', 'BTCUSDT']);
-    eq([$P::ticker(null), $P::ticker(12), $P::ticker('A'), $P::ticker('THY-AO'), $P::ticker(str_repeat('A', 13)), $P::ticker("AB\0CD")], [null, null, null, null, null, null]);
+    eq([$P::ticker(null), $P::ticker(12), $P::ticker('A'), $P::ticker('THY-AO'), $P::ticker(str_repeat('A', 13)), $P::ticker("AB\0CD")], [null, null, 'A', null, null, null]);       // one letter is a US ticker (A, T, F, C, V)
     $plan = ['kind' => 'paper_orders', 'account' => ['id' => 7, 'cash' => 1000.004, 'trade_count' => 3],
              'orders' => [['symbol' => 'A', 'side' => 'buy', 'mode' => 'amount', 'shares' => 5, 'price' => 10.0, 'amount' => 50.0]]];
     $s = $P::stamp($plan);
