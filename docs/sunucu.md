@@ -85,6 +85,15 @@ başka bir hesap çalıştırmıyorsa). Zamanlama İstanbul saatine göredir; `t
 9 Aralık 2026'da saat hâlâ yaklaşık 130 saniye ilerideydi; canlı bot motoru mumun kapandığını Binance'in
 işaretinden anladığı için işlemler etkilenmez, yalnızca her dakika bir uyarı yazar. Bu sunucuya herkes aynı
 hesapla (`bghacettepe`, sudo yetkili) girdiği için dosya izinleri o kişilere karşı koruma sağlamaz.
+Okul ağı dışarıya NTP'yi (UDP 123) kapatıyor, `ntp.ubuntu.com` hiç cevap vermez; ağ geçidi `10.199.2.254`
+ise NTP sunar. Saatin eşitlenmesi için:
+
+```bash
+sudo mkdir -p /etc/systemd/timesyncd.conf.d
+printf '[Time]\nNTP=10.199.2.254\nFallbackNTP=ntp.ubuntu.com\n' | sudo tee /etc/systemd/timesyncd.conf.d/okul.conf
+sudo systemctl restart systemd-timesyncd
+timedatectl | grep synchronized          # "yes" olmalı
+```
 
 **5. Bu sunucudaki Docker kurulumu.** Eski yerel geliştirme kapları (test veritabanı 3307, ev kopyası
 8080, Airflow 8081, MLflow 5000, S3 8333) bu makinede çalışır; canlı sistem bunları kullanmaz (yalnızca
@@ -96,7 +105,7 @@ için kaplar sudo ile yeniden kurulmalıdır (bu hesap `docker` grubunda değil)
 ```bash
 cd ~/Desktop/ali/finsent
 sudo docker compose up -d --no-deps mysql web     # kapıları 127.0.0.1'e taşır (veri silinmez)
-sudo docker compose stop airflow mlflow s3        # canlı sistem kullanmaz
+sudo docker compose stop airflow mlflow s3 strategy-runner   # canlı sistem kullanmaz
 sudo ss -tlnp | grep -E ':(3307|8080|8081|5000|8333) '   # hepsi 127.0.0.1 ya da hiç görünmemeli
 ```
 
