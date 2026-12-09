@@ -82,6 +82,23 @@ güncellenip `scripts/server/crontab.txt` değiştiğinde yeniden çalıştırı
 okunabiliyorsa kurulum betiği uyarır: `chmod 600 .env grok` (Docker kurulumunu aynı klasörden
 başka bir hesap çalıştırmıyorsa). Zamanlama İstanbul saatine göredir; `timedatectl` 6 Aralık
 2026'da "System clock synchronized: no" diyordu, saat eşitlemesi düzeltilmeli.
+9 Aralık 2026'da saat hâlâ yaklaşık 130 saniye ilerideydi; canlı bot motoru mumun kapandığını Binance'in
+işaretinden anladığı için işlemler etkilenmez, yalnızca her dakika bir uyarı yazar. Bu sunucuya herkes aynı
+hesapla (`bghacettepe`, sudo yetkili) girdiği için dosya izinleri o kişilere karşı koruma sağlamaz.
+
+**5. Bu sunucudaki Docker kurulumu.** Eski yerel geliştirme kapları (test veritabanı 3307, ev kopyası
+8080, Airflow 8081, MLflow 5000, S3 8333) bu makinede çalışır; canlı sistem bunları kullanmaz (yalnızca
+PHP testleri 8080'deki kopyada koşar). Ev kopyası giriş istemez ve sahip gibi davranır (Grok anahtarı
+dahil), veritabanlarının şifreleri de geliştirme şifreleridir. Bu yüzden `docker-compose.yml` her kapıyı
+yalnızca `127.0.0.1` üzerinden açar. 9 Aralık 2026'ya kadar kapılar okul ağına açıktı; değişikliğin geçmesi
+için kaplar sudo ile yeniden kurulmalıdır (bu hesap `docker` grubunda değil):
+
+```bash
+cd ~/Desktop/ali/finsent
+sudo docker compose up -d --no-deps mysql web     # kapıları 127.0.0.1'e taşır (veri silinmez)
+sudo docker compose stop airflow mlflow s3        # canlı sistem kullanmaz
+sudo ss -tlnp | grep -E ':(3307|8080|8081|5000|8333) '   # hepsi 127.0.0.1 ya da hiç görünmemeli
+```
 
 ## Günlük işleyiş
 

@@ -475,8 +475,9 @@ Bilinmesi gerekenler:
   kodu sormandır. Tanımadığın bir ad görürsen reddet; bağlantı elden ele geçmişse kodu yenile.
 - **Bir onay e-postası bağlantısı, onu açabilen herkes için geçerlidir.** Posta kutunu koru;
   e-postayı iletme.
-- **Ev kopyası giriş istemez.** `http://localhost:8080` bu bilgisayarda sahibindir. Docker bu
-  kapıyı ağdaki diğer cihazlara da açabilir (Windows güvenlik duvarına bağlı).
+- **Ev kopyası giriş istemez.** `http://localhost:8080` bu bilgisayarda sahibindir. Bu yüzden
+  `docker-compose.yml` bütün kapıları yalnızca `127.0.0.1` üzerinden açar; ağdaki başka bir cihaz
+  ev kopyasına, veritabanına (3307), Airflow'a, MLflow'a ya da S3'e ulaşamaz. Bunu geri açma.
 - **Davetlilerin yazdığı strateji kodu** kendi tarayıcılarında, ağ erişimi olmayan bir kum
   havuzunda çalışır. Bir portföye bağlanan strateji veri hattında, ağı ve sırları olmayan ayrı
   bir kapta çalışır; orada yalnızca sanal emir üretebilir.
