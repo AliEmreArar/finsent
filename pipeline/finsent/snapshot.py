@@ -53,6 +53,9 @@ TABLES = ["companies", "market_daily", "disclosures", "disclosure_sentiment", "e
 # Borsa İstanbul tables come from İş Yatırım's unofficial answer whose terms of reuse are unknown, so
 # they are shown in the app with their source and not republished as a data set. Not personal either:
 # they are not in PERSONAL below.
+# Left out on purpose too: VİOP futures and options (viop_futures, viop_options, viop_assets, viop.py). Borsa İstanbul's
+# site terms forbid republishing and storing its data and its end-of-day data is a licensed product; shown in the app
+# with its source, never republished as a data set. Not personal: not in PERSONAL.
 # Never exported: what belongs to a person. The owner's alarms and drawings, and since the app is
 # shared with invited people (docs/paylasim.md) their portfolios, strategies and messages, with
 # their e-mail addresses in the `owner` column. TABLES above is the whole list of what is published.

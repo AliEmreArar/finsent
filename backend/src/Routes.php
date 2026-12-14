@@ -29,6 +29,7 @@ use FinSent\Controllers\PatternController;
 use FinSent\Controllers\SocialController;
 use FinSent\Controllers\StrategyController;
 use FinSent\Controllers\TakasController;
+use FinSent\Controllers\ViopController;
 use FinSent\Controllers\WorldController;
 
 /**
@@ -157,6 +158,9 @@ final class Routes
         $router->shared('/api/funds/{code}', [FundController::class, 'show']);
         // companies' financial statements (Borsa İstanbul from the reports filed with KAP, US stocks from SEC), written by the host
         $router->shared('/api/financials/{symbol}', [FinancialsController::class, 'show']);
+        // VİOP (Borsa İstanbul futures and options), end of day from the exchange's daily bulletin; written by the host's viop job
+        $router->shared('/api/viop', [ViopController::class, 'overview']);
+        $router->shared('/api/viop/{symbol}', [ViopController::class, 'show']);
         return $router;
     }
 }

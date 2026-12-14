@@ -9,8 +9,8 @@
 #
 # This host is the writer of everything the app shows. A data version (it makes the copy compute
 # its kept answers again, which costs request units) is left by few jobs only: daily-bist, evening,
-# daily-world and morning. The others write and note that a version is owed (host.mark_pending);
-# the next of those four leaves ONE version for everything that waited.
+# daily-world, morning, and viop when it wrote a new session. The others write and note that a
+# version is owed (host.mark_pending); the next of those leaves ONE version for everything that waited.
 #
 # Nothing but the price quotes starts between 23:50 and 00:05: this machine's clock is not exact
 # (it ran two minutes fast when this was written), and a job that asks "which day is it" there
@@ -66,6 +66,11 @@
 40       20     *   *   1-5   @JOB@ daily-bist --if-not-done
 50       20     *   *   1-5   @JOB@ research --if-not-done
 30       21     *   *   1-5   @JOB@ evening --if-not-done
+
+# VİOP (Borsa İstanbul futures and options): the exchange's daily bulletin appears at about 20:00. One data version of its
+# own when a new session was written; a second try only when the bulletin was not there yet or a part failed.
+25       20     *   *   1-5   @JOB@ viop
+55       21     *   *   1-5   @JOB@ viop --if-not-done
 
 # --- late evening --------------------------------------------------------------------------------
 # companies' newly filed financial statements: the companies that filed with KAP today or lately

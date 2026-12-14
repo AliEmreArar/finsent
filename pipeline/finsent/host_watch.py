@@ -178,6 +178,7 @@ SETS: tuple[tuple[str, str, str, str, str, Daily | None], ...] = (
     ("metals", "Fiyatlar", "Altın, gümüş ve döviz günlük", "daily-instrument", "salı-cumartesi 08:35'te, önceki günün verisi",
      Daily("weekday", time(8, 35), time(10, 30), lag=1, runs=TUE_SAT, slack=1)),
     ("live_instrument", "Fiyatlar", "Altın ve döviz anlık fiyat", "live-instrument", "hafta içi 15 dakikada bir, hafta sonu saatte bir", None),
+    ("viop", "Fiyatlar", "VİOP vadeli ve opsiyon (gün sonu)", "viop", "iş günleri 20:25'ten sonra", Daily("session", time(20, 25), time(23, 0), runs=MON_FRI)),
     ("kap", "Haberler", "KAP bildirimleri ve Grok yorumu", "kap-now", "07:00-23:45 arası 15 dakikada bir, gece saatte bir", None),
     ("trending", "Haberler", "X'te en çok konuşulanlar", "evening", "iş günleri 12:45'te ve 19:10'dan sonra", EVENING),
     ("social", "Haberler", "X yorumları (ayrıntılı okuma)", "evening", "iş günleri 19:10'dan sonra", EVENING),
@@ -338,6 +339,7 @@ def read_facts(conn) -> dict:
     facts["fund_returns"] = one("SELECT MAX(returns_as_of) FROM funds")          # a table of a few thousand funds
     facts["fund_reports"] = one("SELECT MAX(period) FROM funds")
     facts["financials"] = one("SELECT MAX(period) FROM financial_summary")      # one row per company
+    facts["viop"] = one("SELECT MAX(trade_date) FROM viop_assets")               # the date index
     facts["weekly"] = one("SELECT updated_at FROM research_results WHERE rkey = %s", ("kap_topics",))
     payload = None
     try:

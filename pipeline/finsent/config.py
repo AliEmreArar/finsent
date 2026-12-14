@@ -104,6 +104,19 @@ class Settings:
     # SEC allows ten requests a second; one a second is far below that
     sec_interval_s: float = field(default_factory=lambda: float(_env("FINSENT_SEC_INTERVAL_S", "1.0")))
 
+    # --- VİOP (Borsa İstanbul futures and options, end of day; see viop.py): the exchange's public
+    # daily bulletin, one file per session, asked with an honest, generic User-Agent and kept in a
+    # local store. FINSENT_VIOP_HISTORY_DAYS older sessions are asked per evening run until the
+    # history is whole; FINSENT_VIOP_SINCE moves the first session (default: two years back);
+    # FINSENT_VIOP_ANNOUNCE=0 leaves a new session's data version to the next job that leaves one.
+    viop_db_path: str = field(default_factory=lambda: _env("FINSENT_VIOP_DB", str(_repo_root() / "data" / "market" / "viop.db")))
+    viop_user_agent: str = field(default_factory=lambda: _env("FINSENT_VIOP_USER_AGENT", "finsent/1.0 (personal research project)"))
+    # seconds between two requests to the exchange's site (never under two: viop.Http)
+    viop_interval_s: float = field(default_factory=lambda: float(_env("FINSENT_VIOP_INTERVAL_S", "3.0")))
+    viop_history_days: int = field(default_factory=lambda: int(_env("FINSENT_VIOP_HISTORY_DAYS", "20")))
+    viop_since: str = field(default_factory=lambda: _env("FINSENT_VIOP_SINCE", ""))
+    viop_announce: bool = field(default_factory=lambda: _env("FINSENT_VIOP_ANNOUNCE", "1") != "0")
+
     # --- LLM -----------------------------------------------------------------
     llm_provider: str = field(default_factory=lambda: _env("FINSENT_LLM_PROVIDER", "auto"))
     llm_model: str = field(default_factory=lambda: _env("FINSENT_LLM_MODEL", "claude-opus-5"))

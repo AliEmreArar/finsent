@@ -231,8 +231,8 @@ def main(argv: list[str] | None = None) -> None:
     bn.add_argument("--force", action="store_true", help="also when the session has its brief already")
     hj = sub.add_parser("host", help="a job of the always-on host (scripts/server/finsent-job.sh), its status table, or a check of the target")
     hj.add_argument("job", choices=["live-bist", "live-us", "live-crypto", "live-instrument", "daily-bist", "daily-world", "daily-instrument",
-                                    "kap-now", "research", "evening", "follow", "bots", "funds-returns", "funds-reports", "financials", "x-now", "gold",
-                                    "morning", "research-weekly", "watch", "bootstrap", "schema",
+                                    "kap-now", "research", "evening", "follow", "bots", "funds-returns", "funds-reports", "financials", "viop", "x-now",
+                                    "gold", "morning", "research-weekly", "watch", "bootstrap", "schema",
                                     "status", "check"])     # host.JOBS, the schema step, and the two that only look
     hj.add_argument("--reprime", action="store_true", help="bootstrap: write the lake's index and last month again from the serving database")
     hj.add_argument("--json", action="store_true", help="status: the figures instead of the table")
@@ -291,6 +291,25 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("financials-load", help="write the financial statements of the local store into the serving database (new and changed only)")
     sub.add_parser("financials-status", help="what the local financial statements store holds")
 
+    vb = sub.add_parser("viop-backfill", help="Borsa İstanbul's VİOP bulletins (futures and options, end of day) of past sessions into the local store; "
+                                              "one request a session, 3 s apart; resumable")
+    vb.add_argument("--start", type=_d, help="the first session (default: two years back, never before 2021-01-04)")
+    vb.add_argument("--end", type=_d, help="the last session (default: yesterday)")
+    vb.add_argument("--budget", type=int, default=600, help="at most this many requests in this run")
+    vb.add_argument("--load", action="store_true", help="then write what was stored into the serving database (what the host's viop job does)")
+    vb.add_argument("--no-mark", action="store_true", help="with --load: leave no data version and no owed mark")
+    vl = sub.add_parser("viop-load", help="write the VİOP sessions of the local store into the serving database (what changed only); no request")
+    vw = vl.add_mutually_exclusive_group()
+    vw.add_argument("--days", type=int, default=5, help="the newest stored sessions derived and compared again (default 5)")
+    vw.add_argument("--all", action="store_true", help="every stored session (after a parser fix)")
+    vl.add_argument("--force", action="store_true", help="write every row of those sessions, also what did not change")
+    vl.add_argument("--no-mark", action="store_true", help="leave no data version and no owed mark")
+    vi = sub.add_parser("viop-import", help="VİOP bulletin files at hand (viop_YYYYMMDD.csv) into the local store, checked as if fetched; no request")
+    vi.add_argument("files", nargs="+", help="the files")
+    vi.add_argument("--load", action="store_true", help="then write them into the serving database")
+    vi.add_argument("--no-mark", action="store_true", help="with --load: leave no data version and no owed mark")
+    sub.add_parser("viop-status", help="what the local VİOP store holds, and the newest session in the serving database")
+
     args = ap.parse_args(argv)
     settings = get_settings()
 
@@ -340,6 +359,41 @@ def main(argv: list[str] | None = None) -> None:
             out = financials.load_serving(settings)
         else:
             out = financials.status(settings)
+        print(json.dumps(out, indent=2, default=str, ensure_ascii=False))
+        return
+
+    if args.cmd.startswith("viop-"):
+        from . import host_viop, viop
+        load = None                                    # (days, newest): the sessions written into the serving database afterwards
+        if args.cmd == "viop-backfill":
+            out = viop.backfill(settings, start=args.start, end=args.end, budget=args.budget)
+            if args.load:
+                load = (out.get("stored") or [], viop.RELOAD_DAYS)
+        elif args.cmd == "viop-import":
+            out = viop.import_files(settings, args.files)
+            if args.load:
+                load = (out["stored"], viop.RELOAD_DAYS)
+        elif args.cmd == "viop-load":
+            if args.all:
+                conn = viop.connect(settings)
+                try:
+                    newest = len(viop.held_days(conn))
+                finally:
+                    conn.close()
+            else:
+                newest = args.days
+            load, out = ([], newest), {}
+        else:
+            out = viop.status(settings)
+        if load is not None:
+            with viop.store_lock(settings):            # not beside the host's job or another run by hand
+                res = viop.load_serving(settings, days=load[0], newest=load[1], force=getattr(args, "force", False))
+            if args.cmd == "viop-load":
+                out = res
+            else:
+                out["load"] = res
+            if not args.no_mark:
+                host_viop.publish(out, settings, res)
         print(json.dumps(out, indent=2, default=str, ensure_ascii=False))
         return
 

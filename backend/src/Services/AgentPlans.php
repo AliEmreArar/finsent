@@ -7,6 +7,7 @@ namespace FinSent\Services;
 use FinSent\Auth;
 use FinSent\Controllers\AlertController;
 use FinSent\Controllers\PaperController;
+use FinSent\Controllers\ViopController;
 use FinSent\Db;
 use FinSent\HttpError;
 use FinSent\Markets;
@@ -33,9 +34,9 @@ final class AgentPlans
     public const MAX_ALERTS = 20;
     public const TOOLS = ['propose_paper_portfolio', 'propose_paper_orders', 'propose_paper_change', 'propose_alerts'];
     public const RANK_BY = ['composite', 'model', 'momentum', 'low_volatility', 'liquidity', 'news'];
-    public const PAGES = ['piyasa', 'hisse', 'cift', 'bildirimler', 'sinyaller', 'model', 'takas', 'akd', 'fonlar', 'madenler', 'tarama',
+    public const PAGES = ['piyasa', 'hisse', 'cift', 'bildirimler', 'sinyaller', 'model', 'takas', 'akd', 'fonlar', 'viop', 'madenler', 'tarama',
                           'strateji', 'stratejiler', 'portfoy', 'analiz'];
-    private const BIST_PAGES = ['bildirimler', 'sinyaller', 'model', 'takas', 'akd', 'fonlar'];
+    private const BIST_PAGES = ['bildirimler', 'sinyaller', 'model', 'takas', 'akd', 'fonlar', 'viop'];
     /** A symbol whose newest bar is this many days behind its market's newest day is not traded any more. */
     private const STALE_DAYS = 10;
     /** A rebalance leaves alone a position that is off its target by less than this share of the portfolio. */
@@ -1170,6 +1171,13 @@ final class AgentPlans
             }
             $hash .= '/' . (int) $acc['id'];
             $market = (string) $acc['market'];
+        } elseif ($page === 'viop' && is_string($a['symbol'] ?? null) && trim($a['symbol']) !== '') {
+            $s = trim($a['symbol']);                                           // the options view, or an underlying (an alias such as BIST30 works)
+            if (strtolower($s) === 'opsiyon') {
+                $hash .= '/opsiyon';
+            } elseif (preg_match('/^[A-Za-z0-9]{1,12}$/', $s)) {
+                $hash .= '/' . ViopController::canonical(strtoupper($s));
+            }
         }
         if (in_array($page, self::BIST_PAGES, true)) {
             $market = null;                                                    // these pages switch to Borsa İstanbul themselves

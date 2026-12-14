@@ -61,6 +61,20 @@ test('a page is offered by its name', () => {
   assert.equal(find('portföy')[0], '#/portfoy');
 });
 
+test('VİOP is found by its name, by vadeli and by opsiyon', () => {
+  for (const q of ['viop', 'VİOP', 'vadeli']) assert.equal(find(q)[0], '#/viop', q);
+  assert.equal(find('opsiyon')[0], '#/viop/opsiyon');
+  assert.equal(find('bist30')[0], '#/viop/XU030');
+  assert.equal(find('dolar vadeli')[0], '#/viop/USDTRY');
+  // the new rows take nothing from the pins that were there before them
+  for (const q of ['dolar', 'usd']) assert.equal(find(q)[0], 'USDTRY', q);
+  assert.equal(find('endeks')[0], 'XU100');
+  assert.equal(find('takas')[0], '#/takas');
+  assert.equal(find('fon')[0], '#/fonlar');
+  assert.equal(find('maden')[0], '#/madenler');
+  assert.equal(find('portföy')[0], '#/portfoy');
+});
+
 test('stocks are found by symbol and by name, with or without Turkish letters', () => {
   assert.equal(find('is bankasi')[0], 'ISCTR');
   assert.equal(find('İŞ BANK')[0], 'ISCTR');

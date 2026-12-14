@@ -1,15 +1,15 @@
 # Veri kaynakları
 
-FinSent'teki her verinin nereden, nasıl ve hangi kuralla geldiği. Tablo 6 Aralık 2026 durumunu gösterir.
+FinSent'teki her verinin nereden, nasıl ve hangi kuralla geldiği. Tablo 14 Aralık 2026 durumunu gösterir.
 
-Veriyi iki makine çeker. **Hep açık sunucu** (cron; [sunucu.md](sunucu.md)) fiyatları, gecikmeli son fiyatları, KAP bildirimlerini, takası, aracı kurum dağılımını, X'te konuşulanları ve günün özetini alır ve arkadaşların girdiği kopyanın veritabanına doğrudan yazar. **Masaüstü** (Airflow, hafta içi 19:30) aynı kaynakları kendi veritabanı için çeker; ayrıca tahminleri, model sepetini, fonları ve altın modelini üretir. Aşağıdaki "Sıklık" sütunu sunucunun saatleridir (İstanbul).
+Veriyi iki makine çeker. **Hep açık sunucu** (cron; [sunucu.md](sunucu.md)) fiyatları, gecikmeli son fiyatları, KAP bildirimlerini, takası, aracı kurum dağılımını, X'te konuşulanları, günün özetini, mali tabloları ve VİOP gün sonu bültenini alır ve arkadaşların girdiği kopyanın veritabanına doğrudan yazar. **Masaüstü** (Airflow, hafta içi 19:30) aynı kaynakları kendi veritabanı için çeker; ayrıca tahminleri, model sepetini, fonları ve altın modelini üretir. Aşağıdaki "Sıklık" sütunu sunucunun saatleridir (İstanbul).
 
 ## Kurallar (her kaynak için aynı)
 
 - **Dürüst User-Agent.** İstekler kendini `finsent/1.0 (personal research project)` olarak tanıtır; tarayıcı taklidi yapılmaz.
 - **Giriş yok, engel aşma yok.** Yalnızca oturum açmadan erişilen veriler kullanılır. Bot kontrolü, CAPTCHA ya da lisans duvarı çıkarsa o kaynak o iş için kullanılmaz.
 - **Aralıklı istek.** Her kaynağa, yayımladığı sınırların çok altında ve aralıklı gidilir; sunucuda aynı kaynağa giden iki iş birbirini bekler (kaynak başına tek kilit). "Yavaşla" yanıtı (HTTP 418 / 429) ya da lisans isteği (`needLicence`) çalışmayı durdurur; yeniden denenmez, başka yoldan istenmez.
-- **Yerelde kalan veri.** Takas ve aracı kurum dağılımı lisanslı piyasa verisidir: yerel depoda durur, herkese açık veri paketine (`finsent seed`) girmez. Yerel depolar masaüstünde `data/market/`, hep açık sunucuda `~/finsent-data/market/` altındadır. Kripto ve ABD fiyatları da pakete girmez; `finsent world-update` kaynağından yeniden alır.
+- **Yerelde kalan veri.** Takas ve aracı kurum dağılımı lisanslı piyasa verisidir: yerel depoda durur, herkese açık veri paketine (`finsent seed`) girmez. Yerel depolar masaüstünde `data/market/`, hep açık sunucuda `~/finsent-data/market/` altındadır. Kripto ve ABD fiyatları da pakete girmez; `finsent world-update` kaynağından yeniden alır. VİOP bülteni de pakete girmez (Borsa İstanbul'un gün sonu verisi lisanslı bir üründür): ham dosyalar `viop.db`'de durur, uygulamada kaynağıyla gösterilir, toplu dışa aktarılmaz.
 
 ## Borsa İstanbul
 
@@ -29,6 +29,7 @@ Veriyi iki makine çeker. **Hep açık sunucu** (cron; [sunucu.md](sunucu.md)) f
 | Fon getirileri, tür, risk değeri | TEFAS'ın herkese açık getiri sayfası | Tek istek; TEFAS'ın robotlara kapattığı `/api/` yolu kullanılmaz | Her işlem günü | `data/market/funds.db` |
 | Altın, gümüş, platin, paladyum (ons), dolar, euro, BIST 100: günlük çubuklar | Yahoo Finance grafik ucu, doğrudan (`GC=F`, `SI=F`, `PL=F`, `PA=F`, `USDTRY=X`, `EURTRY=X`, `XU100.IS`) | `finsent.instruments`: 7 istek; yalnızca bitmiş seanslar, hafta sonu çubuğu yazılmaz. Gram fiyatlar (altın, gümüş, platin, paladyum) ons × dolar ÷ 31,1035 ile türetilir | Salı–cumartesi 08:35 (endeksin çubuğu akşam 18:50) | MySQL |
 | Aynı 7 kodun son fiyatı (yaklaşık 15 dk gecikmeli) | Yahoo Finance `v8/finance/spark` | Tek istek; gram fiyatlar aynı anda türetilir | Hafta içi 15 dakikada bir, hafta sonu saatte bir | MySQL `market_live` |
+| VİOP günlük bülteni: vadeli ve opsiyon gün sonu (her serinin uzlaşma fiyatı, işlem hacmi, açık pozisyonu; son iki yıl, en erken 4 Ocak 2021) | Borsa İstanbul, resmî, `data/vadeli/viop_YYYYMMDD.csv` (akşam 20:00 civarı yayımlanır) | `finsent.viop`: işlem günü başına 1 istek, 3 sn arayla; tutulan gün bir daha istenmez; 403/418/429'da durur ve 7 gün yalnızca günün dosyası istenir, art arda 3 hata koşuyu bitirir. BIST 30 spotu için 1 Yahoo isteği (`XU030.IS`); pay spotu aynı günün kapanışı, dolar spotu 18:50 kuru. Kaynak uygulamada adıyla ve bağlantısıyla gösterilir, veri paketine girmez | İş günleri 20:25 (21:55 ikinci deneme); ilk akşamlarda geçmişten 20'şer seans | `viop.db` + MySQL |
 
 Bilinen sorunlar:
 
@@ -39,6 +40,7 @@ Bilinen sorunlar:
 - **Bir hissede günlük ve gün içi veri çelişiyor** (DUNYH, 4 Aralık 2026: günlük çubuk 109,10 ve değişimsiz, gün içi akış 15,32 ve −%9,99). Hangisinin doğru olduğu belirlenmedi.
 - **Seans açıkken hiçbir şey sınanmadı.** Canlı fiyat işleri bir hafta sonunda yazıldı; "seans açık" durumu, gerçek gecikme (ABD için 15 dakika ölçülmemiş, temkinli bir rakamdır) ve tatil günü davranışı yalnızca uydurma yanıtlarla birim testinde görüldü.
 - **Yahoo'nun grafik ucu resmî bir API değildir** ve `robots.txt` dosyası tarayıcı robotlarına kapalıdır. Kişisel araştırma için kullanılıyor; satılacak bir ürün lisanslı bir fiyat kaynağı ister.
+- **VİOP verisinin kullanım koşulu.** VİOP verisi Borsa İstanbul'un sitesinde girişsiz indirilebilen günlük bülten dosyasından (`viop_YYYYMMDD.csv`) alınır; ancak sitenin "Telif Hakkı ve Çekince İhbarı" bilgilerin yazılı izin olmadan kopyalanmasını, dağıtılmasını ve "ileride kullanılmak üzere saklanmasını" yasaklar, Veri Dağıtım Sözleşmesi de gün sonu VİOP verisinin dağıtımını lisanslı ve ücretli bir ürün olarak tanımlar (VİOP İşlem Tarafı Gün Sonu, 2026'da aylık 5.200 TL), ve sitenin `robots.txt` dosyası bu sunucuya 403 döndürdüğü için robot kuralları okunamamıştır. Bu yüzden veri yalnızca kişisel araştırma kapsamında, kaynağı adıyla ve bağlantısıyla gösterilerek kullanılır, veri paketine (`finsent seed`) girmez ve toplu dışa aktarılmaz; uygulama geniş kitleye açılacak ya da satılacaksa veri, Borsa İstanbul'un yetkilendirdiği bir veri dağıtıcısından lisansla alınmalıdır ve Borsa İstanbul'dan bir itiraz gelirse iş durdurulur.
 
 ## Kripto
 

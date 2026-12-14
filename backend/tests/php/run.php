@@ -1313,5 +1313,314 @@ check('financials: a kept answer per company, read by the page and by the assist
     eq(str_contains((string) file_get_contents(dirname(__DIR__, 2) . '/public/app.html'), '/assets/financials.js'), true);
 });
 
+check('viop: aliases, symbols and casts that never give NAN', function () {
+    $V = \FinSent\Controllers\ViopController::class;
+    eq([$V::canonical('BIST30'), $V::canonical('ALTIN'), $V::canonical('KOZAL'), $V::canonical('THYAO'), $V::canonical(' dolar ')], ['XU030', 'XAUTRY', 'TRALT', 'THYAO', 'USDTRY']);
+    eq($V::canonical(\FinSent\Http::symbol('bist30')), 'XU030');
+    throwsHttp(fn() => $V::canonical(\FinSent\Http::symbol('F_XU0301226')), 400);         // a contract code is not an underlying
+    eq([$V::num('x'), $V::num(NAN), $V::num(INF), $V::num(-INF), $V::num(null), $V::num(''), $V::num('NaN'), $V::num(true)], [null, null, null, null, null, null, null, null]);
+    eq([$V::num('13893'), $V::num(0), $V::num('-0.001868')], [13893.0, 0.0, -0.001868]);
+    eq([$V::int('90955'), $V::int(12.0), $V::int('-2753'), $V::int('x'), $V::int(null), $V::int(INF)], [90955, 12, -2753, null, null, null]);
+    $row = $V::assetRow(['digest' => 'ab12', 'fut_oi' => '319520', 'asset' => 'THYAO', 'trade_date' => '2026-12-10', 'size' => '100', 'near_days' => '21',
+                         'near_settle' => '320.55', 'spot' => 'NaN', 'pc_volume' => null, 'call_top_strike' => 370, 'updated_at' => '2026-12-10 20:26:41']);
+    eq($row, ['asset' => 'THYAO', 'trade_date' => '2026-12-10', 'size' => 100.0, 'near_days' => 21, 'near_settle' => 320.55, 'spot' => null,
+              'fut_oi' => 319520, 'pc_volume' => null, 'call_top_strike' => 370.0, 'updated_at' => '2026-12-10 20:26:41']);     // table order, no digest
+    eq(json_encode($row) !== false, true);
+    eq($V::futuresRow(['asset' => 'USDTRY', 'cal_carry' => null, 'code' => 'TM_F_USDTRY111226', 'flex' => '1', 'tenor' => null, 'settle' => '51.6', 'oi' => '1200']),
+       ['code' => 'TM_F_USDTRY111226', 'tenor' => null, 'flex' => true, 'settle' => 51.6, 'oi' => 1200, 'cal_carry' => null]);
+    eq($V::futuresRow(['code' => 'F_THYAO1226', 'flex' => 0])['flex'], false);
+    eq($V::optionSide(['code' => 'TM_O_THYAOE311226C328.00', 'settle' => '7.21', 'volume' => '0', 'oi' => 100, 'strike' => 328.0]),
+       ['code' => 'TM_O_THYAOE311226C328.00', 'flex' => true, 'settle' => 7.21, 'prev_settle' => null, 'volume' => 0, 'oi' => 100, 'oi_change' => null, 'premium_tl' => null]);
+});
+
+check('viop: the chain pairs calls and puts by expiry and strike, flexible and standard together', function () {
+    $V = \FinSent\Controllers\ViopController::class;
+    $o = fn(string $code, string $expiry, int $days, string $cp, float $strike, int $flex, float $settle, ?float $prev, int $volume, float $premium, int $oi, int $chg) =>
+        ['code' => $code, 'expiry' => $expiry, 'days' => $days, 'cp' => $cp, 'strike' => $strike, 'flex' => $flex, 'adj' => 0, 'settle' => $settle,
+         'prev_settle' => $prev, 'volume' => $volume, 'premium_tl' => $premium, 'oi' => $oi, 'oi_change' => $chg];
+    $rows = [
+        $o('TM_O_THYAOE050127C340.00', '2027-01-05', 26, 'C', 340.0, 1, 4.1, 3.9, 0, 0.0, 20, 0),                // a later expiry first: sorted by expiry
+        $o('O_THYAOE1226C320.00', '2026-12-31', 21, 'C', 320.0, 0, 10.56, 8.79, 41, 36900.0, 380, -10),
+        $o('O_THYAOE1226P320.00', '2026-12-31', 21, 'P', 320.0, 0, 9.64, 12.04, 0, 0.0, 155, 0),
+        $o('TM_O_THYAOE311226P320.00', '2026-12-31', 21, 'P', 320.0, 1, 9.70, 9.70, 0, 0.0, 10, 0),           // less open interest than the standard put: dropped
+        $o('TM_O_THYAOE311226C330.00', '2026-12-31', 21, 'C', 330.0, 1, 5.10, 4.80, 0, 0.0, 500, 0),          // more than the standard call: kept
+        $o('O_THYAOE1226C330.00', '2026-12-31', 21, 'C', 330.0, 0, 5.00, 4.70, 0, 0.0, 200, 0),
+        $o('TM_O_THYAOE311226P336.00', '2026-12-31', 21, 'P', 336.0, 1, 18.0, 18.0, 0, 0.0, 50, 0),           // a tie: the standard series stays
+        $o('O_THYAOE1226P336.00', '2026-12-31', 21, 'P', 336.0, 0, 17.9, 17.5, 0, 0.0, 50, 0),
+        $o('TM_O_THYAOE311226C328.00', '2026-12-31', 21, 'C', 328.0, 1, 7.21, 5.91, 0, 0.0, 100, 0),          // a call alone
+    ];
+    $ch = $V::chain($rows);
+    eq(array_column($ch, 'expiry'), ['2026-12-31', '2027-01-05']);
+    $e = $ch[0];
+    eq(array_keys($e), ['expiry', 'days', 'flex_only', 'series', 'traded', 'call_oi', 'put_oi', 'call_volume', 'put_volume', 'strikes']);
+    eq([$e['days'], $e['flex_only'], $e['series'], $e['traded'], $e['call_oi'], $e['put_oi'], $e['call_volume'], $e['put_volume']],
+       [21, false, 8, 1, 1180, 265, 41, 0]);                                                   // totals count every row, collisions included
+    eq(array_column($e['strikes'], 'strike'), [320.0, 328.0, 330.0, 336.0]);
+    eq($e['strikes'][0]['call'], ['code' => 'O_THYAOE1226C320.00', 'flex' => false, 'settle' => 10.56, 'prev_settle' => 8.79, 'volume' => 41,
+                                  'oi' => 380, 'oi_change' => -10, 'premium_tl' => 36900.0]);
+    eq($e['strikes'][0]['put']['code'], 'O_THYAOE1226P320.00');
+    eq([$e['strikes'][1]['call']['code'], $e['strikes'][1]['call']['flex'], $e['strikes'][1]['put']], ['TM_O_THYAOE311226C328.00', true, null]);
+    eq([$e['strikes'][2]['call']['code'], $e['strikes'][2]['call']['oi'], $e['strikes'][2]['put']], ['TM_O_THYAOE311226C330.00', 500, null]);
+    eq([$e['strikes'][3]['call'], $e['strikes'][3]['put']['code']], [null, 'O_THYAOE1226P336.00']);
+    eq([$ch[1]['flex_only'], $ch[1]['series'], count($ch[1]['strikes']), $ch[1]['strikes'][0]['put']], [true, 1, 1, null]);
+    eq($V::chain(array_reverse($rows)), $ch);                                                // the same whatever the order of the rows
+    eq($V::chain([]), []);
+    eq(json_encode($ch) !== false, true);
+});
+
+check('viop: rolls are the days the nearest contract changed', function () {
+    $V = \FinSent\Controllers\ViopController::class;
+    eq($V::rolls([['2026-11-26', 'F_XU0301226'], ['2026-11-27', 'F_XU0301226'], ['2026-11-30', 'F_XU0300127'], ['2026-12-01', 'F_XU0300127']]), ['2026-11-30']);
+    eq($V::rolls([['2026-11-26', 'F_XU0301226'], ['2026-11-27', null], ['2026-11-30', 'F_XU0301226'], ['2026-12-01', 'F_XU0300127']]), ['2026-12-01']);
+    eq($V::rolls([['2026-11-26', null], ['2026-11-27', 'F_XU0301226']]), []);                  // the first contract is no roll
+    eq($V::rolls([['trade_date' => '2026-12-30', 'near_code' => 'F_THYAO1226'], ['trade_date' => '2026-12-31', 'near_code' => 'F_THYAO0127']]), ['2026-12-31']);
+    eq($V::rolls([]), []);
+    // a corporate action swaps the plain series for an adjusted Nn one of the same expiry (2025-06-02: F_BIMAS0625
+    // is gone, F_BIMAS0625N1 is the nearest): the contract is the same, so no roll; the next expiry is one
+    eq($V::rolls([['2025-05-29', 'F_BIMAS0625'], ['2025-05-30', 'F_BIMAS0625'], ['2025-06-02', 'F_BIMAS0625N1'], ['2025-06-03', 'F_BIMAS0625N1']]), []);
+    eq($V::rolls([['2025-06-27', 'F_BIMAS0625N1'], ['2025-06-30', 'F_BIMAS0625N2'], ['2025-07-01', 'F_BIMAS0725N1'], ['2025-07-02', 'F_BIMAS0725']]), ['2025-07-01']);
+    eq($V::rolls([['2025-07-31', 'F_BIMAS0725N1'], ['2025-08-01', 'F_BIMAS0825']]), ['2025-08-01']);
+    // a root ending in N and digits of its own is no adjustment: F_AKSEN0124 is AKSEN's January, not AKSE's N0124
+    eq($V::rolls([['2024-01-30', 'F_AKSEN0124'], ['2024-01-31', 'F_AKSEN0224']]), ['2024-01-31']);
+    eq($V::rolls([['2024-01-30', 'F_AKSE0124'], ['2024-01-31', 'F_AKSEN0124']]), ['2024-01-31']);
+    eq([$V::contract('F_BIMAS0625N1'), $V::contract('F_BIMAS0625N12'), $V::contract('F_AKSEN0124'), $V::contract('F_XU0301226'), $V::contract('F_ELCBASQ127')],
+       ['F_BIMAS0625', 'F_BIMAS0625', 'F_AKSEN0124', 'F_XU0301226', 'F_ELCBASQ127']);
+    // electricity: monthly, quarterly and yearly contracts are each their own contract
+    eq($V::rolls([['2026-12-24', 'F_ELCBASY27'], ['2026-12-29', 'F_ELCBASQ127'], ['2026-12-31', 'F_ELCBAS1226']]), ['2026-12-29', '2026-12-31']);
+    $h = $V::history([   // newest first, as read
+        ['trade_date' => '2026-12-10', 'near_code' => 'F_THYAO1226', 'near_settle' => '320.55', 'near_chg' => '0.010561', 'spot' => '314', 'basis' => '0.02086',
+         'carry' => '0.362564', 'cal_carry' => '0.349453', 'fut_oi' => '319520', 'fut_oi_change' => '6248', 'fut_value_tl' => '3003583045', 'pc_oi' => '0.329202'],
+        ['trade_date' => '2026-12-09', 'near_code' => 'F_THYAO1226', 'near_settle' => 317.2, 'near_chg' => null, 'spot' => null, 'basis' => null,
+         'carry' => null, 'cal_carry' => 0.3441, 'fut_oi' => 313272, 'fut_oi_change' => 2190, 'fut_value_tl' => 2411000000, 'pc_oi' => null],
+    ]);
+    eq($h['columns'], ['date', 'near_code', 'near_settle', 'near_chg', 'spot', 'basis', 'carry', 'cal_carry', 'fut_oi', 'fut_oi_change', 'fut_value_tl', 'pc_oi']);
+    eq($h['rows'], [['2026-12-09', 'F_THYAO1226', 317.2, null, null, null, null, 0.3441, 313272, 2190, 2411000000.0, null],
+                    ['2026-12-10', 'F_THYAO1226', 320.55, 0.010561, 314.0, 0.02086, 0.362564, 0.349453, 319520, 6248, 3003583045.0, 0.329202]]);
+    eq($V::rolls($h['rows']), []);
+    eq($V::history([]), ['columns' => $h['columns'], 'rows' => []]);
+});
+
+check('viop: totals over the asset rows', function () {
+    $V = \FinSent\Controllers\ViopController::class;
+    $t = $V::totals([
+        ['asset' => 'XU030', 'fut_series' => 3, 'fut_traded' => 3, 'fut_volume' => 338536, 'fut_value_tl' => 46967767250.1, 'fut_oi' => 601313, 'fut_oi_change' => 1754,
+         'opt_series' => 180, 'opt_traded' => 31, 'opt_with_oi' => 140, 'opt_premium_tl' => 22979550.0, 'call_oi' => 78547, 'put_oi' => 62160],
+        ['asset' => 'THYAO', 'fut_series' => '3', 'fut_traded' => '3', 'fut_volume' => '93522', 'fut_value_tl' => '3003583045.2', 'fut_oi' => '319520', 'fut_oi_change' => '-6248',
+         'opt_series' => '90', 'opt_traded' => '4', 'opt_with_oi' => '46', 'opt_premium_tl' => '53965', 'call_oi' => '7020', 'put_oi' => '2311'],
+        ['asset' => 'ELCBAS', 'fut_series' => 4, 'fut_value_tl' => null],                       // what a row lacks counts as nothing
+    ]);
+    eq($t, ['assets' => 3, 'fut_series' => 10, 'fut_traded' => 6, 'fut_volume' => 432058, 'fut_value_tl' => 49971350295.3, 'fut_oi' => 920833, 'fut_oi_change' => -4494,
+            'opt_series' => 270, 'opt_traded' => 35, 'opt_with_oi' => 186, 'opt_premium_tl' => 23033515.0, 'call_oi' => 85567, 'put_oi' => 64471]);
+    eq($V::totals([]), ['assets' => 0, 'fut_series' => 0, 'fut_traded' => 0, 'fut_volume' => 0, 'fut_value_tl' => 0.0, 'fut_oi' => 0, 'fut_oi_change' => 0,
+                        'opt_series' => 0, 'opt_traded' => 0, 'opt_with_oi' => 0, 'opt_premium_tl' => 0.0, 'call_oi' => 0, 'put_oi' => 0]);
+    eq($V::totals([['opt_premium_tl' => 0.1], ['opt_premium_tl' => 0.2]])['opt_premium_tl'], 0.3);
+});
+
+check('viop: only a missing table is "not loaded yet"', function () {
+    $V = \FinSent\Controllers\ViopController::class;
+    $missing = new \PDOException("Table 'finsent.viop_assets' doesn't exist");
+    $missing->errorInfo = ['42S02', 1146, "Table 'finsent.viop_assets' doesn't exist"];
+    eq($V::asOf(fn() => throw $missing), null);
+    $gone = new \PDOException('MySQL server has gone away');
+    $gone->errorInfo = ['HY000', 2006, 'MySQL server has gone away'];
+    $threw = null;
+    try {
+        $V::asOf(fn() => throw $gone);
+    } catch (\PDOException $e) {
+        $threw = $e;
+    }
+    eq($threw === $gone, true);                                                                 // never a kept "not loaded" after a lost connection
+    eq([$V::asOf(fn() => ['d' => null]), $V::asOf(fn() => null), $V::asOf(fn() => ['d' => '2026-12-10'])], [null, null, '2026-12-10']);
+});
+
+check('viop: the controller reads no clock, creates no table and is the same for everyone', function () {
+    $src = (string) file_get_contents((string) (new \ReflectionClass(\FinSent\Controllers\ViopController::class))->getFileName());
+    eq(preg_match('/CREATE\s+TABLE|CURDATE|NOW\(\)|\btime\(|\bdate\(|Auth::|Usage::/', $src), 0);
+    eq(preg_match('/Http::(query|intQuery|dateQuery)|\$_(GET|POST|SERVER|COOKIE)/', $src), 0);     // a kept answer is one per address: no parameters
+});
+
+check('viop: the assistant\'s brief is small, carries units and never says buy or sell', function () {
+    $V = \FinSent\Controllers\ViopController::class;
+    $T = \FinSent\Services\AgentTools::class;
+    $size = fn(array $b): int => max(strlen((string) json_encode($b)), strlen((string) json_encode($b, JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION)));
+    $words = fn(array $b): int => preg_match('/\b(buy|sell|al|sat|alın|satın)\b/iu', (string) json_encode(array_diff_key($b, ['instruction' => 1]), JSON_UNESCAPED_UNICODE));
+    $asset = fn(string $k, string $grp, string $name, string $quote, float $settle, int $i) => [
+        'asset' => $k, 'trade_date' => '2026-12-10', 'grp' => $grp, 'name' => $name, 'quote' => $quote, 'size' => 100.0, 'near_code' => "F_{$k}1226",
+        'near_month' => '2026-12', 'near_expiry' => '2026-12-31', 'near_days' => 21, 'near_settle' => $settle, 'near_chg' => 0.010561 - $i / 1e4,
+        'near_volume' => 90955 + $i, 'near_value_tl' => 2918839825.37 - $i, 'near_oi' => 314115, 'near_oi_change' => 6476 - $i, 'notional_tl' => $settle * 100,
+        'next_code' => "F_{$k}0127", 'next_month' => '2027-01', 'next_expiry' => '2027-01-29', 'next_settle' => $settle * 1.03, 'spot' => $settle / 1.0209,
+        'spot_src' => 'close', 'basis' => 0.020861, 'carry' => 0.362564, 'cal_carry' => 0.349453, 'fut_series' => 3, 'fut_traded' => 3, 'fut_volume' => 93522,
+        'fut_value_tl' => 3003583045.55 * (70 - $i), 'fut_oi' => 319520 + $i, 'fut_oi_change' => -6248 + $i, 'opt_series' => 90, 'opt_traded' => 4, 'opt_with_oi' => 46,
+        'call_volume' => 93, 'put_volume' => 10, 'call_oi' => 7020 + 10 * $i, 'put_oi' => 2311, 'opt_premium_tl' => 53965.5, 'pc_oi' => 0.329202, 'pc_volume' => null,
+        'opt_expiry' => '2026-12-31', 'call_top_strike' => 370.25, 'put_top_strike' => 310.75, 'updated_at' => '2026-12-10 20:26:41'];
+    $names = ['XU030' => ['endeks', 'BIST 30', 'puan', 13893.0], 'XLBNK' => ['endeks', 'BIST Likit Banka', 'puan', 15880.0], 'USDTRY' => ['doviz', 'Dolar/TL', 'TL', 51.974],
+              'EURTRY' => ['doviz', 'Euro/TL', 'TL', 60.112], 'XAUTRY' => ['maden', 'Gram altın', 'TL', 6295.2], 'XAUUSD' => ['maden', 'Ons altın', 'USD', 3768.5],
+              'XAGUSD' => ['maden', 'Ons gümüş', 'USD', 50.315]];
+    $assets = [];
+    $i = 0;
+    foreach ($names as $k => [$grp, $name, $quote, $settle]) {
+        $assets[] = $asset($k, $grp, $name, $quote, $settle, $i++);
+    }
+    for ($j = 0; $j < 47; $j++) {
+        $k = 'HS' . chr(65 + intdiv($j, 26)) . chr(65 + $j % 26) . 'Q';
+        $assets[] = $asset($k, 'pay', $k, 'TL', 320.55 + $j, $i++);
+    }
+    for ($j = 0; $j < 14; $j++) {
+        $assets[] = $asset("TRT1311{$j}T14", 'diger', "Devlet tahvili TRT1311{$j}T14", 'TL', 98.765, $i++);
+    }
+    $curve = [];
+    for ($j = 0; $j < 16; $j++) {
+        $curve[] = ['code' => 'F_USDTRY' . sprintf('%02d', $j % 12 + 1) . '27', 'contract_month' => '2027-' . sprintf('%02d', $j % 12 + 1), 'expiry' => '2027-01-29',
+                    'days' => 21 + 30 * $j, 'tenor' => $j + 1, 'settle' => 51.974 + $j * 1.3, 'chg' => -0.000192, 'volume' => 71960 - $j, 'oi' => 2761061 - $j,
+                    'oi_change' => -2753, 'basis' => 0.017245 * ($j + 1), 'carry' => 0.299736, 'cal_carry' => $j ? 0.314813 : null];
+    }
+    $overview = ['ready' => true, 'as_of' => '2026-12-10', 'updated_at' => '2026-12-10 20:26:41', 'totals' => $V::totals($assets), 'assets' => $assets,
+                 'curves' => ['USDTRY' => $curve, 'XU030' => [], 'XAUTRY' => [], 'XAUUSD' => [], 'XAGUSD' => []], 'source' => $V::SOURCE, 'note' => $V::NOTE, 'risk' => $V::RISK];
+    eq(count($assets), 68);
+    $b = $T::viopBrief($overview, false);
+    eq($size($b) < 8000, true, 'overview bytes ' . $size($b));
+    eq([$b['as_of'], $b['source'], count($b['main_contracts']['rows']), count($b['usdtry_curve']['rows']), count($b['stock_futures_by_value']['rows']),
+        count($b['options_by_open_interest']['rows'])], ['2026-12-10', 'Borsa İstanbul VİOP günlük bülteni', 7, 16, 15, 10]);   // a whole session fits uncut
+    $main = array_combine($b['main_contracts']['columns'], $b['main_contracts']['rows'][0]);
+    eq([$main['underlying'], $main['basis_percent'], $main['annual_carry_percent'], $main['change_percent'], $main['traded_value_tl']],
+       ['XU030', 2.09, 36.26, 1.06, 210250813189]);
+    eq(array_column($b['main_contracts']['rows'], 0), $V::MAIN);
+    eq($b['stock_futures_by_value']['rows'][0][0], 'HSAAQ');                                     // the largest traded value first
+    eq(in_array('put_call_oi_ratio', $b['options_by_open_interest']['columns'], true), true);
+    eq([$b['totals']['futures_open_interest_contracts'], is_int($b['totals']['futures_traded_value_tl'])], [$overview['totals']['fut_oi'], true]);
+    eq(str_contains($b['instruction'], 'leveraged') && str_contains($b['instruction'], 'Never frame anything as a buy or sell call'), true);
+    eq($words($b), 0);
+    // one underlying: 16 standard and 8 flexible series, three expiries of 60 strikes, two years of history
+    $show = ['ready' => true, 'as_of' => '2026-12-10', 'last_day' => '2026-12-10', 'current' => true, 'asset' => $assets[2], 'futures' => [], 'options' => null,
+             'history' => null, 'rolls' => [], 'source' => $V::SOURCE, 'note' => $V::NOTE, 'risk' => $V::RISK];
+    for ($j = 0; $j < 24; $j++) {
+        $flex = $j >= 16;
+        $show['futures'][] = ['code' => $flex ? "TM_F_USDTRY{$j}1226" : "F_USDTRY{$j}27", 'contract_month' => $flex ? null : '2027-01', 'expiry' => '2027-01-29',
+                              'days' => 21 + $j, 'tenor' => $flex ? null : $j + 1, 'flex' => $flex, 'adj' => 0, 'settle' => 51.974 + $j, 'prev_settle' => 51.984,
+                              'chg' => -0.000192, 'low' => 51.9, 'high' => 52.1, 'volume' => 71960, 'trades' => 4321, 'value_tl' => 3740000000.55, 'oi' => 2761061,
+                              'oi_change' => -2753, 'basis' => $flex ? null : 0.017245, 'carry' => $flex ? null : 0.299736, 'cal_carry' => $j ? 0.314813 : null];
+    }
+    $rows = [];
+    foreach (['2026-12-31', '2027-01-29', '2027-02-26'] as $n => $expiry) {
+        for ($j = 0; $j < 60; $j++) {
+            foreach (['C', 'P'] as $cp) {
+                $rows[] = ['code' => "O_USDTRYKE{$n}{$cp}{$j}", 'expiry' => $expiry, 'days' => 21 + 30 * $n, 'cp' => $cp, 'strike' => 45.0 + $j * 0.25, 'flex' => 0, 'adj' => 0,
+                           'settle' => 0.4099 + $j / 100, 'prev_settle' => 0.4, 'volume' => $j * 3, 'premium_tl' => 1234.5, 'oi' => 1000 + 37 * $j % 900, 'oi_change' => -20];
+            }
+        }
+    }
+    $show['options'] = ['day' => '2026-12-10', 'expiries' => $V::chain($rows)];
+    $hist = [];
+    for ($j = 0; $j < 520; $j++) {
+        $hist[] = ['trade_date' => sprintf('2026-%02d-%02d', 12 - intdiv($j, 28) % 12, 28 - $j % 28), 'near_code' => 'F_USDTRY1226', 'near_settle' => 51.974 - $j / 100,
+                   'near_chg' => -0.000192, 'spot' => 51.0929, 'basis' => 0.017245, 'carry' => 0.299736, 'cal_carry' => 0.314813, 'fut_oi' => 2761061 + $j,
+                   'fut_oi_change' => -2753, 'fut_value_tl' => 3740000000.55, 'pc_oi' => 0.5];
+    }
+    $show['history'] = $V::history($hist);
+    eq([count($show['history']['rows']), count($show['options']['expiries']), count($show['options']['expiries'][0]['strikes'])], [520, 3, 60]);
+    $b = $T::viopBrief($show, true);
+    eq($size($b) < 8000, true, 'one underlying bytes ' . $size($b));
+    eq([$b['underlying'], $b['name'], $b['quote_unit'], $b['last_session'], $b['current']], ['USDTRY', 'Dolar/TL', 'TL', '2026-12-10', true]);
+    eq([count($b['futures']['rows']), $b['flexible_not_listed'], $b['futures']['rows'][0][3], $b['futures']['rows'][19][3]], [20, 4, false, true]);  // standard first
+    eq([$b['near']['basis_percent'], $b['near']['annual_carry_percent'], $b['calendar_spread_annual_percent']], [2.09, 36.26, 34.95]);
+    eq(in_array('basis_percent', $b['futures']['columns'], true) && in_array('basis_percent', $b['history_last_20']['columns'], true), true);
+    eq([count($b['options']['expiries']), $b['options']['session'], $b['options']['put_call_oi_ratio']], [3, '2026-12-10', 0.33]);
+    $calls = $b['options']['expiries'][0]['calls_by_oi'];
+    eq(count($calls['rows']), 6);
+    $oi = array_column($calls['rows'], array_search('open_interest', $calls['columns'], true));
+    eq($oi, array_values(array_reverse(array_values((function (array $x) { sort($x); return $x; })($oi)))));   // the most open interest first
+    eq([count($b['history_last_20']['rows']), $b['history_last_20']['rows'][19][0]], [20, $show['history']['rows'][519][0]]);    // the newest twenty
+    eq(str_contains($b['instruction'], 'leveraged'), true);
+    eq($words($b), 0);
+    // whatever the data, the answer stays small: the longest lists lose rows first
+    $big = $show;
+    $big['asset']['name'] = str_repeat('Çok uzun bir dayanak adı ', 2);
+    $long = [];
+    for ($j = 0; $j < 60; $j++) {
+        $long[] = ['code' => 'F_TRT131130T14_' . str_repeat('9', 60) . $j, 'expiry' => '2027-03-31', 'days' => 100, 'flex' => false, 'settle' => 55.123456789,
+                   'chg' => 0.123456, 'volume' => 123456789, 'oi' => 987654321, 'oi_change' => -123456789, 'basis' => 0.0123456, 'carry' => 0.0456789];
+    }
+    $big['futures'] = array_merge($long, $show['futures']);
+    usort($big['futures'], fn($x, $y) => (int) $y['flex'] <=> (int) $x['flex']);                 // flexible first: the brief puts the standard ones back in front
+    $b = $T::viopBrief($big, true);
+    eq($size($b) < 8000, true, 'big bytes ' . $size($b));
+    eq([count($b['futures']['rows']) >= 3, count($b['futures']['rows']) < 20, $b['futures']['rows'][0][3], $b['flexible_not_listed'], $b['futures']['rows'][0][4]],
+       [true, true, false, 8, 55.1235]);                                                       // cut from the end; prices lose float noise
+    eq($T::viopBrief(['ready' => true, 'as_of' => null, 'assets' => [], 'curves' => [], 'totals' => []], false)['main_contracts']['rows'], []);
+    eq($T::viopBrief(['ready' => true, 'as_of' => '2026-12-10', 'asset' => ['asset' => 'XAUUSD', 'opt_series' => 0], 'futures' => [], 'options' => null,
+                      'history' => ['columns' => [], 'rows' => []]], true)['options'], null);    // no options at all: null
+});
+
+check('viop: routes kept, tool defined, page openable, wired in the browser', function () {
+    $V = \FinSent\Controllers\ViopController::class;
+    $P = \FinSent\Services\AgentPlans::class;
+    $routes = array_column(\FinSent\Routes::build()->routes(), null, 'pattern');
+    eq([$routes['/api/viop']['shared'], $routes['/api/viop']['method'], $routes['/api/viop']['handler']], [true, 'GET', [$V, 'overview']]);
+    eq([$routes['/api/viop/{symbol}']['shared'], $routes['/api/viop/{symbol}']['method'], $routes['/api/viop/{symbol}']['handler']], [true, 'GET', [$V, 'show']]);
+    $tools = array_column(array_filter(\FinSent\Services\AgentTools::definitions(), fn($t) => isset($t['name'])), null, 'name');
+    eq(isset($tools['get_viop']), true);
+    eq($tools['get_viop']['parameters']['required'], []);
+    eq(array_keys((array) $tools['get_viop']['parameters']['properties']), ['symbol']);
+    eq(str_contains($tools['open_app_page']['description'], 'viop ('), true);
+    eq(in_array('viop', $P::PAGES, true), true);
+    eq($P::page(['page' => 'viop', 'symbol' => 'bist30'])['opened'], '#/viop/XU030');
+    eq($P::page(['page' => 'viop', 'symbol' => 'opsiyon'])['opened'], '#/viop/opsiyon');
+    eq($P::page(['page' => 'viop', 'symbol' => ' thyao '])['opened'], '#/viop/THYAO');
+    eq([$P::page(['page' => 'viop'])['opened'], $P::page(['page' => 'viop', 'symbol' => 'F_XU0301226'])['opened']], ['#/viop', '#/viop']);
+    eq($P::page(['page' => 'viop', 'market' => 'us'])['_event'], ['type' => 'nav', 'hash' => '#/viop', 'market' => null]);   // the page switches to Borsa İstanbul itself
+    $pub = dirname(__DIR__, 2) . '/public';
+    eq(str_contains((string) @file_get_contents("$pub/assets/agent.js"), "get_viop: 'VİOP verileri'"), true, 'agent.js');
+    eq(str_contains((string) @file_get_contents("$pub/app.html"), '/assets/viop.js'), true, 'app.html');
+    $m = [];
+    preg_match('/const PAGES = \[([^\]]*)\]/', (string) @file_get_contents("$pub/assets/agent-plan.js"), $m);
+    preg_match_all("/'([a-z]+)'/", $m[1] ?? '', $js);
+    eq(in_array('viop', $js[1], true), true, 'agent-plan.js PAGES');
+    eq($js[1], $P::PAGES, 'agent-plan.js PAGES');                                                  // the browser opens what the server offers
+    $tools = (string) file_get_contents((string) (new \ReflectionClass(\FinSent\Services\AgentTools::class))->getFileName());
+    eq([str_contains($tools, 'finsent-catalog-tr4.json'), str_contains($tools, "'opsiyon ve vadeli işlemler'")], [true, false]);
+    $system = (string) (new \ReflectionClassConstant(\FinSent\Controllers\AgentController::class, 'SYSTEM'))->getValue();
+    eq([str_contains($system, 'get_viop'), str_contains($system, 'emir defteri, opsiyon')], [true, false]);
+});
+
+check('viop: the note says end of day, no advice, and the risk names leverage', function () {
+    $V = \FinSent\Controllers\ViopController::class;
+    eq([str_contains($V::NOTE, 'gün sonu'), str_contains($V::NOTE, 'yatırım tavsiyesi değildir'), str_contains($V::RISK, 'kaldıraçlı')], [true, true, true]);
+    eq([str_contains($V::RISK, 'teminatı aşabilir'), str_starts_with($V::SOURCE['url'], 'https://www.borsaistanbul.com/'), $V::SOURCE['name']],
+       [true, true, 'Borsa İstanbul VİOP günlük bülteni']);
+    eq(array_intersect($V::CURVES, $V::MAIN), ['USDTRY', 'XU030', 'XAUTRY', 'XAUUSD', 'XAGUSD']);
+});
+
+check('viop: the controller reads the columns schema.sql has', function () {
+    $schema = (string) @file_get_contents(dirname(__DIR__, 2) . '/sql/schema.sql');
+    $columns = function (string $table) use ($schema): array {
+        if (!preg_match('/CREATE TABLE IF NOT EXISTS ' . $table . ' \((.*?)\n\) ENGINE/s', $schema, $m)) {
+            throw new \RuntimeException("$table is not in schema.sql");
+        }
+        $out = [];
+        foreach (explode("\n", $m[1]) as $line) {
+            if (preg_match('/^\s+([a-z_]+)\s+[A-Z]/', $line, $c) && !in_array($c[1], ['PRIMARY', 'KEY', 'UNIQUE'], true)) {
+                $out[] = $c[1];
+            }
+        }
+        return $out;
+    };
+    $C = \FinSent\Controllers\ViopController::class;
+    $const = fn(string $name) => (new \ReflectionClassConstant($C, $name))->getValue();
+    $assets = array_values(array_diff($columns('viop_assets'), ['digest']));
+    eq(explode(', ', $const('ASSET_COLS')), $assets, 'ASSET_COLS');
+    eq(array_keys($const('ASSET_TYPES')), $assets, 'ASSET_TYPES');
+    $futures = array_values(array_diff($columns('viop_futures'), ['asset', 'trade_date']));
+    eq(explode(', ', $const('FUTURES_COLS')), $futures, 'FUTURES_COLS');
+    eq(array_keys($const('FUTURES_TYPES')), $futures, 'FUTURES_TYPES');
+    // every column a query names in the source is in its table
+    $src = (string) file_get_contents((string) (new \ReflectionClass($C))->getFileName());
+    preg_match_all('/SELECT ([a-z_, \n]+?)\s+FROM (viop_[a-z]+)/', $src, $q, PREG_SET_ORDER);
+    eq(count($q) >= 3, true, 'queries found');                                               // the curve, the history, the chain (the rest read the constants above)
+    foreach ($q as [, $list, $table]) {
+        $missing = array_diff(array_map('trim', explode(',', $list)), $columns($table));
+        eq(array_values($missing), [], $table);
+    }
+});
+
 echo "\n$passed passed, $failed failed\n";
 exit($failed ? 1 : 0);

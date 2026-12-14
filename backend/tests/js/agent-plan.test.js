@@ -146,6 +146,8 @@ test('open_app_page leads to a page of the app and nowhere else', () => {
   assert.deepEqual(P.navTarget({ hash: '#/hisse/THYAO', market: null }), { hash: '#/hisse/THYAO', market: null });
   assert.deepEqual(P.navTarget({ hash: '#/cift/AAPL/MSFT', market: 'us' }), { hash: '#/cift/AAPL/MSFT', market: 'us' });
   assert.deepEqual(P.navTarget({ hash: '#/portfoy/12', market: 'mars' }), { hash: '#/portfoy/12', market: null });
+  // the VİOP page, one underlying and the options view (BIST only: the page switches the market itself)
+  for (const hash of ['#/viop', '#/viop/XU030', '#/viop/opsiyon']) assert.deepEqual(P.navTarget({ hash, market: 'bist' }), { hash, market: 'bist' }, hash);
   for (const hash of ['https://evil.example/', 'javascript:alert(1)', '#/bilinmeyen', '#/hisse/../../x', '#/hisse/THYAO?x=1', '#/hisse/A/B/C', '', null]) assert.equal(P.navTarget({ hash }), null, String(hash));
 });
 

@@ -41,17 +41,18 @@ bootstrap   once on a new target: the target must already hold data; the tables 
             the last month of disclosures are written from the target, so that nothing already
             there is fetched or scored again; the local store of crypto and US bars is built
             when missing; and this host's name is left as the database's writer.
-research, research-weekly, gold, funds-returns, funds-reports, financials, x-now, follow, watch
+research, research-weekly, gold, funds-returns, funds-reports, financials, viop, x-now, follow, watch
             each lives in a module of its own (``MODULE_JOBS``; one function ``(settings, now)``
             that answers with a flat result) and is imported when it is started, so one that is
             missing or broken fails alone. Before the watch module looks at the data, the watch
             job renews the writer mark and creates new tables (``housekeeping``).
 
 The data version. Each new version makes the copy compute its kept answers again, which the cloud
-database counts against the month's request units, so only four jobs leave one: daily-bist (a
-stored session is shown at once), evening, daily-world and morning. Every other job that writes
-rows people see calls ``mark_pending`` after its rows are committed; the next of those four leaves
-one version for all of them (``announce``) and warms the copy.
+database counts against the month's request units, so only five jobs leave one: daily-bist (a
+stored session is shown at once), evening, daily-world, morning, and viop when it wrote a new
+session (its bulletin appears at 20:00, after the evening's version). Every other job that writes
+rows people see calls ``mark_pending`` after its rows are committed; the next of those leaves one
+version for all of them (``announce``) and warms the copy.
 
 Time. This machine's clock is not exact (131 s fast when this was written; ``timecheck`` measures
 it from the answers a job receives anyway and says so in the job's result when it is off by more
@@ -88,8 +89,8 @@ from .storage import Lake
 log = logging.getLogger(__name__)
 
 JOBS = ("live-bist", "live-us", "live-crypto", "live-instrument", "daily-bist", "daily-world", "daily-instrument", "kap-now",
-        "research", "evening", "follow", "bots", "funds-returns", "funds-reports", "financials", "x-now", "gold", "morning", "research-weekly", "watch",
-        "bootstrap")
+        "research", "evening", "follow", "bots", "funds-returns", "funds-reports", "financials", "viop", "x-now", "gold", "morning", "research-weekly",
+        "watch", "bootstrap")
 # The jobs that live in a module of their own: job -> (module, function). Each is one function
 # (settings, now) -> a flat dict with "ok" and a few short facts. The module is imported when the
 # job is started, so a job whose module is missing or broken fails alone (``run_job``).
@@ -100,6 +101,7 @@ MODULE_JOBS = {
     "funds-returns":   ("host_funds", "returns"),        # the funds' return table
     "funds-reports":   ("host_funds", "reports"),        # newly filed fund reports
     "financials":      ("host_financials", "run"),       # companies' newly filed financial statements (İş Yatırım, SEC)
+    "viop":            ("host_viop", "run"),             # Borsa İstanbul futures and options: the evening bulletin
     "x-now":           ("host_social", "discover"),      # which stocks X talks about most (one call)
     "follow":          ("host_follow", "run"),           # the copy trades the portfolios that follow the model basket
     "bots":            ("host_bots", "run"),             # people's strategies trade their own Binance accounts (run here in a sandbox, traded by the copy)
@@ -319,8 +321,9 @@ def mark_pending(where: Lake | Settings | None, reason: str, now: datetime | Non
     """Says that a data version is owed: what a job calls that wrote rows people see but leaves no
     version of its own (research, gold, funds-*, x-now, daily-instrument). Call it AFTER the rows
     are committed. The next of evening / morning / daily-world (and daily-bist, when it stored a
-    day) leaves ONE version for everything that waited and warms the copy: each version makes the
-    copy compute its kept answers again, which costs request units, so a weekday has a handful.
+    day, and viop, when it wrote a new session) leaves ONE version for everything that waited and
+    warms the copy: each version makes the copy compute its kept answers again, which costs request
+    units, so a weekday has a handful.
 
     ``where``: the lake (or the settings to open it from; None = this process's settings).
     ``reason``: the job's name; it is shown in the result of the job that leaves the version.
@@ -1089,6 +1092,7 @@ WHY = {"closed: New York": "New York seansı kapalı", "not a trading day (a wee
        "not a trading day": "işlem günü değil", "another job was using the same source": "aynı kaynağı başka bir iş kullanıyordu",
        "ended by the time limit": "süre sınırı doldu",
        "the target is the local development database": "hedef yerel veritabanı: bu iş yalnız bulut hedefinde çalışır",
+       "another viop run": "başka bir VİOP işi depoyu kullanıyor",
        "the job": "bu iş henüz bu sunucuda yok (modülü eksik)", "another machine is the writer": "bu veritabanını başka bir makine yazıyor", "the lake was not primed": "önce bootstrap çalışmalı (KAP dizini bu veritabanı için hazır değil)",
        # the follow job (host_follow)
        "every following portfolio is at the basket": "izleyen portföylerin hepsi yürürlükteki sepette",
@@ -1147,6 +1151,14 @@ def _note(summary) -> str:
     if "sets" in summary and "current" in summary:                 # the watch job: how many data sets are in which state
         bits.append(f"{summary['sets']} veri kümesi: {summary['current']} güncel"
                     + (f", {summary['waiting']} bekleniyor" if summary.get("waiting") else "") + (f", {summary['late']} gecikmiş" if summary.get("late") else ""))
+    if "bulletin" in summary:                       # the viop job: tonight's bulletin
+        for key in ("aborted", "cut_short"):        # why it ended early (a file the parser refused, failures in a row) comes first
+            if summary.get(key):                    # the last failure's own words stay in the result: the cell has room for the count
+                bits.append("; ".join(p.split(": ", 1)[0] if "üst üste" in p else p for p in str(summary[key]).split("; "))[:60])
+        bits.append({"stored": "bülten alındı", "held": "bülten zaten vardı", "not published": "bülten henüz yayımlanmadı, yeniden sorulacak",
+                     "refused": "kaynak durdurdu", "failed": "bülten alınamadı", "not asked": "bülten sorulmadı"}.get(summary["bulletin"], str(summary["bulletin"])))
+        if summary.get("written"):
+            bits.append(f"{summary['written']} gün yazıldı")
     failed = [k for k, v in summary.items() if isinstance(v, dict) and (v.get("error") or v.get("stopped") or v.get("aborted") or v.get("serving_error"))]
     if failed:
         bits.append("sorunlu: " + ", ".join(failed))
@@ -1237,7 +1249,7 @@ def host_lines(host: dict | None) -> list[str]:
         lines.append(f"{'Yazan makine':<24} BAŞKA BİR MAKİNE: {writer.get('host')} · son işaret {str(writer.get('seen'))[5:16]} UTC (bu sunucu: {host.get('name')})")
     if "waiting" in host:
         lines.append(f"{'Sürüm bekleyen':<24} {', '.join(host['waiting']) if host['waiting'] else 'yok'}"
-                     + (" (sıradaki evening / daily-world / morning tek sürüm bırakır)" if host["waiting"] else ""))
+                     + (" (sıradaki evening / viop / daily-world / morning tek sürüm bırakır)" if host["waiting"] else ""))
     clock = host.get("clock")
     if clock:
         ahead = float(clock["ahead_s"])

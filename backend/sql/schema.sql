@@ -557,6 +557,116 @@ CREATE TABLE IF NOT EXISTS financial_summary (
     KEY idx_financial_summary_period (period)
 ) ENGINE=InnoDB;
 
+-- VİOP: Borsa İstanbul's futures and options market, end of day, from the exchange's public daily
+-- bulletin (www.borsaistanbul.com/data/vadeli/viop_YYYYMMDD.csv, about 20:00 Istanbul). Written by
+-- pipeline/finsent/viop.py (host job viop, weekdays 20:25 and 21:55) from its local store of the raw
+-- files; the writer runs these CREATE statements from this file itself (viop.serving_ddl). Upserts
+-- only, except option rows older than the two newest sessions, which the loader deletes. Ratios are
+-- fractions (0.0171 = 1.71 %). Kept out of the public snapshot, never sent by cloud-push (cloud.SKIP).
+-- One row per futures series per session, every series of the bulletin.
+CREATE TABLE IF NOT EXISTS viop_futures (
+    asset          VARCHAR(12) NOT NULL,     -- underlying key, as viop_assets.asset: THYAO, XU030, USDTRY, XAUTRY, USDTRYP
+    trade_date     DATE        NOT NULL,
+    code           VARCHAR(40) NOT NULL,     -- INSTRUMENT SERIES as published: F_XU0301226, TM_F_USDTRY111226, F_BIMAS0625N1
+    contract_month CHAR(7)     NULL,         -- YYYY-MM from the code; NULL for flexible series and electricity quarters and years
+    expiry         DATE        NOT NULL,     -- EXPIRATION DATE as published, never computed
+    days           SMALLINT    NOT NULL,     -- calendar days from trade_date to expiry
+    tenor          TINYINT     NULL,         -- 1 nearest standard expiry of the asset that day, 2 the next; NULL for flexible series
+    flex           TINYINT     NOT NULL,     -- 1 = flexible series (TM_)
+    adj            TINYINT     NOT NULL,     -- n of a trailing Nn (series adjusted after a corporate action), else 0
+    settle         DOUBLE      NOT NULL,     -- daily settlement price, in viop_assets.quote units
+    prev_settle    DOUBLE      NULL,         -- NULL on the listing day
+    chg            DOUBLE      NULL,         -- settle / prev_settle - 1
+    low            DOUBLE      NULL,         -- order-book low and high; NULL without an order-book trade
+    high           DOUBLE      NULL,
+    volume         INT         NOT NULL,     -- contracts
+    trades         INT         NOT NULL,
+    value_tl       DOUBLE      NOT NULL,     -- TRADED VALUE, TL
+    oi             INT         NOT NULL,     -- open interest, contracts
+    oi_change      INT         NOT NULL,
+    basis          DOUBLE      NULL,         -- settle / spot - 1 (traded, adj 0, the asset's spot accepted)
+    carry          DOUBLE      NULL,         -- basis * 365 / days when days >= 10
+    cal_carry      DOUBLE      NULL,         -- (settle / tenor-1 settle - 1) * 365 / days between the expiries (tenor >= 2)
+    PRIMARY KEY (asset, trade_date, code),
+    KEY idx_viop_futures_date (trade_date)
+) ENGINE=InnoDB;
+
+-- VİOP option series with open interest or volume, the two newest sessions only (same source and
+-- writer as viop_futures). USD/TRY strikes and premiums are per dollar (the bulletin's figure / 1000).
+CREATE TABLE IF NOT EXISTS viop_options (
+    asset          VARCHAR(12) NOT NULL,
+    trade_date     DATE        NOT NULL,
+    code           VARCHAR(40) NOT NULL,     -- O_THYAOE1226C330.00, TM_O_USDTRYKE311226C53000
+    expiry         DATE        NOT NULL,
+    days           SMALLINT    NOT NULL,
+    cp             CHAR(1)     NOT NULL,     -- C call (alım) | P put (satım)
+    strike         DOUBLE      NOT NULL,     -- per unit of the underlying
+    flex           TINYINT     NOT NULL,
+    adj            TINYINT     NOT NULL,
+    settle         DOUBLE      NOT NULL,     -- premium per unit; a theoretical price when the series did not trade
+    prev_settle    DOUBLE      NULL,
+    volume         INT         NOT NULL,
+    premium_tl     DOUBLE      NOT NULL,     -- PREMIUM VALUE: TL paid that day
+    oi             INT         NOT NULL,
+    oi_change      INT         NOT NULL,
+    PRIMARY KEY (asset, trade_date, code),
+    KEY idx_viop_options_date (trade_date)
+) ENGINE=InnoDB;
+
+-- One row per underlying per session: nearest and next standard futures, the spot behind the basis,
+-- totals over all futures and all options of the underlying (same source and writer as viop_futures).
+CREATE TABLE IF NOT EXISTS viop_assets (
+    asset           VARCHAR(12) NOT NULL,
+    trade_date      DATE        NOT NULL,
+    grp             VARCHAR(8)  NOT NULL,     -- endeks | pay | doviz | maden | diger
+    name            VARCHAR(40) NOT NULL,     -- Turkish display name: BIST 30, Dolar/TL, Gram altın; a stock's code
+    quote           VARCHAR(4)  NOT NULL,     -- puan | TL | USD | oran: the unit of settle and strike
+    size            DOUBLE      NULL,         -- units per nearest contract (index: TL per point); NULL when not known
+    near_code       VARCHAR(40) NULL,         -- tenor 1
+    near_month      CHAR(7)     NULL,
+    near_expiry     DATE        NULL,
+    near_days       SMALLINT    NULL,
+    near_settle     DOUBLE      NULL,
+    near_chg        DOUBLE      NULL,
+    near_volume     INT         NULL,
+    near_value_tl   DOUBLE      NULL,
+    near_oi         INT         NULL,
+    near_oi_change  INT         NULL,
+    notional_tl     DOUBLE      NULL,         -- near_settle * size when quoted in TL or points
+    next_code       VARCHAR(40) NULL,         -- tenor 2
+    next_month      CHAR(7)     NULL,
+    next_expiry     DATE        NULL,
+    next_settle     DOUBLE      NULL,
+    spot            DOUBLE      NULL,         -- the underlying's price that day, when known and in line with near_settle
+    spot_src        VARCHAR(8)  NULL,         -- close | yahoo | usd_try
+    basis           DOUBLE      NULL,         -- the nearest contract's basis
+    carry           DOUBLE      NULL,
+    cal_carry       DOUBLE      NULL,         -- tenor 2's cal_carry
+    fut_series      SMALLINT    NOT NULL,     -- futures series listed, flexible included
+    fut_traded      SMALLINT    NOT NULL,
+    fut_volume      INT         NOT NULL,     -- sums over every futures series of the asset
+    fut_value_tl    DOUBLE      NOT NULL,
+    fut_oi          INT         NOT NULL,
+    fut_oi_change   INT         NOT NULL,
+    opt_series      SMALLINT    NOT NULL,     -- option series listed, flexible included; 0 = no options
+    opt_traded      SMALLINT    NOT NULL,
+    opt_with_oi     SMALLINT    NOT NULL,
+    call_volume     INT         NOT NULL,
+    put_volume      INT         NOT NULL,
+    call_oi         INT         NOT NULL,
+    put_oi          INT         NOT NULL,
+    opt_premium_tl  DOUBLE      NOT NULL,
+    pc_oi           DOUBLE      NULL,         -- put_oi / call_oi when both >= 100 and together >= 1000
+    pc_volume       DOUBLE      NULL,         -- put_volume / call_volume when both > 0 and together >= 500
+    opt_expiry      DATE        NULL,         -- nearest standard option expiry
+    call_top_strike DOUBLE      NULL,         -- strike with the most call open interest in opt_expiry; NULL under 100 contracts
+    put_top_strike  DOUBLE      NULL,
+    digest          CHAR(16)    NOT NULL,     -- of this row and its futures rows: the loader rewrites only what changed
+    updated_at      DATETIME    NOT NULL,     -- when the row was written, Istanbul time
+    PRIMARY KEY (asset, trade_date),
+    KEY idx_viop_assets_date (trade_date)
+) ENGINE=InnoDB;
+
 -- ---------------------------------------------------------------------------------------------
 -- Sharing the app with invited people (docs/paylasim.md). Personal rows above carry an `owner`:
 -- '' for the app's owner, the signed-in e-mail for a guest.

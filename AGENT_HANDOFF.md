@@ -1,7 +1,7 @@
 # FinSent: agent devir dosyası (handoff)
 
 > Bu dosya, projeyi devralacak bir yapay zekâ ajanı ya da geliştirici için yazıldı. Projede ne var, neler yapıldı, neler denendi ve tutmadı, açık işler neler ve nelere dokunulmamalı, hepsi burada.
-> Son güncelleme: 2026-12-06 (§33: şirketlerin mali tabloları: İş Yatırım ve SEC, gece işi `financials`, hisse sayfasında kart, asistanda `get_financials`. §31: sunucu kopyanın tek yazarı; KAP dakikalar içinde ve hafta sonu da, X'te en çok konuşulanlar, tahmin/model sepeti/altın/fonlar sunucuda, Veri tazeliği, sepet takibi kopyada, onaylı adreslerin her cihazdan girişi, tek harfli ABD sembolleri. §30: hep açık sunucu veriyi doğrudan ve yalnızca ekleyerek yazıyor, 15 dakika gecikmeli canlı fiyat, kıymetli madenler sayfası, "Özgür Demirtaş'a sor" asistanı ve onay kartları, yeni logo, yerleşim, arama; §2'de üç yeni kural; §3 test sayıları ve Docker'sız çalıştırma; §10, §11, §12 güncellendi). Önceki: 2026-12-03 (§29d: hep açık kopya kuruldu, saklanan cevaplar), 2026-12-01 (§29–§29c: paylaşım), 2026-11-30 (§27, §28), 2026-11-29 (aracı kurum dağılımı §26; fonlar §25: Ağustos–Eylül raporları ve Ekim'de her fon türü, altı düzen ve OCR, fiyatla tarihleme, bedelsiz düzeltmesi, muafiyet durumu). Önceki: 2026-11-28 (model sepeti §20, takas ve takas sinyalleri §21, eksik gün tamamlama ve gün içi KAP akışı §22, Kronos §23, tek parametreli kural sepeti §24, fonlar §25), 2026-11-26 (§14–§18).
+> Son güncelleme: 2026-12-14 (§35: VİOP sekmesi: Borsa İstanbul'un günlük vadeli işlem ve opsiyon bülteni, akşam işi `viop`, `#/viop` sayfası, hisse sayfasında VİOP kartı, asistanda `get_viop`; §2'de bir kural, §3 test sayıları, §5, §10, §11 güncellendi). Önceki: 2026-12-06 (§33: şirketlerin mali tabloları: İş Yatırım ve SEC, gece işi `financials`, hisse sayfasında kart, asistanda `get_financials`. §31: sunucu kopyanın tek yazarı; KAP dakikalar içinde ve hafta sonu da, X'te en çok konuşulanlar, tahmin/model sepeti/altın/fonlar sunucuda, Veri tazeliği, sepet takibi kopyada, onaylı adreslerin her cihazdan girişi, tek harfli ABD sembolleri. §30: hep açık sunucu veriyi doğrudan ve yalnızca ekleyerek yazıyor, 15 dakika gecikmeli canlı fiyat, kıymetli madenler sayfası, "Özgür Demirtaş'a sor" asistanı ve onay kartları, yeni logo, yerleşim, arama; §2'de üç yeni kural; §3 test sayıları ve Docker'sız çalıştırma; §10, §11, §12 güncellendi), 2026-12-03 (§29d: hep açık kopya kuruldu, saklanan cevaplar), 2026-12-01 (§29–§29c: paylaşım), 2026-11-30 (§27, §28), 2026-11-29 (aracı kurum dağılımı §26; fonlar §25: Ağustos–Eylül raporları ve Ekim'de her fon türü, altı düzen ve OCR, fiyatla tarihleme, bedelsiz düzeltmesi, muafiyet durumu). Önceki: 2026-11-28 (model sepeti §20, takas ve takas sinyalleri §21, eksik gün tamamlama ve gün içi KAP akışı §22, Kronos §23, tek parametreli kural sepeti §24, fonlar §25), 2026-11-26 (§14–§18).
 > Kavramların açıklamalı eğitim versiyonu [docs/EGITIM.md](docs/EGITIM.md) dosyasındadır. Hep açık sunucudaki işlerin kılavuzu: [docs/sunucu.md](docs/sunucu.md); paylaşım kılavuzu: [docs/paylasim.md](docs/paylasim.md).
 
 ---
@@ -40,6 +40,7 @@ Proje başlangıçta bir CV proje tanımından yola çıktı. Kullanıcı Türk�
 | **`finsent cloud-push` yalnızca kaynak veritabanı hedefin tam aynası olan makineden çalıştırılır.** Hep açık sunucudan (yerel veritabanı boş ya da eksik) **asla**: o sunucu üretim veritabanına doğrudan ve yalnızca ekleyerek / düzelterek yazar (`scripts/server/`). `finsent seed` ve `reset-disclosures` de hizmet veritabanı uzaktaysa çalıştırılmaz. | Gönderim, kaynakta olmayan ayı hedeften siler; boş bir kaynak canlı kopyanın 14 tablosunu silerdi (§30, §12). Kod artık reddediyor ve bekletiyor, kural yine de geçerli |
 | Asistan panelindeki gerçek kişi adı (**"Özgür Demirtaş'a sor"**) yalnızca bir **etikettir**. Model o kişi gibi konuşmaz; ona görüş, tavsiye, hedef, ağırlık atfetmez; görüşlerini aktarmaz, özetlemez, aramaz. Alt başlık ve karşılama metni adın şaka olduğunu söyler; bunlar kaldırılmaz. | Gerçek bir kişinin adı model çıktısının üstünde duruyor; önceki iki kuralın (suçlama, tavsiye) devamı. Hukuki inceleme yapılmadı, karar kullanıcıda (§30b) |
 | **Asistan kullanıcının verisini onay kartı olmadan değiştirmez.** Portföy, emir, sıfırlama, silme, toplu alarm ve her alarm silme bir plandır; tarayıcı, kullanıcı düğmeye basınca uygular. Tek istisna: kullanıcının kendi mesajında istediği tek bir yeni alarm (tur başına en çok bir). Model metninden yazmaya giden bir yol eklenmez. | Yapıştırılan metin ya da bir web sayfası modele talimat verebilir; kullanıcının verisi onun onayıyla değişir (§30b) |
+| Borsa İstanbul'un VİOP bültenine **dürüst User-Agent** ve seyrek istekle gidilir: işlem günü başına tek dosya, 3 sn aralık, tutulan gün bir daha istenmez. 403 / 418 / 429 işi durdurur, 7 gün yalnızca günün dosyası istenir. VİOP tabloları herkese açık veri paketine, `seed`'e ve `cloud-push`'a **konmaz**, toplu dışa aktarılmaz; kaynak her görünümde adıyla ve bağlantısıyla gösterilir. Borsa İstanbul itiraz ederse iş durdurulur. | Sitenin koşulları kopyalamayı ve "ileride kullanılmak üzere saklamayı" yasaklıyor; gün sonu VİOP verisi lisanslı bir ürün. Kişisel araştırma kopyasıdır (§35) |
 | Paylaşılan kopya (**`FINSENT_REQUIRE_LOGIN=1`**) giriş yapmamış birine giriş sayfasından başka **hiçbir şey** vermez (onaylı oturum ya da Access belirteci); kişisel tablolar `owner` sütunuyla süzülür. Bu ikisine dokunan her değişiklikten sonra `python backend/tests/e2e/share_selftest.py` çalıştırılır. Tünel belirteci (`CLOUDFLARE_TUNNEL_TOKEN`) bir sırdır: yazdırılmaz, sohbete istenmez. | Kullanıcı uygulamayı yalnızca seçtiği kişilere açıyor (§29); bir sızıntı hem gizlilik hem veri lisansı sorunu |
 
 ---
@@ -74,15 +75,15 @@ docker compose exec airflow finsent seed   # veri: GitHub Release data-* (~730 M
 
 **Bellek:** Docker Desktop (WSL2) ~8 GB. `mem_limit` değerleri: airflow 5g, mysql 1536m. Hisse tahmin modelinin yeniden eğitimi ~3 GB kullanır. Eskiden VM'i kilitliyordu, çözümü slim float32 frame ve joblib kaydıydı. VM kilitlenirse: `wsl --shutdown` ve Docker Desktop'ı yeniden başlatın.
 
-**Testler (sayılar 2026-12-06):**
-- Python: `cd pipeline && .venv/bin/python -m pytest tests -q -p no:cacheprovider` (**246 test**, ~10 sn; masaüstünde depo kökündeki `.venv` ile `python -m pytest pipeline/tests -q`). Takım, çağıran kabuğun bütün `FINSENT_*`, `MYSQL_*`, `XAI_*`, `ANTHROPIC_*`, `JARVIS_*`, `MLFLOW_*` değişkenlerini ilk `Settings()`'ten önce siler (`FINSENT_KAP_SAMPLE` hariç), `FINSENT_LLM_PROVIDER=lexicon` ve `FINSENT_KAP_MODE=sample` sabitler ve döngü adresi dışındaki her bağlantıyı `AssertionError` ile düşürür (`pipeline/tests/conftest.py`): `.env` ya da `scripts/server/env.sh` okunmuş bir kabukta koşmak güvenlidir. `test_paper_follow::test_run_job_round_trip_and_timeout` zamanlamaya duyarlı: makine yük altındayken (GPU işi sürerken) bir kez kaldı, tek başına ve yeniden koşunca geçti. 6 Aralık'ta bir koşu da yaklaşık on dakika çıktısız asılı kaldı (başka ajanlar aynı anda dosya düzenliyordu); hangi testin takıldığı bulunamadı, yinelenince temiz geçti.
-- JS: `node --test 'backend/tests/js/*.test.js'` (**106 test**; Node 18+, bağımlılık yok). Strateji motoruna ek olarak: `agent-md`, `agent-plan`, `brand-mark`, `search`, `page-helpers`. Son ikisi saf yardımcıları `app.js`'ten **ilk satırlarına bakarak keser**; o satırları değiştirirken testi de güncelleyin.
-- PHP: `php backend/tests/php/run.php` (**45 kontrol**; saf: veritabanı ve e-posta yok; `backend/vendor` gerekir: `cd backend && composer install`). Ana makinede PHP yoksa: `web` konteynerine yalnızca `public`, `src`, `vendor`, `sql` bağlı olduğu için `tests/` klasörü `docker cp` ile konteynere kopyalanıp orada koşulur.
+**Testler (sayılar 2026-12-14):**
+- Python: `cd pipeline && .venv/bin/python -m pytest tests -q -p no:cacheprovider` (**503 test**, ~26 sn; masaüstünde depo kökündeki `.venv` ile `python -m pytest pipeline/tests -q`). Takım, çağıran kabuğun bütün `FINSENT_*`, `MYSQL_*`, `XAI_*`, `ANTHROPIC_*`, `JARVIS_*`, `MLFLOW_*` değişkenlerini ilk `Settings()`'ten önce siler (`FINSENT_KAP_SAMPLE` hariç), `FINSENT_LLM_PROVIDER=lexicon` ve `FINSENT_KAP_MODE=sample` sabitler ve döngü adresi dışındaki her bağlantıyı `AssertionError` ile düşürür (`pipeline/tests/conftest.py`): `.env` ya da `scripts/server/env.sh` okunmuş bir kabukta koşmak güvenlidir. `test_paper_follow::test_run_job_round_trip_and_timeout` zamanlamaya duyarlı: makine yük altındayken (GPU işi sürerken) bir kez kaldı, tek başına ve yeniden koşunca geçti. 6 Aralık'ta bir koşu da yaklaşık on dakika çıktısız asılı kaldı (başka ajanlar aynı anda dosya düzenliyordu); hangi testin takıldığı bulunamadı, yinelenince temiz geçti.
+- JS: `node --test 'backend/tests/js/*.test.js'` (**160 test**; Node 18+, bağımlılık yok). Strateji motoruna ek olarak: `agent-md`, `agent-plan`, `brand-mark`, `search`, `page-helpers`, `financials`, `viop` ve birkaç küçük dosya. `search` ve `page-helpers` saf yardımcıları `app.js`'ten **ilk satırlarına bakarak keser**; `viop` da `viop.js`'in saf bölümünü (`// ---- pure:` … `// ---- end pure ----`) ve metinlerini (oradan `// ---…--- small pieces` satırına kadar; metinler tanımlandıkları yerde `app.js` çağırmamalı) işaret satırlarından keser. O satırları değiştirirken testi de güncelleyin.
+- PHP: `php backend/tests/php/run.php` (**74 kontrol**; saf: veritabanı ve e-posta yok; `backend/vendor` gerekir: `cd backend && composer install`). Ana makinede PHP yoksa: `web` konteynerine yalnızca `public`, `src`, `vendor`, `sql` bağlı olduğu için `tests/` klasörü `docker cp` ile konteynere kopyalanıp orada koşulur.
 - Uçtan uca: `python backend/tests/e2e/share_selftest.py` (Docker ister; son koşu 3 Aralık'ta 168 kontrol). 6 Aralık'ta `/api/live`, `/api/metals`, `POST /api/agent/plan` ve alarm sınırı denemeleri eklendi ama **koşulmadı** (§30).
 
 **Docker'ı ve `php`'si olmayan makinede (hep açık Linux sunucusu):**
 - Veri hattı `pipeline/.venv` ve `scripts/server/env.sh` ile çalışır; göl bir klasördür (`FINSENT_LAKE_DIR`), depolar `~/finsent-data/market/` altındadır (depodaki `data/` klasörü orada uid 50000'e aittir, yazılamaz). Kılavuz: [docs/sunucu.md](docs/sunucu.md).
-- `http://localhost:8080` çalışma klasöründeki `backend/public` ve `backend/src`'yi canlı sunan bir geliştirme sunucusuysa PHP testleri onun içinde koşulabilir: `run.php`, içindeki `dirname(__DIR__, 2)` → `dirname(__DIR__)` yapılarak `backend/public/` altına rastgele bir adla kopyalanır, bir kez istenir ve silinir. **Yalnızca geliştirme hilesidir; dosya sunulan klasörde asla kalmamalı** (6 Aralık'ta böyle 45 / 45 geçti). Sözdizimi için `php-parser` (node) kullanıldı.
+- `http://localhost:8080` çalışma klasöründeki `backend/public` ve `backend/src`'yi canlı sunan bir geliştirme sunucusuysa PHP testleri onun içinde koşulabilir: `run.php`, içindeki `dirname(__DIR__, 2)` → `dirname(__DIR__)` yapılarak `backend/public/` altına rastgele bir adla kopyalanır, bir kez istenir ve silinir. **Yalnızca geliştirme hilesidir; dosya sunulan klasörde asla kalmamalı** (6 Aralık'ta böyle 45 / 45 geçti; 14 Aralık'ta bir çalışma ağacının kopyasıyla 74 / 74). Sözdizimi için `php-parser` (node) kullanıldı.
 - O geliştirme sunucusunda opcache değişen dosyayı yaklaşık 2 saniye sonra yeniden okur: bir PHP düzenlemesinin hemen ardından atılan `/api/health` isteği eski kodu sınayabilir.
 - Uçtan uca öz-test ve `finsent.sh` / `paylasim.sh` orada çalışmaz (Docker).
 
@@ -193,7 +194,8 @@ flowchart LR
 | `rescore.py` | xai skoru olmayan tüm geçmiş bildirimleri toplu Grok ile puanlar |
 | `lake_rebuild.py` | S3 gölünü MySQL + fiyat kaynaklarından aynı düzen ve şemayla yeniden yazar (`finsent rebuild-lake`) |
 | `snapshot.py` | `export-snapshot` (tablo başına Parquet, şema MySQL tiplerinden; gz SQLite; modeller; sha256 manifest) ve `seed` (release indir, doğrula, yükle, gölü kur) |
-| `cli.py` | `finsent run`, `analyze`, `patterns`, `reset-disclosures`, `rebuild-lake`, `export-snapshot`, `seed`, `backfill-kap` (`--retry-from-log`, 429'da 300 sn bekleme, 4 deneme, 6 sn aralık). 2026-12-06: `live-prices`, `daily-prices`, `kap-now`, `kap-day`, `social-now`, `brief-now`, `host <iş\|status\|check>`, `cloud-feedback`, `cloud-push --allow-drop --force`, `seed / reset-disclosures --allow-remote`, `funds-load --force` |
+| `viop.py`, `host_viop.py` | VİOP (§35): Borsa İstanbul'un günlük vadeli işlem ve opsiyon bülteni; okuma, türetilen rakamlar, yerel depo `viop.db`, sunucu veritabanına yalnızca değişeni yazma; sunucu işi `viop` |
+| `cli.py` | `finsent run`, `analyze`, `patterns`, `reset-disclosures`, `rebuild-lake`, `export-snapshot`, `seed`, `backfill-kap` (`--retry-from-log`, 429'da 300 sn bekleme, 4 deneme, 6 sn aralık). 2026-12-06: `live-prices`, `daily-prices`, `kap-now`, `kap-day`, `social-now`, `brief-now`, `host <iş\|status\|check>`, `cloud-feedback`, `cloud-push --allow-drop --force`, `seed / reset-disclosures --allow-remote`, `funds-load --force`. 2026-12-14: `viop-backfill`, `viop-load`, `viop-import`, `viop-status` (§35) |
 
 ### Grok kullanımı (`sentiment/grok.py`)
 
@@ -298,6 +300,12 @@ Açık kalanlar (2026-12-06, §30; sıra önem sırasıdır):
 5. **Kullanıcının kararını bekleyenler:** panelin adı ve KİMLİK kuralı (hukuki inceleme yok); TL sanal portföyünde endeks ve döviz çiftleri (XU100, USDTRY, EURTRY hâlâ alınabiliyor); tek alarmın kartsız kurulması; kripto listesinin sahibi (sunucu yalnızca eklediği için küme 150'yi aşıyor); `FINSENT_KAP_MARK_MINUTES` 60 mı 180 mi.
 6. **Küçük açıklar:** model sırası kartı (`#fc-model`) ve asistanın `get_forecast` aracı tahminin yaşını bilmiyor; `FundTools.php` notları hâlâ İngilizce; strateji laboratuvarının üret / değerlendir çağrıları modelin varsayılan çabasında (93 ve 106 sn); `PaperController::create` hata metni baz puan aralığına "binde" diyor; `gold_forecast.py`, `intraday.py` ve `market.load_from_yfinance` hâlâ `yfinance` kullanıyor; `takas.load_serving_db` ve `funds.load_serving_db` tek işlemde yazıyor; gerçek fare tekerleği ve odak halkası başsız tarayıcıda kanıtlanamadı; Chrome ve Safari'de hiçbir şey görülmedi; web manifest ve `og:image` yok; logonun kurdeleli hali uygulama içinde yalnızca giriş sayfasında (40 px ve üstü başka yer yok).
 
+Açık kalanlar (2026-12-14, §35):
+
+1. **VİOP için sahibin onayı:** Borsa İstanbul'un site koşulları kopyalamayı ve saklamayı yasaklıyor, gün sonu VİOP verisi lisanslı bir ürün (§35, `docs/veri_kaynaklari.md`). Onaysız yayına alınmaz.
+2. **VİOP'u devreye alma sırası:** `main`'e birleştir → Render `/api/viop`'u sunana kadar bekle → bu sunucudaki ana çalışma kopyasında `git pull` → `scripts/server/install-cron.sh` → 20:00–22:30 dışında `viop-backfill --load`. Komutlar `docs/sunucu.md` "VİOP'u devreye alma".
+3. **VİOP'un ilk gerçek koşusu ve maliyeti:** Borsa İstanbul'a ve Yahoo'ya henüz hiç istek atılmadı (§35 "Denenmedi"); her işlem akşamı bir veri sürümü daha demek, ilk hafta TiDB panelinden istek birimine bakılmalı (yüksekse `FINSENT_VIOP_ANNOUNCE=0`).
+
 ### Fikir havuzu (yapılmadı)
 
 
@@ -305,7 +313,7 @@ Açık kalanlar (2026-12-06, §30; sıra önem sırasıdır):
 
 ## 11. Arayüz ve ajan
 
-- **SPA:** `backend/public/app.html` ve `assets/app.js` (hash yönlendirme, sayfalar aşağıda), `assets/app.css`, `assets/agent.js` (asistan paneli; yanında `agent-md.js` = markdown ve kaynak etiketleri, `agent-plan.js` = onay kartları), `assets/draw.js` (çizim motoru), `assets/brand-mark.js` (logo), `assets/metals.js` (kıymetli madenler). Yeni bir sayfa betiği `app.html`'deki betik listesine eklenir (`boot()` `scriptsReady`'yi bekler).
+- **SPA:** `backend/public/app.html` ve `assets/app.js` (hash yönlendirme, sayfalar aşağıda), `assets/app.css`, `assets/agent.js` (asistan paneli; yanında `agent-md.js` = markdown ve kaynak etiketleri, `agent-plan.js` = onay kartları), `assets/draw.js` (çizim motoru), `assets/brand-mark.js` (logo), `assets/metals.js` (kıymetli madenler), `assets/viop.js` (VİOP, §35). Yeni bir sayfa betiği `app.html`'deki betik listesine eklenir (`boot()` `scriptsReady`'yi bekler).
 - **Sayfalar:**
   - `#/piyasa`: genel görünüm ve enstrüman kutucukları;
   - `#/hisse/SYM`: grafik, tahmin, KAP, sinyaller;
@@ -315,6 +323,7 @@ Açık kalanlar (2026-12-06, §30; sıra önem sırasıdır):
   - `#/model`: model sepeti, kanıtı ve sınırları (§20; `assets/model.js`);
   - `#/takas`, `#/takas/kurum/{kod}`: takas görünümü, 12 sinyalin sınaması, "Fon payı ne söylüyor?" bölümü ve tek kurumun pozisyonları (§21);
   - `#/fonlar`, `#/fonlar/{KOD}`, `#/fonlar/sirket/{anahtar}`: fonların portföyleri, getirileri, risk ölçüleri ve fon sepeti analizi (§25; `assets/funds.js`);
+  - `#/viop`, `#/viop/opsiyon`, `#/viop/{DAYANAK}`: VİOP, vadeli işlem ve opsiyon piyasası, gün sonu (§35; `assets/viop.js`, `window.pageViop`; hisse sayfasında `#vp-card`);
   - `#/madenler`: kıymetli madenler (altın, gümüş, platin, paladyum, dolar, euro; sarrafiye; §30c; `assets/metals.js`, `window.pageMetals`);
   - `#/akd`, `#/tarama`, `#/portfoy`: aracı kurum dağılımı (§26), üç piyasada tarama (§28), sanal portföy (§13);
   - `#/strateji`, `#/strateji/{id}`, `#/strateji/t-{şablon}`: Strateji Laboratuvarı (§13);
@@ -335,7 +344,7 @@ Açık kalanlar (2026-12-06, §30; sıra önem sırasıdır):
 - **Asistan** (`AgentController.php` + `Services/AgentTools.php` + `Services/AgentPlans.php`; ayrıntı §30b):
   - **Adı "Özgür Demirtaş'a sor"**; ad bir şakadır ve yalnızca etikettir (§2). Kalıcı alt başlık: "Yapay zekâ asistanı · isim şakadır, gerçek kişiyle ilgisi yoktur". Motor etiketi her cevabın altında ("… · yapay zekâ · grok-4.7").
   - NDJSON akışı (`status`, `tool`, `tool_done`, `chart`, `lab`, `plan`, `nav`, `answer`, `error`), en fazla **10** adım (`MAX_STEPS`), tur başına 16 araç çağrısı, `grok-4.7`, sıcaklık 0,3, 3000 çıktı belirteci (planlama turunda 6000), `XAI_AGENT_EFFORT` (varsayılan `low`).
-  - **Okuma araçları:** fiyat geçmişi, göstergeler, destek/direnç, örüntüler, KAP, haber etkisi çalışması, tahmin, sosyal duygu, karşılaştırma, tarama, strateji backtesti, piyasa özeti, `data_catalog`, `get_study`, `get_world_market`, takas / AKD / kurum / model sepeti / fon araçları, `get_user_drawings`, `list_alerts`, `list_paper_accounts`, `get_paper_account` (`get_paper_portfolio` eski adıyla da çalışır), `rank_stocks`, `web_search`, `x_search` (istek başına son 30 gün).
+  - **Okuma araçları:** fiyat geçmişi, göstergeler, destek/direnç, örüntüler, KAP, haber etkisi çalışması, tahmin, sosyal duygu, karşılaştırma, tarama, strateji backtesti, piyasa özeti, `data_catalog`, `get_study`, `get_world_market`, takas / AKD / kurum / model sepeti / fon araçları, mali tablolar (`get_financials`, §33), VİOP (`get_viop`, §35), `get_user_drawings`, `list_alerts`, `list_paper_accounts`, `get_paper_account` (`get_paper_portfolio` eski adıyla da çalışır), `rank_stocks`, `web_search`, `x_search` (istek başına son 30 gün).
   - **Sayfada bir şey yapan araçlar:** `chart_actions` (grafiğe çizer), `open_strategy_lab`, `open_app_page` (sayfa açar; hiçbir şeyi değiştirmez).
   - **Plan hazırlayan araçlar (onay kartı):** `propose_paper_portfolio`, `propose_paper_orders`, `propose_paper_change`, `propose_alerts`. Hiçbiri yazmaz.
   - **Kartsız yazan tek araç:** `create_alert` (tek alarm, tur başına bir). `delete_alert` **kaldırıldı**: silme `propose_alerts` üzerinden.
@@ -1408,3 +1417,249 @@ saniyelik olur … grok api ile binance api üzerinden verdiğim stratejiye gör
   **Doğrulanmayan:** gerçek bir Binance dolumu ve zarar-durdur satışı (gerçek anahtar ve vault yalnızca Render'da).
 - **Açık kalanlar:** Grok çağrılarının maliyeti ölçülmedi (5 coinle çağrı başına yaklaşık 16 bin karakter girdi).
   Günlük `runOne` kira almıyor; sayfadaki sat düğmesi 03:50 koşusuyla yarışabilir (eskiden de böyleydi).
+
+## 35. VİOP: vadeli işlem ve opsiyon (2026-12-14, kullanıcı isteği)
+
+İstek: "Viop icinde bir sekme yapilabilir bence." Kenar çubuğunda Fonlar'dan sonra bir **VİOP** sayfası (`#/viop` vadeli,
+`#/viop/opsiyon`, `#/viop/{DAYANAK}`), hisse sayfasında bir VİOP kartı, dört arama satırı, asistanda `get_viop` aracı ve
+bunları dolduran sunucu işi `viop`. Yalnızca **gün sonu** verisi: seans içi fiyat, emir defteri, örtük oynaklık, Greek'ler,
+TLREF adil değeri ve canlı Takasbank teminatı yok. Üç kişi paralel yazdı (veri hattı, PHP, ön yüz), ardından inceleme ve düzeltme.
+
+**Kaynak ve neden o** (araştırma 2026-12-10 / 14; 2019–2026 arası 7 gerçek bülten `~/finsent-dev/data/viop-samples`,
+kırpılmışları `pipeline/tests/fixtures/viop/`):
+
+- **Borsa İstanbul VİOP günlük bülteni:** `https://www.borsaistanbul.com/data/vadeli/viop_YYYYMMDD.csv` (sayfası
+  `/veriler/vadeli-islem-ve-opsiyon-piyasasi-verileri`). Resmî ve girişsiz; dürüst User-Agent'a
+  (`finsent/1.0 (personal research project)`) 200 döner. İşlem günü başına bir dosya, yaklaşık 450 KB ve 2.900 satır
+  (2026-12-10: 453.146 bayt, 2.888 satır, 247 vadeli ve 2.641 opsiyon serisi): o gün listelenen her serinin uzlaşma ve önceki
+  uzlaşma fiyatı, en düşük / en yüksek, ağırlıklı ortalama, işlem hacmi (TL), prim hacmi, adet, işlem sayısı, açık pozisyon ve
+  değişimi. Akşam 20:00 civarı çıkar (Last-Modified yaklaşık 20:02); işlem olmayan günde 404 ve bir HTML sayfası döner. Dosyalar
+  en az 2019'a kadar gider (2017-03-06 öncesi `tviop_….xls`). Akşam seansı bülteni, geçici bülten ve `viopms` (sözleşme listesi)
+  alınmaz.
+- Gecikmeli gün içi kaynak bulunamadı: Yahoo'da VİOP sözleşmesi yok (`F_XU0301226.IS`, `XU030DZ26.IS` 404), Bigpara'nın `/viop/`
+  sayfası 404, Fintables bir Cloudflare robot kontrolüyle (403) kapalı.
+- **Kullanım koşulu riski:** sitenin "Telif Hakkı ve Çekince İhbarı" yazılı izin olmadan kopyalamayı, dağıtmayı ve "ileride
+  kullanılmak üzere saklamayı" yasaklar; Veri Dağıtım Sözleşmesi gün sonu VİOP verisini lisanslı ve ücretli bir ürün sayar ("VİOP
+  İşlem Tarafı Gün Sonu", 2026'da aylık 5.200 TL); `robots.txt` bu sunucuya 403 döndüğü için robot kuralları okunamadı. Bu yüzden
+  (§2): kişisel araştırma kopyası; kaynak her görünümde adıyla ve bağlantısıyla; tablolar veri paketine (`snapshot.TABLES`), `seed`'e
+  ve `cloud-push`'a (`cloud.VIOP` ⊂ `cloud.SKIP`) **girmez**; 403 / 418 / 429 işi durdurur; Borsa İstanbul itiraz ederse iş durur.
+  Kopya geniş kitleye açılacaksa veri lisanslı bir dağıtıcıdan alınmalı. **Yayına almadan önce sahibin onayı gerekir.** Risk
+  paragrafı `docs/veri_kaynaklari.md`'dedir.
+
+**Dosyayı okumak** (`viop.py`, saf, test edilir).
+- **İki düzen:** 23 sütun (2019, 2022) ve 28 sütun (2024'ten; sona beş açılış seansı sütunu eklenmiş). Sütunlar ikinci satırdaki
+  **İngilizce başlıkla, adıyla** bulunur (Türkçe başlığın 17. sütununda baştaki boşluk var; sonradan eklenen bir sütun hiçbir şeyi
+  değiştirmez). `check()` yalnızca şunu depoya alır: en çok 5 MB, BOM atılır, `TARIH;` ile başlar (HTML sayfası "not a bulletin"),
+  `EN_HEADER`'ın 23 adının hepsi var, her satırın alan sayısı başlığınkine eşit, en az 1.000 satır ve 100 vadeli, her satırın
+  `TRADE DATE`'i istenen gün, kod tekrar etmiyor. Sayılar `^-?\d+(\.\d+)?([eE][-+]?\d+)?$` ile okunur (`float()` değil: segment
+  `INF` sonsuz olurdu).
+- **Kod tek kimliktir; yedi düzenli ifade:** `RE_FUT_BOND`, `RE_FUT_ELQ`, `RE_FUT_ELY`, `RE_FUT_STD`, `RE_FUT_TM`, `RE_OPT_STD`,
+  `RE_OPT_TM`; her kod tam birine uyar. Ayrı tutulmaları bilinçli: kök rakamla bitebilir (`XU030`, `SASX10`, `TLREF1M`), tek bir
+  ifade `F_XU0300227`'yi kök `XU0`, gün 30 okurdu; AAYY ile GGAAYY arasında `TM_` öneki (esnek seri) karar verir. `P_` fiziki
+  teslimatlı dolar, sondaki `Nn` şirket işleminden sonra uyarlanmış seridir. Hiçbir ifadeye uymayan satır atlanır ve sayılır;
+  oranı %1'i aşarsa dosya "unknown codes" ile reddedilir (biçim değişmiş demektir).
+- **Dayanak anahtarı** (`asset_of`): paylarda `UNDERLYING`'in `.E`'siz hali, ardından `akd.PRICE_RENAMES` (KOZAL→TRALT,
+  KOZAA→TRMET, IPEKE→TRENJ); `P_` serileri (vadeli ve opsiyon) `USDTRYP`; gerisi kök, opsiyon kökleri vadelininkine çevrilir
+  (`USDTRYK`→`USDTRY`, `XAUTRYM`→`XAUTRY`); elektriğin bütün kökleri `ELCBAS`. `^[A-Z0-9]{1,12}$`'e uymayan anahtar atlanır.
+- **Dolar/TL opsiyonlarında ÷1000:** bülten `USDTRYK`'nin kullanım fiyatını ve primini 1.000 dolar için yazar (`C53000` = dolar
+  başına 53 TL). `PER_THOUSAND` ile 1.000'e bölünür; tablolarda ve sayfada dolar başınadır.
+- İşlem olmayan satırda en düşük / en yüksek / ağırlıklı ortalama `NULL` (bülten 0 yazar); uzlaşma 0 olabilir (vade günü), o zaman
+  değişim yok. Sözleşme büyüklüğü borsanın sözleşme özelliklerinden (endeks puan × 10 TL, 2020-07-27 öncesi 100; pay 100; dolar ve
+  euro 1.000; …), uyarlanmış seride işlem tutarı / (adet × ağırlıklı ortalama); bilinmiyorsa tahmin edilmez.
+
+**Türetilen rakamlar** (`derive`; bütün oranlar kesirdir, 0,0171 = %1,71, veritabanında ve JSON'da):
+- **Yakın vade** (`tenor` 1) ve **sonraki** (2): esnek olmayan seriler vadeye göre sıralanır; her vadede önce düz seri (`Nn`'siz),
+  yoksa en çok açık pozisyonlu, sonra en küçük kod. Esnek serilerin ve vadenin öteki serilerinin `tenor`'u yoktur.
+- **Spota göre fark (baz)** = uzlaşma / spot − 1; işlem görmüş, uyarlanmamış, uzlaşması 0'dan büyük satırda. Spot ancak yakın
+  vade onun **−%10 / +%15** bandındaysa kullanılır; değilse o günün spotu yanlıştır (geriye dönük düzeltilmiş kapanış, eski kur)
+  ve o dayanakta o gün hiçbir baz yazılmaz (`rejected`).
+- **Yıllık taşıma** = baz × 365 / kalan gün, vadeye **en az 10 gün** varsa.
+- **Vadeler arası yıllık fark** (`cal_carry`) = (uzlaşma / yakın vade uzlaşması − 1) × 365 / iki vade arasındaki gün; `tenor` ≥ 2,
+  **ikisi de işlem görmüş** ve uyarlanmamış, vadeler **en az 10 gün** arayla. Spot gerektirmez: spotu olmayan dayanakta taşımayı bu
+  gösterir.
+- **Toplamlar** (`fut_*`, `opt_*`) esnekler dahil bütün serilerindir; açık pozisyon değişimi bültenin kendisinden geldiği için
+  vade geçişinde yanıltmaz.
+- **Satım/alım açık pozisyon oranı** (`pc_oi`) yalnızca iki tarafta da **en az 100** ve toplamda **en az 1.000** sözleşme varsa;
+  hacim oranı (`pc_volume`) iki taraf da 0'dan büyük ve toplam **en az 500** ise. **En çok açık pozisyonlu kullanım fiyatı**
+  (`call_top_strike`, `put_top_strike`): en yakın standart opsiyon vadesinde (esnekler dahil) kullanım fiyatı başına toplam; o
+  tarafın toplamı **100** sözleşmenin altındaysa yok; eşitlikte dayanağın fiyatına en yakın, sonra küçük olan.
+
+**Spot** (bazın arkasındaki fiyat; `viop.db` `spot` tablosu, **bir günün ilk okuması kalır**, sonra gelen yok sayılır):
+- **Paylar:** hissenin aynı günkü kapanışı (`market_daily`, `source = 'yahoo'`), yalnızca yükleme anında **en çok 10 günlük**
+  seanslar için: daha eski kapanışlar bölünme ve bedelsizlere göre geriye dönük düzeltilmiş olabilir (BIMAS +%105, AEFES +%935
+  görüldü). Geçmişten doldurulan günlerde pay bazı bu yüzden boştur; sayfa bunu söyler.
+- **BIST 30:** Yahoo `XU030.IS`'ten tek istek (`index_spots`); `INSTRUMENTS`'a eklenmedi (tanınmayan bir kod bütün enstrüman
+  yenilemesini bozardı). Başarısızsa `spot_error`, XU030 bazı boş, vadeler arası fark yine var; iş `ok` kalır.
+- **Dolar/TL:** THYAO, AKBNK ve GARAN'ın `market_daily.usd_try` değerlerinin ortancası (18:50 görüntüsü; uzlaşma 18:00–18:10
+  işlemlerinden çıkar, aradaki saat farkı küçük bir sapma yaratabilir).
+- **Madenlerde ve euroda spot yok:** uygulamadaki ons fiyatları zaten vadeli kontrattır (COMEX / NYMEX); EURTRY ve EURUSD için
+  ertesi sabahın kuru, işlem hacminin %0,2'si için karmaşıklık katardı. Bunlarda yalnızca vadeler arası fark gösterilir.
+
+**Yerel depo** (`viop.db`; sunucuda `~/finsent-data/market/viop.db`, `env.sh` `FINSENT_VIOP_DB`): `bulletin` (`check`'ten geçen her
+dosya olduğu gibi, zlib'li; ayrıştırıcının son yüklemede reddettiği günde `error`), `asked` (istenip tutulmayan gün: `waiting`,
+`closed`, `failed`, deneme sayısı), `spot`, `meta` (`refused_at`). Tutulan gün bir daha istenmez, tutulan dosya silinmez; gün başına
+yaklaşık 45 KB (iki yıl ~23 MB). Depoya aynı anda tek koşu yazar (`viop.db.lock`, `store_lock`; meşgulse `StoreBusy`): akşam işi,
+ikinci denemesi, elle geri doldurma ve içe aktarma birbirini bekletmez, reddeder.
+
+**Sunucu veritabanı** (`backend/sql/schema.sql`; `viop.serving_ddl()` CREATE'leri bu dosyanın kendisinden okur, ayna yok):
+
+- `viop_futures`: her seansın her vadeli serisi (seans başına 208–253; iki yılda ~125 bin satır);
+- `viop_options`: açık pozisyonu ya da işlemi olan opsiyon serileri, yalnızca ayrıştırıcının okuduğu **en yeni iki seans** (seans
+  başına ~1.000);
+- `viop_assets`: dayanak × seans; yakın ve sonraki vade, spot ve kaynağı, baz, taşıma, vadeler arası fark, vadeli ve opsiyon
+  toplamları, oranlar, `digest` (2026-12-10'da 68 dayanak).
+
+`load_serving` ekler ve düzeltir. Yeniden ayrıştırılanlar: istenen günler, en yeni 5 seans (geç gelen spot bazı değiştirir) ve
+**sunucuda olmayan her tutulan gün** (yüklemeden önce kesilen koşu, yarıda kalan yükleme, `--load`'suz geri doldurma: böyle bir gün
+bir daha istenmediği için buradan yazılır; sonuçta `missing`). Bir dayanağın o günkü satırları `digest` değiştiyse, bir seansın
+opsiyonları sayısı değiştiyse yazılır; değişmeyen satır okunup geri yazılmaz. Tek silme: en yeni iki okunabilir seanstan eski
+opsiyon günleri. Ayrıştırıcının reddettiği yeni bir dosya son iyi seansın zincirini yerinde bırakır; sunucudakinden az tutan bir
+depo daha yeni hiçbir şeyi silmez. `bulletin.error` olan gün eksik sayılmaz: yalnızca istenen günlerdeyse ya da en yeni 5 seanstaysa yeniden denenir (ayrıştırıcı
+düzeltildikten sonra `viop-load --all`). Bellekte
+aynı anda tek ayrıştırılmış bülten vardır (gün iki kez ayrıştırılır, ~25 ms; tepe bellek ~11 MB, hepsi birden tutulsaydı ~2 GB); gün
+başına bir işlem.
+
+**Sunucu işi `viop`** (`host_viop.run`, `host.MODULE_JOBS`; hafta içi 20:25, ikinci deneme 21:55 `--if-not-done`; kilit `yahoo`,
+`WAIT=300`, süre sınırı 1800 sn; yerel hedefte atlanır). İşlem günü değilse istek atmadan `skipped`. Plan (`viop.plan`, saf):
+
+1. bugünün dosyası, yalnızca **20:05'ten sonra**;
+2. son **10 takvim gününün** depoda olmayan seansları, yeniden eskiye (`FINSENT_VIOP_HISTORY_DAYS`'ten bağımsız);
+3. en çok `FINSENT_VIOP_HISTORY_DAYS` (20) eski seans, yeniden eskiye; iki yıl geriye (`BACKFILL_DAYS` 730, `FINSENT_VIOP_SINCE`),
+   hiçbir zaman 2021-01-04'ten önce değil (2020-07-27'deki endeks ölçek değişikliği). İlk akşamlar geçmişi elle doldurmadan da
+   tamamlar (~505 seans, yaklaşık 25 iş günü).
+
+Seanslar yerel fiyat depolarının günlerinden, sonrası tatil takviminden gelir (`host.stored_sessions`, `host.calendar_day`; 2027
+tatilleri tahminî). `closed` gün hiç, 3 kez başarısız olan gün son denemesinden 7 gün sonrasına kadar istenmez.
+
+Önce plan günleri ve en yeni 5 seans için eksikse BIST 30 kapanışı (tek Yahoo isteği), **hemen ardından `yahoo` kilidi bırakılır**
+(`host.release_lock`; canlı fiyat işleri bülteni beklemez). Sonra dosyalar, 3 sn arayla, gün başına bir istek (ağ ve 5xx hatası
+artan beklemeyle üç kez denenir; her cevabın `Date` başlığı `timecheck`'e):
+
+- 200 ve `check` geçerse depoya; geçmezse o günün hatası (saklanmaz);
+- 404: bugünse "henüz yayımlanmadı" (`owed`, 21:55'te yeniden); daha yeni bir bülteni tutulan geçmiş günse `closed` (işlem günü
+  değilmiş, bir daha istenmez); değilse `waiting`;
+- **403 / 418 / 429:** koşu durur (`stopped`: "Borsa İstanbul HTTP … yanıtı verdi; bugün başka istek yapılmadı"), `meta.refused_at`
+  yazılır ve **7 gün boyunca yalnızca günün dosyası** istenir;
+- art arda 3 başarısızlık koşuyu bitirir (`aborted`).
+
+Ardından `load_serving` (yeni günler, en yeni 5, eksikler). Sonuç düz bir nesnedir: `ok`, `day`, `bulletin` (`stored | held | not
+published | refused | failed | not asked`), `asked`, `stored`, `closed`, `failed`, `written`, `newest`, `futures`, `options`, `assets`,
+`spots` (`XU030`, `USDTRY`, `stocks`, `rejected`), `history_left`; gerektiğinde `owed`, `errors`, `error`, `spot_error`, `stopped`,
+`aborted`, `cut_short`, `serving_error`, `mark`, `warm`, `version`. `durum.sh` notu Türkçedir ("bülten alındı", "N gün yazıldı",
+"bülten henüz yayımlanmadı, yeniden sorulacak", "kaynak durdurdu").
+
+**İkinci deneme** (`host.finished_today`) `owed`, `error` ya da `serving_error` varsa koşar; `stopped` ya da `aborted` varsa koşmaz;
+geçmiş bir günün hatası tek başına ikinci denemeyi tetiklemez. Depoda tutulup ayrıştırıcının okuyamadığı dosya `aborted` olur
+("bülten biçimi tanınmadı: …"; dosya kalır, ayrıştırıcı düzeltilip `finsent viop-load --all`). Bugünün dosyası hâlâ borçken
+(yayımlanmamış ya da isteği başarısız) aynı metin `aborted` yerine **`cut_short`** altına yazılır: 21:55 denemesi bugünün dosyasını
+yine ister. Yükleme hatası (`serving_error`) dosyaları depoda bırakır, sonraki koşu onları istemeden yazar. Depo meşgulse `error`.
+
+**Veri sürümü.** Akşam işinin sürümü bültenden önce bırakılır. `viop` en yeni seansı ilerlettiyse **kendi sürümünü bırakır ve kopyayı
+ısıtır** (`host.announce`, bekleyen borçlar dahil): seans 03:25 yerine 20:26 civarı görünür. Yalnızca geçmiş ya da düzeltme yazdıysa
+borç bırakır (`host.mark_pending("viop")`, `version: "owed: …"`). `FINSENT_VIOP_ANNOUNCE=0` her durumu borca çevirir (istek birimi
+kolu). Sürüm bırakan işler böylece beş: `daily-bist`, `evening`, `viop`, `daily-world`, `morning` (`host.py`, `crontab.txt` başlığı;
+`durum.sh`'te "sıradaki evening / viop / daily-world / morning tek sürüm bırakır"). `cloud.WARM` artık 27 adres, `/api/viop` en
+sonda. `cloud.warm_paths` en az bir adres saklandıktan sonra gelen 404 / 405'i yalnızca o adresin hatası sayar ("HTTP 404: the copy
+does not serve this address yet; deploy the backend") ve ısıtmayı sürdürür (eskiden bütün ısıtma dururdu); `host._note` bunun için
+"sorunlu: warm" yazmaz.
+
+**Arayüz ve API.**
+- `GET /api/viop` (paylaşılan, ısıtılan): en yeni seans, bütün dayanaklar (işlem hacmine göre), piyasa toplamları, beş vade eğrisi
+  (`CURVES`: USDTRY, XU030, XAUTRY, XAUUSD, XAGUSD), `source`, `note`, `risk`; tablo yoksa ya da boşsa `{"ready": false}` (200).
+- `GET /api/viop/{symbol}` (paylaşılan, ilk açılışta saklanır, ısıtılmaz): dayanağın son seansı, bütün vadeli serileri, o seansın
+  opsiyonları tutuluyorsa zincir (vade → kullanım fiyatı → alım ve satım yan yana; esnek seriler standartlarla aynı yerde), en çok
+  520 seanslık geçmiş (sütunlar ve satırlar) ve vade geçiş günleri (`rolls`; `Nn` uyarlaması geçiş sayılmaz, `contract()`). Takma
+  adlar çalışır (BIST30, DOLAR, EURO, ALTIN, ONS, GUMUS, KOZAL …; `ALIASES`). 404 metinleri: "VİOP verisi henüz yüklenmedi",
+  "… için VİOP sözleşmesi yok". `ViopController` saat okumaz, tablo kurmaz, herkese aynı cevabı verir; yalnızca eksik tablo "henüz
+  yüklenmedi" sayılır (kopan bağlantı saklanan bir "yüklenmedi"ye dönüşmesin diye). `Routes.php`'de artık 37 paylaşılan rota.
+- **Sayfa** (`assets/viop.js`, `window.pageViop`; yalnızca BIST, seçici kendisi BIST'e geçer; `#asof` "VİOP: … seansı"; canlı nokta
+  yok):
+  - `#/viop`: "Gün sonu verisi" kutusu, bülten eskiyse uyarı, dört kutucuk (BIST 30, Dolar/TL, gram altın, ons altın) ve günün
+    işlem hacmi, "Ana sözleşmeler" tablosu, vade eğrisi (grafik ve tablo), pay vadelileri (aranır, sıralanır, ilk 15), diğer
+    sözleşmeler (açılır kart), "Nasıl okunmalı?" (terimler) ve "Sınırları" (kaldıraç örneği, risk, tavsiye değildir, kaynak).
+  - `#/viop/opsiyon`: dayanak bazında alım ve satım açık pozisyonu, oran, en çok açık pozisyonlu kullanım fiyatları, prim hacmi.
+  - `#/viop/{DAYANAK}`: geçmiş grafiği (Fiyat / Getiri / Taşıma / Açık pozisyon; 3A / 6A / 1Y / Tümü; vade geçişleri işaretli;
+    "Getiri" yakın vadenin kendi günlük değişimlerini 100'den zincirler, geçiş sıçraması yok), vadeli sözleşmeler tablosu (esnekler
+    isteğe bağlı), opsiyon zinciri (vade seçilir; özet satırı o vadenin kendi alım ve satım açık pozisyonu ve kendi oranı, aynı
+    tabanlarla, yoksa "satım/alım oranı için açık pozisyon az"; birden çok vade varsa "(tüm vadelerde X)").
+
+  Kod hiçbir yerde gösterilmez ("BIST 30 · Aralık 2026", "Dolar/TL · 11 Ara 2026 · esnek", "… · uyarlanmış"). Grafikler Chart.js.
+  Dar sayfada (620 px altı) `.vp-wide` sütunlar gizlenir; bütün sınıf ve kimlikler `vp-` önekli.
+- **Hisse sayfası kartı** (`window.loadViop`, `#vp-card`): vadelisi olan hisselerde (2026-12-10'da 47) ve USDTRY, EURTRY, ALTIN
+  (XAUTRY), XAUUSD, XAGUSD, XPTUSD, XPDUSD'de. Saklanan `/api/viop` cevabını okur (sayfa 3 dakika tutar): vadelisi olmayan hisse için
+  ne ayrı istek ne 404 vardır.
+- **Arama** (`SEARCH_PAGES`): `#/viop`, `#/viop/opsiyon`, `#/viop/XU030`, `#/viop/USDTRY` ("viop", "vadeli", "opsiyon", "bist30",
+  "dolar vadeli"; "dolar" yine önce USDTRY'yi, "endeks" XU100'ü verir).
+- **Asistan:** `get_viop` (sembolsüz piyasa özeti; sembolle o dayanak: vadeli seriler, son 20 seans, opsiyon özeti). JSON her durumda
+  8.000 baytın altındadır (`viopBrief`, `viopFit`), birimler anahtarda, yüzdeler yüzde olarak; `instruction`: seansın tarihini söyle,
+  uzlaşma fiyatı canlı değildir, baz tahmin değildir, açık pozisyon değişimi kimin aldığını söylemez, al/sat önerisi yok.
+  `data_catalog`'ta `viop`; "veride yok" listesinde "opsiyon ve vadeli işlemler" yerine "VİOP'ta gün içi fiyat ve emir defteri";
+  sistem isteminde bir kural; `open_app_page` `viop` (sembol ya da `opsiyon`); sayfa bağlamı `page viop` ve dayanak; panel etiketi
+  "VİOP verileri".
+- **Veri tazeliği** (Sistem sayfası, `host_watch.SETS`): "VİOP vadeli ve opsiyon (gün sonu)" kümesi (artık 24 küme); iş günü 23:00'e
+  kadar o günün seansı gelmezse gecikmiş görünür.
+
+**Geçmişi doldurmak.** Hiçbir şey yapılmasa da iş her akşam 20 eski seans alır. Bir kerede: yaklaşık 505 istek, 3 sn arayla ~26
+dakika, ardından yükleme (birkaç dakika). Kesilirse kaldığı yerden sürer. 20:00–22:30 arasında çalıştırılmaz (`viop` işiyle depo
+kilidi çakışır):
+
+```bash
+cd ~/Desktop/ali/finsent && bash -c '. scripts/server/env.sh && cd pipeline && "$FINSENT_PY" -m finsent.cli viop-backfill --load'
+bash -c '. scripts/server/env.sh && cd pipeline && "$FINSENT_PY" -m finsent.cli viop-status'
+```
+
+`viop-backfill [--start G] [--end G] [--budget 600] [--load] [--no-mark]`; `viop-import viop_YYYYMMDD.csv … [--load] [--no-mark]`
+(eldeki dosyalar, istek yok; geliştirme için); `viop-load [--days 5 | --all] [--force] [--no-mark]` (depodan sunucuya, yalnızca
+değişen, istek yok); `viop-status` (`held`, `unread`: ayrıştırıcının reddettiği günler, `waiting`, `closed`, `failed`, `refused_at`,
+spot sayıları; sunucuda en yeni seans, satır sayıları ve `missing`). `--load`'suz ya da yüklemeden önce kesilen bir geri doldurmadan
+sonra sıradaki iş ya da `viop-load` tutulan bütün günleri tek geçişte yazar (~505 gün, TiDB'de birkaç dakika, 1800 sn sınırının
+içinde). **Devreye alma sırası** ve komutları: [docs/sunucu.md](docs/sunucu.md) "VİOP'u devreye alma": `main`'e birleştir →
+Render `/api/viop`'u sunana kadar bekle → ana çalışma kopyasında `git pull` → `install-cron.sh` → 20:00–22:30 dışında
+`viop-backfill --load`. Bu sıra hem ısıtmadaki 404'ü hem saklanmış bir `{"ready": false}`'u önler; geri doldurmanın bıraktığı sürüm
+ikincisini zaten siler.
+
+**Elle bakım.**
+- Kaldıraç örneğinin teminat oranı tarihli bir sabittir: `viop.js` `VIOP_MARGIN = { rate: 0.114, asof: '1 Aralık 2026' }` (Takasbank'ın
+  1 Aralık 2026 parametre tablosunda BIST 30 fiyat tarama aralığı %11,4). Takasbank değiştirince elle güncellenir; metin tarihini
+  söyler ("Takasbank'ın 1 Aralık 2026 tarihli parametresiyle yaklaşık %11").
+- Yeni bir hisse kodu değişikliği (KOZAL→TRALT gibi) `akd.PRICE_RENAMES`'e bir satır ve `finsent viop-load --all --force` ister; eski
+  anahtarlar kalır (yalnızca ekleme), gerekirse elle silinir.
+- Bülten biçimi değişirse iş `aborted` der, dosya depoda kalır, sayfa son iyi seansta durur: `viop.py` düzeltilir, `viop-load --all`.
+
+**Denendi.** Testler (2026-12-14): **pytest 503** (yeni `test_viop.py` 25 ve `test_host_viop.py` 15: iki düzen aynı anahtarlar, BOM /
+CRLF / eksik son satır, bülten olmayan dosyalar, her kod ailesi ve dayanak anahtarı, sıfır ve boş alanlar, `tenor`'da düz seri önce,
+örnek değerlerle baz / taşıma / vadeler arası fark, bant, opsiyon tabanları ve en çok açık pozisyonlu kullanım fiyatı, `digest`, plan,
+HTTP istemcisi, 404 ve kapanan gün, boş ikinci yükleme, iki seanslık opsiyon, reddedilen dosya, eksik günlerin yazılması, tek bülten
+bellekte, spot kuralları, şema ve `SKIP`; iş uçtan uca: ilk akşam yazar ve sürüm bırakır, ikincisi bir şey istemez, borç, durdurma,
+Yahoo hatası, yalnız geçmiş, `ANNOUNCE=0`, yükleme hatası, biçim hatası, art arda hata, meşgul depo; ayrıca `test_cloud`,
+`test_host_core`, `test_host_watch` güncellendi), **JS 160** (`viop.test.js` 19: kodsuz adlar, ondalıklar, kaldıraç, gruplar, eğri,
+zincirleme endeks, aralıklar, zincir özeti, metinler ve `app.css`; `search.test.js` 1; `agent-plan.test.js`), **PHP 74** (`run.php`'ye
+10 kontrol: takma adlar ve tipler, zincir, geçişler, toplamlar, "henüz yüklenmedi" yalnızca eksik tabloda, saat ve DDL yok, asistan
+özetinin boyutu ve dili, rotalar ve tarayıcı bağlantıları, not ve risk metni, şema sütunları; geliştirme sunucusunda çalışma ağacının
+kopyasıyla). Ağsız, yerel geliştirme veritabanına: iki gerçek bülten (2026-12-09, 12-10) `viop-import --load`; `viop-status`: depoda
+2 gün, sunucuda en yeni 2026-12-10, 68 dayanak, 247 vadeli, 1.002 opsiyon satırı, `missing` 0. İnceleme turunda `finsent-job.sh`
+üzerinden ağsız uçtan uca koşu (ilk koşu 9, aynı gün ikincisi 2 istek ve 2 yeni gün: geçmiş bütçesi her koşuda yeniden kullanılır).
+
+**Denenmedi.** Borsa İstanbul'a ve Yahoo'ya gerçek istek: ilk canlı kuru deneme yerel hedefte
+`FINSENT_LOCAL_ALL_JOBS=1 FINSENT_VIOP_HISTORY_DAYS=0` ile yapılmalı; en çok ~7 bülten isteği (son 10 günün eksik seansları, 20:05'ten
+sonra bugün dahil) ve 1 Yahoo isteği beklenir; aynı gün yeniden koşunca `asked` 0 olur, ama yalnızca `HISTORY_DAYS=0` iken (yoksa her
+koşu geçmişten yine o kadar ister). TiDB'ye karşı hiçbir şey: sorgu planları (EXPLAIN; her okuma birincil anahtar ya da `idx_viop_*`
+aralığı olacak biçimde yazıldı), istek birimi, gerçek ısıtma. Docker'lı `share_selftest.py` (iki listeye `/api/viop` eklendi,
+koşulmadı). Gerçek modelle asistan turu. Akşam seansı işlemlerinin ertesi günün bültenine girdiği (sayfa yalnızca prosedürün kuralını
+söyler).
+
+**Açık / bilinen.**
+- Her işlem akşamı bir veri sürümü daha (yaklaşık 70 bin birim, ölçülmedi): ilk hafta TiDB panelinden bakılmalı; yüksekse
+  `FINSENT_VIOP_ANNOUNCE=0` (seans o zaman gece 03:20'deki `daily-world`'le görünür).
+- Yahoo `XU030.IS` araştırmada yalnızca bir kez denendi (200); her akşam cevap verip vermeyeceği bilinmiyor (`spot_error`, XU030
+  bazı boş).
+- Geçmişten doldurulan günlerde pay bazı boş (bilerek, geriye dönük düzeltilmiş kapanışlar yüzünden).
+- Uyarlama gününde (ör. BIMAS 2025-06-02) yakın vade fiyat çizgisi uyarlama yüzünden sıçrar; ne işaret ne açıklama var. Zincirlenmiş
+  "Getiri" etkilenmez (`near_chg` uyarlanmış önceki uzlaşmayı kullanır). Öneri (yapılmadı): geriye uyumlu bir `adjusted` anahtarı
+  (yakın kodun `Nn`'i değişip `contract()` aynı kalan günler) ve ön yüzde kendi metni; donmuş JSON şeklini değiştirdiği için bırakıldı.
+- `#/viop` "Pay vadelileri" tablosu 390 px'te hâlâ yana kayar (304 px'lik alanda 574 px); ad, uzlaşma ve değişim ekranda kalır.
+- "N gün kaldı" bugünden değil seans tarihinden sayılır; "Kalan gün" başlığı ve sayfanın "… seansı" yazısı bunu belli eder.
+- 2027 tatilleri tahminî: plan önce yerel fiyat depolarına bakar; bir geçmiş günün 404'ü, daha yeni bir bülten tutuluyorsa günü
+  kapatır.
+- Kapsam dışı bırakılanlar: akşam seansı ve geçici bülten, `viopms`, örtük oynaklık ve Greek'ler, TLREF adil değeri, canlı Takasbank
+  teminatı, iki seanstan eski opsiyon zincirleri, EURTRY ve madenlerde spot, strateji laboratuvarı.

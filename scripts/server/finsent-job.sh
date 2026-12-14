@@ -20,6 +20,7 @@
 #                                                       until stopped; no time limit; a no-op while it runs (host_live.py)
 #   funds-returns  funds-reports                        the funds' return table; newly filed fund reports
 #   financials                                          companies' newly filed financial statements (İş Yatırım, SEC)
+#   viop                                                Borsa İstanbul's futures and options bulletin of the day (VİOP, end of day)
 #   x-now                                               which stocks X talks about most (one call)
 #   gold                                                the gold and silver forecast
 #   morning                                             custody of the previous session, broker distribution once more, then the warm-up
@@ -32,8 +33,8 @@
 #     the local development MySQL otherwise. This host only ever adds rows: it never runs cloud-push.
 #   - on the local target only the jobs that cost nothing and ask no feed run (live-*, daily-*,
 #     research, research-weekly, gold, watch): kap-now, evening, morning, x-now, funds-returns,
-#     funds-reports, financials, follow and bots (the paid model, KAP, the custody and broker feed,
-#     TEFAS, İş Yatırım and SEC, the copy) are skipped unless FINSENT_LOCAL_ALL_JOBS=1.
+#     funds-reports, financials, viop, follow and bots (the paid model, KAP, the custody and broker
+#     feed, TEFAS, İş Yatırım, SEC or Borsa İstanbul, the copy) are skipped unless FINSENT_LOCAL_ALL_JOBS=1.
 #   - one run of a job at a time (a second one leaves at once), and one stream of requests per
 #     outside source: jobs that ask the same source wait for each other's lock. "models" is not a
 #     source: it keeps the jobs apart that load the whole price history into memory. The job is
@@ -56,7 +57,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Every job names its locks in ONE order (kap, feed, tefas, yahoo, binance, models), so two jobs
 # can never each hold the lock the other waits for. financials takes none: no other job asks
 # İş Yatırım or SEC, and its own run lock keeps it to one stream of requests (it reads the KAP
-# filings kap-now stored, it does not ask KAP).
+# filings kap-now stored, it does not ask KAP). viop takes yahoo for its one request of BIST 30's close
+# and gives it back right after (host.release_lock); no other job asks Borsa İstanbul's site.
 # AFTER: the jobs that feed this one. When one of them is still running at this job's hour, this
 # start waits for it to end (up to WAIT seconds each) and then runs whatever happened: the hours in
 # crontab.txt leave a few minutes between them, and a slow evening must not make a forecast from
@@ -78,6 +80,7 @@ case "$JOB" in
     funds-returns)       LOCKS="tefas";               WAIT=120; LIMIT=600 ;;
     funds-reports)       LOCKS="kap feed";            WAIT=900; LIMIT=9000 ;;
     financials)          LOCKS="";                    WAIT=0;   LIMIT=3600 ;;
+    viop)                LOCKS="yahoo";               WAIT=300; LIMIT=1800 ;;
     x-now)               LOCKS="";                    WAIT=0;   LIMIT=900 ;;
     gold)                LOCKS="yahoo models";        WAIT=300; LIMIT=900;  AFTER="daily-instrument" ;;
     morning)             LOCKS="feed";                WAIT=900; LIMIT=7200; AFTER="daily-instrument gold" ;;
@@ -87,7 +90,8 @@ case "$JOB" in
     bots-live)           DAEMON=1; LOCKS=""; WAIT=0; LIMIT=0 ;;
     *) echo "usage: $(basename "$0") <job> [--if-not-done]" >&2
        echo "jobs: live-bist live-us live-crypto live-instrument daily-bist daily-world daily-instrument kap-now research evening" >&2
-       echo "      follow bots bots-live funds-returns funds-reports financials x-now gold morning research-weekly watch bootstrap" >&2
+       echo "      follow bots bots-live funds-returns funds-reports financials viop x-now gold morning research-weekly watch" >&2
+       echo "      bootstrap" >&2
        exit 64 ;;
 esac
 
@@ -169,12 +173,12 @@ PY
 
 # On the local development database only the free jobs run by default: prices (live-*, daily-*),
 # and what is computed from the local stores alone (research, research-weekly, gold, watch). The
-# others call the paid model, ask KAP, the custody and broker feed, TEFAS, İş Yatırım or SEC, or drive the copy:
+# others call the paid model, ask KAP, the custody and broker feed, TEFAS, İş Yatırım, SEC or Borsa İstanbul, or drive the copy:
 # that is for the cloud target, where the rows are shown to people. FINSENT_LOCAL_ALL_JOBS=1 (in
 # .env or the environment) runs every job here too. bootstrap is started by hand and is not held back.
 if [ "$FINSENT_TARGET" != "cloud" ] && [ "${FINSENT_LOCAL_ALL_JOBS:-0}" != "1" ]; then
     case "$JOB" in
-        kap-now|evening|morning|x-now|funds-returns|funds-reports|financials|follow|bots)
+        kap-now|evening|morning|x-now|funds-returns|funds-reports|financials|viop|follow|bots)
             echo '{"ok": true, "skipped": "the target is the local development database: this job runs only on the cloud target (FINSENT_LOCAL_ALL_JOBS=1 runs every job)"}' > "$OUT"
             finish 0 skipped ;;
     esac

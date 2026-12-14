@@ -15,7 +15,7 @@
     propose_alerts: 'Alarm planı hazırlanıyor', open_app_page: 'Sayfa açılıyor', data_catalog: 'Veri kataloğu', get_study: 'Kayıtlı çalışma', get_world_market: 'Piyasa görünümü',
     get_takas: 'Takas', get_akd: 'Aracı kurum dağılımı', get_broker_trades: 'Kurumun işlemleri', get_model_basket: 'Model sepeti', funds_overview: 'Fonların genel görünümü', search_funds: 'Fon taraması', get_fund: 'Fon portföyü',
     get_fund_holders: 'Hisseyi tutan fonlar', get_fund_company: 'Portföy şirketi', analyze_fund_basket: 'Fon sepeti analizi',
-    get_financials: 'Mali tablolar',
+    get_financials: 'Mali tablolar', get_viop: 'VİOP verileri',
   };
   const SUGGEST = {
     hisse: (s) => [`${s} için destek ve direnç seviyelerini bul, grafiğe çiz`, `${s}'da RSI ve MACD ne söylüyor? Trend güçlü mü?`,
@@ -77,6 +77,7 @@
       if (dr.length) ctx.drawings = dr;
     }
     if (page === 'cift') ctx.pair = [a, b];
+    if (page === 'viop' && a && a.toLowerCase() !== 'opsiyon') ctx.symbol = decodeURIComponent(a).toUpperCase();      // the underlying on screen
     if (page === 'portfoy' && /^\d{1,9}$/.test(a || '')) ctx.account_id = Number(a);      // the portfolio on screen: "bu portföy"
     if (page === 'fonlar') {                       // the fund, the management company or the fund basket on screen
       if (a === 'sirket' && b) ctx.fund_company = decodeURIComponent(b);
@@ -88,8 +89,8 @@
   }
   function renderCtx() {
     const c = context();
-    const parts = [c.drawings?.length ? `${c.drawings.length} çizim` : null, c.symbol, c.interval && { '15m': '15dk', '1h': '1S', '4h': '4S', '1d': 'Günlük', '1w': 'Haftalık', '1mo': 'Aylık' }[c.interval],
-      c.currency === 'USD' ? 'USD' : c.symbol ? 'TL' : null, c.pair && c.pair.join(' / '), c.account_id && 'ekrandaki sanal portföy',
+    const parts = [c.page === 'viop' ? 'VİOP' : null, c.drawings?.length ? `${c.drawings.length} çizim` : null, c.symbol, c.interval && { '15m': '15dk', '1h': '1S', '4h': '4S', '1d': 'Günlük', '1w': 'Haftalık', '1mo': 'Aylık' }[c.interval],
+      c.currency === 'USD' ? 'USD' : c.symbol && c.page !== 'viop' ? 'TL' : null, c.pair && c.pair.join(' / '), c.account_id && 'ekrandaki sanal portföy',
       c.fund && `${c.fund} fonu`, c.fund_company && 'portföy şirketi', c.page === 'fonlar' && !c.fund && !c.fund_company ? 'fonlar' : null,
       c.fund_basket && `sepet: ${c.fund_basket.map((x) => x.code).join(', ')}`].filter(Boolean);
     $a('#agent-ctx').textContent = parts.length ? `Bağlam: ${parts.join(' · ')}` : 'Bağlam: piyasa geneli';

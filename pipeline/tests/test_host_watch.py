@@ -118,18 +118,19 @@ def test_every_data_set_gets_a_turkish_row_with_a_state():
              "trending": FRI, "forecasts": FRI, "basket": "2026-12-04", "gold": THU, "kap": at(FRI, 21, 58), "fund_returns": FRI,
              "fund_reports": "2026-11", "weekly": at(MON - timedelta(days=2), 4, 41), "live_bist": at(FRI, 18, 46), "live_crypto": at(FRI, 23, 0),
              "live_us": at(FRI, 23, 0), "live_instrument": at(FRI, 20, 0), "basket_signal": {"date": "2026-11-26", "tradable": True},
-             "followed": {"signal": "2026-11-26", "status": "applied"}, "financials": "2026-09"}
+             "followed": {"signal": "2026-11-26", "status": "applied"}, "financials": "2026-09", "viop": FRI}
     jobs = {"kap-now": {"job": "kap-now", "start": "2026-12-04 23:00:01", "result": "ok"},
             "financials": {"job": "financials", "start": "2026-12-04 22:20:01", "result": "ok"}}
     sets = hw.data_sets(facts, jobs, calendars, now, "cloud")
     by = {s["key"]: s for s in sets}
-    assert [s["key"] for s in sets] == [k for k, *_ in hw.SETS] and len(sets) == 23
+    assert [s["key"] for s in sets] == [k for k, *_ in hw.SETS] and len(sets) == 24
     late = sorted(k for k, s in by.items() if s["state"] == hw.LATE)
     assert late == ["akd", "live_instrument"], late                                        # Thursday's broker distribution at 23:05 on Friday; quotes three hours old
     assert by["akd"]["note"] == "beklenen gün: 04.12.2026" and by["bist"] == {
         "key": "bist", "group": "Fiyatlar", "name": "BIST günlük fiyatlar", "newest": "2026-12-04", "state": "ok",
         "when": "iş günleri 18:50'den sonra", "job": "daily-bist"}
     assert by["kap"]["newest"] == "2026-12-04 21:58" and by["kap"]["note"] == "son bakış: 23:00" and by["follow"]["newest"] == "2026-11-26"
+    assert (by["viop"]["state"], by["viop"]["group"], by["viop"]["name"], by["viop"]["job"]) == (hw.OK, "Fiyatlar", "VİOP vadeli ve opsiyon (gün sonu)", "viop")
     assert all(s["state"] in hw.LABELS and s["name"] and s["when"] and s["group"] for s in sets)
     # financial statements: the evening look is what must be regular (most evenings it asks nothing)
     assert (by["financials"]["state"], by["financials"]["newest"], by["financials"]["note"]) == (hw.OK, "2026-09", "son bakış: 04.12 22:20")
@@ -173,7 +174,7 @@ def test_a_run_leaves_one_compact_object_and_no_data_version(tmp_path, monkeypat
                                           '{"ok": true, "skipped": "every following portfolio is at the basket of 2026-11-26"}}', encoding="utf-8")
     settings = Settings()
     out = hw.run(settings, at(FRI, 22, 5))
-    assert out["ok"] is True and out["sets"] == 23 and out["late"] >= 1 and "takas" in out["late_sets"]
+    assert out["ok"] is True and out["sets"] == 24 and out["late"] >= 1 and "takas" in out["late_sets"]
     text = db.db.execute("SELECT v FROM app_settings WHERE k = 'host_status'").fetchone()[0]
     st = json.loads(text)
     assert len(text.encode()) < 12_000 and ": " not in text[:40]                            # compact: it is read on every visit of the system page

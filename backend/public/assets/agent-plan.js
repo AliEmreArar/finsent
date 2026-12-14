@@ -32,7 +32,7 @@
 
   const MARKET = { bist: 'Borsa İstanbul', crypto: 'Kripto', us: 'ABD hisseleri' };
   const KIND = { paper_create: 'Yeni sanal portföy', paper_orders: 'Sanal portföy emirleri', paper_manage: 'Sanal portföy', alerts: 'Alarmlar' };
-  const PAGES = ['piyasa', 'hisse', 'cift', 'bildirimler', 'sinyaller', 'model', 'takas', 'akd', 'fonlar', 'madenler', 'tarama', 'strateji', 'stratejiler', 'portfoy', 'analiz'];
+  const PAGES = ['piyasa', 'hisse', 'cift', 'bildirimler', 'sinyaller', 'model', 'takas', 'akd', 'fonlar', 'viop', 'madenler', 'tarama', 'strateji', 'stratejiler', 'portfoy', 'analiz'];
 
   /** A plan as the panel keeps it: the plan, where it stands, and what applying it gave. */
   function record(plan, session) {

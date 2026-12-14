@@ -249,6 +249,11 @@ def test_the_warm_up_stops_when_going_on_cannot_help():
     assert "five addresses failed" in out["stopped"] and len(out["failed"]) == 5
     moved, _ = _poster([(302, None)])
     assert "FINSENT_CLOUD_URL" in cloud.warm_paths("https://c.example.com", "k", ["/api/a"], moved, lambda s: None)["stopped"]
+    # a 404 once addresses were kept: the copy runs code from before that one address (/api/viop before its deploy)
+    newer, calls = _poster([(200, {"kept": "stored"}), (200, {"kept": "already"}), (404, {"error": "not found"})])
+    out = cloud.warm_paths("https://c.example.com", "k", ["/api/a", "/api/b", "/api/viop", "/api/d"], newer, lambda s: None)
+    assert (out["stored"], out["already"], len(calls)) == (2, 1, 4) and "stopped" not in out
+    assert out["failed"] == {"/api/viop": "HTTP 404: the copy does not serve this address yet; deploy the backend"}
 
 
 def test_every_warmed_address_is_one_the_app_keeps():
@@ -260,6 +265,7 @@ def test_every_warmed_address_is_one_the_app_keeps():
     routes = (Path(__file__).resolve().parents[2] / "backend" / "src" / "Routes.php").read_text(encoding="utf-8")
     shared = [re.compile("^" + re.sub(r"\\\{\w+\\\}", "[^/]+", re.escape(m)) + "$") for m in re.findall(r"\$router->shared\('([^']+)'", routes)]
     assert len(shared) >= 30 and len(set(cloud.WARM)) == len(cloud.WARM) >= 20
+    assert cloud.WARM[-1] == "/api/viop"                                                         # last: a copy without it answers 404 after the others
     for address in cloud.WARM:
         path, _, query = address.partition("?")
         assert re.fullmatch(r"/api/[A-Za-z0-9_./%?&=,+:-]{1,300}", address), address          # Cache::warmPath's own test

@@ -57,7 +57,8 @@ def test_a_job_whose_module_is_missing_fails_alone_and_says_which_file(monkeypat
 
 def test_every_module_job_is_a_job_with_a_line_in_the_wrapper_and_the_crontab():
     assert set(host.MODULE_JOBS) <= set(host.JOBS)
-    assert set(host.MODULE_JOBS) == {"research", "research-weekly", "gold", "funds-returns", "funds-reports", "financials", "x-now", "follow", "bots", "watch"}
+    assert set(host.MODULE_JOBS) == {"research", "research-weekly", "gold", "funds-returns", "funds-reports", "financials", "viop", "x-now", "follow",
+                                     "bots", "watch"}
     wrapper = (SERVER / "finsent-job.sh").read_text(encoding="utf-8")
     table = dict(re.findall(r'^\s+([a-z|-]+)\)\s+LOCKS="([a-z ]*)";', wrapper, re.M))
     locks = {job: spec.split() for names, spec in table.items() for job in names.split("|")}
@@ -67,12 +68,14 @@ def test_every_module_job_is_a_job_with_a_line_in_the_wrapper_and_the_crontab():
         assert names == sorted(names, key=order.index), job
     assert locks["research"] == ["models"] and locks["funds-returns"] == ["tefas"] and locks["funds-reports"] == ["kap", "feed"]
     assert locks["x-now"] == locks["follow"] == locks["bots"] == locks["watch"] == locks["financials"] == []     # financials: nobody else asks its sources
+    assert locks["viop"] == ["yahoo"]                                                         # BIST 30's close; given back after the one request
     limits = {job: int(limit) for names, limit in re.findall(r'^\s+([a-z|-]+)\)\s+LOCKS=.*?LIMIT=(\d+)', wrapper, re.M) for job in names.split("|")}
     assert (limits["research"], limits["research-weekly"], limits["gold"], limits["funds-returns"], limits["funds-reports"], limits["x-now"],
-            limits["follow"], limits["bots"], limits["watch"], limits["financials"]) == (1800, 3600, 900, 600, 9000, 900, 900, 1800, 60, 3600)
+            limits["follow"], limits["bots"], limits["watch"], limits["financials"], limits["viop"]) == (1800, 3600, 900, 600, 9000, 900, 900, 1800, 60, 3600,
+                                                                                                         1800)
     # held back on the local target: what costs money or asks a feed; the free ones run there too
     gate = re.search(r'if \[ "\$FINSENT_TARGET" != "cloud" \].*?\n\s+([a-z|-]+)\)\n', wrapper, re.S).group(1).split("|")
-    assert set(gate) == {"kap-now", "evening", "morning", "x-now", "funds-returns", "funds-reports", "financials", "follow", "bots"}
+    assert set(gate) == {"kap-now", "evening", "morning", "x-now", "funds-returns", "funds-reports", "financials", "viop", "follow", "bots"}
     # a job that is fed by another waits for it, and only for jobs that exist
     after = {job: names.split() for job, names in re.findall(r'^\s+([a-z-]+)\)\s+LOCKS=.*?AFTER="([a-z -]*)"', wrapper, re.M)}
     assert after["research"] == ["daily-bist"] and "research" in after["evening"] and set(sum(after.values(), [])) <= set(host.JOBS)
@@ -99,6 +102,7 @@ def test_the_crontab_holds_the_whole_schedule():
     assert at("funds-reports") == [("30", "0", "*", "*", "2-6")] and at("x-now") == [("45", "12", "*", "*", "1-5")]
     assert at("follow") == [("15", "20", "*", "*", "1-5")] and at("watch") == [("5", "*", "*", "*", "*")]
     assert at("financials") == [("20", "22", "*", "*", "*")]                                  # every evening: companies file at weekends too
+    assert at("viop") == [("25", "20", "*", "*", "1-5")] and at("viop", ["--if-not-done"]) == [("55", "21", "*", "*", "1-5")]   # the bulletin at 20:00
     assert at("evening") == [("10", "19", "*", "*", "1-5")] and at("evening", ["--if-not-done"]) == [("30", "21", "*", "*", "1-5")]
     assert at("kap-now") == [("*/15", "7-23", "*", "*", "*"), ("10", "0-6", "*", "*", "*")]   # every day of the week; hourly at night
     assert ("0,15,30,45", "18", "*", "*", "1-5") in at("live-bist")                          # 18:45: the closing price for certain

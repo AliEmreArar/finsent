@@ -68,7 +68,10 @@ X_LISTS = {"social_trending", "social_spend"}
 # empty (schema.sql makes them) or holds an older copy, and a push sends a table without parts whole:
 # it would empty them there. Never sent.
 FINANCIALS = {"financial_periods", "financial_lines", "financial_summary"}
-SKIP = snapshot.PERSONAL | {STATE, CACHE, LIVE} | X_LISTS | FINANCIALS
+# VİOP futures and options (viop.py): only the always-on host's store holds them and it writes them straight into the
+# database it serves; another machine's copy is empty or older, and a push sends a table without parts whole. Never sent.
+VIOP = {"viop_futures", "viop_options", "viop_assets"}
+SKIP = snapshot.PERSONAL | {STATE, CACHE, LIVE} | X_LISTS | FINANCIALS | VIOP
 BATCH = 500
 # A few values in the cloud database's app_settings that the copy and this module leave for each other.
 SETTINGS = "app_settings"
@@ -95,6 +98,7 @@ WARM = (
     "/api/world/crypto", "/api/world/us", "/api/world-scan", "/api/symbols?market=crypto", "/api/symbols?market=us",
     "/api/market/XU100?range=1y&interval=1d", "/api/market/BTCUSDT?range=1m", "/api/market/SPX?range=1m",           # the benchmarks
     "/api/gold-analysis", "/api/metals", "/api/pipeline",
+    "/api/viop",                    # last: a copy that does not serve it yet answers 404 (that address's failure, after the others)
 )
 WARM_MINUTES = 30                      # how long a warm-up's key is good for
 WAKE_TRIES = 8                         # a sleeping free host needs about a minute: asked again this many times, WAKE_WAIT apart
@@ -396,7 +400,8 @@ def warm_paths(url: str, key: str, paths, post=_post, wait=time.sleep) -> dict:
     """Asks the copy at ``url`` to compute and keep each of ``paths`` (POST /api/warm, one address a
     call, with the key this machine left in the copy's database). The host may be asleep: until it
     has answered once, "no answer" and "not ready" are asked again. Stops early, saying why, when
-    going on cannot help: the copy runs code from before answers were kept, or refuses the key."""
+    going on cannot help: the copy runs code from before answers were kept, or refuses the key. A
+    404 after addresses were kept is that address alone (code deployed before it): noted, and on."""
     out: dict = {"url": url, "stored": 0, "already": 0, "failed": {}, "ms": {}}
     headers = {"X-FinSent-Warm": key, "User-Agent": USER_AGENT, "Accept": "application/json"}
     started, awake = time.monotonic(), False
@@ -419,7 +424,7 @@ def warm_paths(url: str, key: str, paths, post=_post, wait=time.sleep) -> dict:
             out["stopped"] = f"the copy did not answer (asleep, deploying or down): asked {tries} times. `finsent cloud-warm` tries again."
             break
         awake = True
-        if status in (404, 405):
+        if status in (404, 405) and not (out["stored"] or out["already"]):
             out["stopped"] = "the copy does not know /api/warm: it runs code from before answers were kept. Deploy the new code, then `finsent cloud-warm`."
             break
         if status in (401, 403):
@@ -428,7 +433,10 @@ def warm_paths(url: str, key: str, paths, post=_post, wait=time.sleep) -> dict:
         if status == 429 or 300 <= status < 400:
             out["stopped"] = f"the host answered {status}: " + ("slow down" if status == 429 else "the address moved; name the final one in FINSENT_CLOUD_URL")
             break
-        out["failed"][path] = (body or {}).get("error") or ("no answer" if status == 0 else f"HTTP {status}")
+        if status in (404, 405):               # /api/warm answered before: it is this address the copy's code does not have yet
+            out["failed"][path] = f"HTTP {status}: the copy does not serve this address yet; deploy the backend"
+        else:
+            out["failed"][path] = (body or {}).get("error") or ("no answer" if status == 0 else f"HTTP {status}")
         if status == 409 or len(out["failed"]) >= 5:
             out["stopped"] = "the copy has no data version" if status == 409 else "five addresses failed: something is wrong with the copy, see its log"
             break

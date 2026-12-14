@@ -396,7 +396,7 @@ def approval_checks() -> None:
     stranger, ayse, mehmet, boss, thief = Browser(), Browser(), Browser(), Browser(), Browser()
 
     # --- a stranger gets the door and nothing else
-    for path in ("/api/health", "/api/me", "/api/overview", "/api/paper", "/api/access", "/api/users", "/api/live", "/api/metals", "/api/host-status"):
+    for path in ("/api/health", "/api/me", "/api/overview", "/api/paper", "/api/access", "/api/users", "/api/live", "/api/metals", "/api/host-status", "/api/viop"):
         s, _ = stranger.call("GET", path)
         check(f"stranger: GET {path} is refused", s == 401, s)
     s, _ = stranger.call("POST", "/api/agent/plan", {"tool": "propose_alerts", "args": {"alerts": [{"symbol": "THYAO", "kind": "rsi_above", "value": 70}]}})
@@ -566,7 +566,7 @@ def approval_checks() -> None:
 
 def run_checks(ayse: str, mehmet: str, owner: str, bad: dict[str, str]) -> None:
     # --- nothing without a valid token
-    for path in ("/api/health", "/api/me", "/api/overview", "/api/paper", "/api/takas", "/api/strategies", "/api/live", "/api/metals", "/api/host-status"):
+    for path in ("/api/health", "/api/me", "/api/overview", "/api/paper", "/api/takas", "/api/strategies", "/api/live", "/api/metals", "/api/host-status", "/api/viop"):
         s, _ = call("GET", path)
         check(f"no token: GET {path} is refused", s == 401, s)
     s, _ = call("POST", "/api/agent", body={"message": "merhaba"})

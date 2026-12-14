@@ -30,7 +30,7 @@ const MARKETS = {
   crypto: { name: 'Kripto', long: 'Kripto paralar', currency: 'USD', benchmark: 'BTCUSDT', benchName: 'Bitcoin', asset: 'Coin', search: 'Coin, hisse, altın ara… (BTC, ETH, altın)', pair: 'ETHUSDT/BTCUSDT' },
   us: { name: 'ABD', long: 'ABD hisseleri', currency: 'USD', benchmark: 'SPX', benchName: 'S&P 500', asset: 'Hisse', search: 'Hisse, coin, altın ara… (AAPL, NVDA, dolar)', pair: 'AAPL/MSFT' },
 };
-const BIST_ONLY = new Set(['bildirimler', 'sinyaller', 'model', 'takas', 'akd', 'fonlar']);
+const BIST_ONLY = new Set(['bildirimler', 'sinyaller', 'model', 'takas', 'akd', 'fonlar', 'viop']);
 let MARKET = (() => { try { const m = localStorage.getItem('finsent.market'); return MARKETS[m] ? m : 'bist'; } catch { return 'bist'; } })();
 // decimals a price needs: 2 from one upwards, four significant digits below (a coin can cost a millionth of a dollar)
 const pxDec = (p) => { const a = Math.abs(Number(p)); return !isFinite(a) || a === 0 || a >= 1 ? 2 : Math.min(12, 3 - Math.floor(Math.log10(a))); };
@@ -747,6 +747,7 @@ async function pageStock(v, sym) {
         <span class="hint">${GOLD_FC.has(sym) ? 'Oynaklık modeli · 2012–2026 ileri yürüyen testte kalibre' : ''}</span></div><div id="gfc">${skel(GOLD_FC.has(sym) ? 220 : 60)}</div></div>`);
       renderGoldForecast(sym, m.to, m.stats?.close);
     }
+    window.loadViop?.(sym);
     renderGold(sym);
     return;
   }
@@ -754,6 +755,7 @@ async function pageStock(v, sym) {
   window.loadModelRank?.(sym);
   window.loadTakas?.(sym);
   window.loadAkd?.(sym);
+  window.loadViop?.(sym);
   window.loadFundHolders?.(sym);
   window.loadFinancials?.(sym);
   loadNewsAlert(sym);
@@ -1853,6 +1855,10 @@ const SEARCH_PAGES = [
   { href: '#/portfoy', title: 'Sanal portföy', keys: 'portfoy portfolyo sanal portfoy cuzdan' },
   { href: '#/analiz', title: 'Analiz', keys: 'analiz metin duygu' },
   { href: '#/sistem', title: 'Sistem', keys: 'sistem veri kalitesi paylasim' },
+  { href: '#/viop', title: 'VİOP: vadeli işlemler', keys: 'viop vadeli vadeli islem kontrat turev futures' },
+  { href: '#/viop/opsiyon', title: 'VİOP opsiyonları', keys: 'opsiyon opsiyonlar' },
+  { href: '#/viop/XU030', title: 'BIST 30 vadeli (VİOP)', keys: 'xu030 bist30 bist 30 vadeli' },
+  { href: '#/viop/USDTRY', title: 'Dolar/TL vadeli (VİOP)', keys: 'dolar vadeli usdtry vadeli' },
 ];
 // How well a row answers the folded query: 0 the symbol itself, 1 one of its names, 2 the symbol's
 // start, 3 a name's start, 4 a word of the title's start, 5 inside the title; -1 not at all.
@@ -2031,6 +2037,7 @@ const ROUTES = { piyasa: pageMarket, hisse: pageStock, cift: (v, a) => pagePair(
   strateji: (v, a) => window.pageLab(v, a), stratejiler: (v) => window.pageStrategies(v),
   portfoy: (v, a) => window.pagePaper(v, a),
   model: (v) => window.pageModel(v), takas: (v, a) => window.pageTakas(v, a), akd: (v, a) => window.pageAkd(v, a), fonlar: (v, a) => window.pageFunds(v, a),
+  viop: (v, a) => window.pageViop(v, a),
   madenler: (v) => window.pageMetals(v),
   binance: (v) => window.pageBinance(v),
   tarama: (v) => window.pageScan(v) };

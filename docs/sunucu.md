@@ -4,6 +4,8 @@
 > `live.py` (gecikmeli canlı fiyat), `daily.py` (bitmiş günlük çubuklar). Kararların gerekçesi
 > ve neyin denendiği: [AGENT_HANDOFF.md](../AGENT_HANDOFF.md) §30. Kopyanın kendisi (Render +
 > TiDB Cloud, giriş, saklanan cevaplar): [paylasim.md](paylasim.md).
+> 2026-12-14: VİOP işi (`viop`; `host_viop.py`, `viop.py`) eklendi; gerekçesi ve ayrıntısı AGENT_HANDOFF.md §35,
+> devreye alma sırası aşağıda ("VİOP'u devreye alma").
 >
 > Bu belge yazıldığında işler yalnızca **yerel geliştirme veritabanına** karşı çalıştırıldı.
 > Bulut veritabanına (TiDB Cloud) hiçbir şey yazılmadı, crontab kurulmadı; aşağıdaki "bulut"
@@ -76,7 +78,7 @@ scripts/server/install-cron.sh --uninstall
 ```
 
 Yalnızca iki işaret satırı arasındaki bloğu yazar; crontab'daki başka satırlara dokunmaz. Depo
-güncellenip `scripts/server/crontab.txt` değiştiğinde yeniden çalıştırılır (şu an 29 satır).
+güncellenip `scripts/server/crontab.txt` değiştiğinde yeniden çalıştırılır (şu an 32 satır).
 
 **4. Dosya izinleri ve saat.** `.env` ve `grok` dosyaları bu makinenin başka hesaplarınca
 okunabiliyorsa kurulum betiği uyarır: `chmod 600 .env grok` (Docker kurulumunu aynı klasörden
@@ -126,6 +128,7 @@ Saatler İstanbul saatidir. Her iş `scripts/server/finsent-job.sh <iş>` ile ç
 | `research` | Hafta içi 18:58 (ikinci deneme 20:50) | Yön tahmini ve fiyat aralıkları, model sepeti ve sıralama; 30 günden eski tahminleri siler | Borç bırakır |
 | `evening` | Hafta içi 19:10 (ikinci deneme 21:30) | Günün tam KAP geçişi, formasyonlar, aracı kurum dağılımı, X (keşif + ilk 5 hisseyi okuma), günün özeti | Bir sürüm (bekleyenler dahil), ardından ısıtma |
 | `follow` | Hafta içi 20:15 | Model sepetini izleyen sanal portföyleri kopyada sepete getirir (tek kullanımlık anahtarla) | Yok |
+| `viop` | Hafta içi 20:25 (ikinci deneme 21:55) | Borsa İstanbul VİOP bülteni; vadeli, opsiyon, dayanak özetleri. Günün dosyası (20:05'ten sonra), son 10 günün eksik seansları ve geçmişten en çok 20 seans, 3 sn arayla; BIST 30 spotu için tek Yahoo isteği. Resmî tatilde istek atmaz | Yeni seans yazıldıysa bir sürüm (bekleyenler dahil) ve ısıtma; yalnız geçmiş yazıldıysa borç bırakır |
 | `bots` | Her gün 03:50, 10:50 | Binance botları: kopyadan işleri alır, stratejileri ağsız, sırsız ve dosya erişimsiz bir korumalı alanda (`unshare --net` + Node `--permission`) çalıştırır, yalnızca hedef ağırlıkları kopyaya geri verir; emirleri kopya verir | Yok |
 | `bots-live` | Her dakika başlatılır, durdurulana kadar çalışır | Canlı botlar (1 saniyeden 4 saate mumlar, Grok'un karar verdiği yapay zekâ botları): Binance'in herkese açık mumlarını websocket'ten izler, her kapanan mumda stratejiyi bot başına ayrı, kalıcı bir korumalı süreçte (`runner.js --serve`) ya da Grok'la değerlendirir; ağırlıklar değişince kopyaya gönderir, emirleri kopya verir. Ayrıntı ve durdurma aşağıda | Yok |
 | `financials` | Her gün 22:20 | Mali tablolar: son on günde KAP'a finansal rapor veren şirketler (`kap-now`'un yazdığı bildirimlerden okunur, KAP'a ayrıca gidilmez), son tarihi geçmiş çeyreği eksik olanlar, yeni şirketler ve son beş yılın eksik çeyrekleri; İş Yatırım'a 3 sn arayla en çok 300 istek, ardından sırası gelen en çok 40 ABD şirketi (SEC). Dönem dışında çoğu akşam hiç istek atmaz | Borç bırakır |
@@ -139,9 +142,13 @@ Saatler İstanbul saatidir. Her iş `scripts/server/finsent-job.sh <iş>` ile ç
 | `bootstrap` | Elle | İlk hazırlık: tablolar, KAP dizini, yazar işareti | – |
 
 "Borç bırakır": iş kendi veri sürümünü bırakmaz, `host.mark_pending` ile bir sürüm borcu yazar;
-bir sonraki `evening`, `morning` ya da `daily-world` hepsi için **tek** sürüm bırakıp kopyayı ısıtır.
+bir sonraki `evening`, `viop` (yeni seans yazdıysa), `morning` ya da `daily-world` hepsi için **tek**
+sürüm bırakıp kopyayı ısıtır; `daily-bist`'in yeni günle bıraktığı sürüm de bekleyenleri kapsar (ısıtmaz).
+Veri sürümünü yalnızca bu beş iş bırakır: `daily-bist`, `evening`, `viop`, `daily-world`, `morning`.
 Böylece bir hafta içi günü birkaç sürümle geçer (her sürüm saklanan cevapları boşaltır ve TiDB
-istek birimi harcar).
+istek birimi harcar). `viop`'un sürümü akşamınkinden sonradır (bülten 20:00 civarı çıkar): o günün
+seansı gece 03:25'i beklemeden 20:26 civarı görünür. `.env`'de `FINSENT_VIOP_ANNOUNCE=0` bu sürümü de
+borca çevirir.
 
 Bilmen gerekenler:
 
@@ -163,11 +170,18 @@ Bilmen gerekenler:
 - **Aynı iş iki kez başlamaz; aynı kaynağa iki iş birden gitmez.** İş başına bir kilit, kaynak
   başına (Yahoo, Binance, KAP, takas servisi) ortak bir kilit vardır. Her işin bir süre sınırı
   vardır (canlı fiyatlar 2–5 dakika, `kap-now` 14 dakika, `daily-bist` 30 dakika, `daily-world`
-  60 dakika, `financials` 60 dakika, `evening` 90 dakika, `morning` 120 dakika).
+  60 dakika, `financials` 60 dakika, `viop` 30 dakika, `evening` 90 dakika, `morning` 120 dakika).
 - **Bulut dosyası yokken** (hedef yerel veritabanı) cron'dan yalnızca ücretsiz işler çalışır
   (`live-*`, `daily-*`, `research`, `research-weekly`, `gold`, `watch`); `kap-now`, `evening`,
-  `morning`, `x-now`, `funds-*`, `financials`, `follow` ve `bots` "atlandı" yazıp çıkar. `.env`'de
+  `morning`, `x-now`, `funds-*`, `financials`, `viop`, `follow` ve `bots` "atlandı" yazıp çıkar. `.env`'de
   `FINSENT_LOCAL_ALL_JOBS=1` hepsini çalıştırır.
+- **VİOP (`viop`).** Borsa İstanbul'un vadeli işlem ve opsiyon bülteni akşam 20:00 civarı çıkar; iş
+  20:25'te günün dosyasını, son 10 takvim gününde depoda olmayan seansları (bu sayı
+  `FINSENT_VIOP_HISTORY_DAYS`'e bağlı değildir) ve geçmişten en çok `FINSENT_VIOP_HISTORY_DAYS` (20) seansı ister,
+  hepsi 3 sn arayla, her güne bir istek. Ham dosyalar `~/finsent-data/market/viop.db`'de kalır; tutulan gün bir
+  daha istenmez. Yahoo kilidini yalnızca BIST 30 kapanışının tek isteği boyunca tutar, sonra bırakır (canlı fiyat
+  işleri beklemez). Dosya henüz yoksa 21:55'te yeniden sorar; kaynak 403 / 418 / 429 derse durur, ikinci deneme
+  koşmaz ve 7 gün boyunca yalnızca günün dosyasını ister. Geçmişi elle doldurmak: aşağıda "VİOP'u devreye alma".
 - **Canlı botlar (`bots-live`).** Bir iş değil, sürekli çalışan bir süreçtir (`pipeline/finsent/host_live.py`).
   Cron her dakika başlatmayı dener; çalışırken bu sessizce hiçbir şey yapmaz (tek kopya), çökerse ya da makine
   yeniden açılırsa en çok bir dakikada geri gelir. Süre sınırı yoktur; kendi kaydını 4 MB'ta döndürür
@@ -213,6 +227,38 @@ raporlarının bir kısmı 2026-12-06'da bu sunucunun depolarına indirildi; kal
 `funds-reports` tamamlar. Masaüstündeki `funds.db`, `akd.db`, `takas.db` dosyalarını buraya kopyalamak
 artık gerekmiyor; kopyalanırsa daha eski aylar da buradan yeniden kurulabilir.
 
+## VİOP'u devreye alma (bir kez)
+
+Önce sahibin onayı: Borsa İstanbul'un sitesi verinin kopyalanmasını ve saklanmasını yasaklıyor, gün sonu
+VİOP verisi lisanslı bir ürün ([veri_kaynaklari.md](veri_kaynaklari.md)). Sıra önemlidir: kopya `/api/viop`'u
+tanımadan ısıtılırsa o adres başarısız sayılır, tablolar boşken açılırsa "henüz yüklenmedi" cevabı bir sonraki
+veri sürümüne kadar saklanır; 5. adımın bıraktığı sürüm ikisini de düzeltir.
+
+1. **Değişikliği `main`'e al.** Render PHP ve JS'yi kendisi kurar.
+2. **Render'ın `/api/viop`'u sunmasını bekle.** Giriş yapmış bir tarayıcıda kopyanın adresine `/api/viop` ekle:
+   `{"ready":false}` (ya da veri) yeni kod demektir, `{"error":"not found"}` henüz değil. Ya da bu sunucuda
+   `bash -c '. scripts/server/env.sh && cd pipeline && "$FINSENT_PY" -m finsent.cli cloud-warm'`: çıktıda
+   `failed` altında `/api/viop` için "HTTP 404: the copy does not serve this address yet" varsa bekle.
+3. **Bu sunucudaki ana çalışma kopyasını güncelle:**
+
+   ```bash
+   cd ~/Desktop/ali/finsent && git pull
+   ```
+
+4. **Zamanlayıcıyı yenile:** `scripts/server/install-cron.sh` (önce `--print` ile bakılabilir; 32 satır, ikisi
+   `viop`).
+5. **Geçmişi bir kez doldur**, 20:00–22:30 dışında (o saatlerde `viop` işi depoyu kilitler). Yaklaşık 505 istek,
+   3 sn arayla 26 dakika civarı, ardından sunucu veritabanına yükleme (birkaç dakika):
+
+   ```bash
+   cd ~/Desktop/ali/finsent && bash -c '. scripts/server/env.sh && cd pipeline && "$FINSENT_PY" -m finsent.cli viop-backfill --load'
+   bash -c '. scripts/server/env.sh && cd pipeline && "$FINSENT_PY" -m finsent.cli viop-status'
+   ```
+
+   Bitince kendi veri sürümünü bırakır ve kopyayı ısıtır. Kesilirse aynı komut kaldığı yerden sürer (tutulan
+   gün bir daha istenmez); `--load`'a varmadan kesildiyse sonraki `viop` işi ya da `viop-load` tutulan bütün
+   günleri tek geçişte yazar. Bu adım atlanırsa iş geçmişi her akşam 20 seansla, yaklaşık 25 iş gününde doldurur.
+
 ## Sorun giderme
 
 | Belirti | Bak / yap |
@@ -223,6 +269,9 @@ artık gerekmiyor; kopyalanırsa daha eski aylar da buradan yeniden kurulabilir.
 | "N hisse alınamadı, yeniden sorulacak" | Kendiliğinden yeniden sorulur (20:40 denemesi ve ertesi gün) |
 | Kaynak "yavaşla" dedi (HTTP 418 / 429) | O koşu o kaynakta durur ve yeniden denemez; kural gereği beklenir |
 | Takas servisi `needLicence` dedi | İş durur, başka yoldan denenmez (kural) |
+| `viop`: "bülten henüz yayımlanmadı, yeniden sorulacak" | Borsa İstanbul dosyayı geç yayımladı; 21:55 denemesi, olmazsa ertesi akşam yeniden sorar |
+| `viop`: "kaynak durdurdu" (HTTP 403 / 418 / 429) | İkinci deneme koşmaz; 7 gün boyunca yalnızca günün dosyası istenir (`viop-status` → `refused_at`). Tekrarlıyorsa sahibe sor (kullanım koşulu); işi durdurmak için `crontab.txt`'teki iki `viop` satırı çıkarılıp `install-cron.sh` yeniden çalıştırılır |
+| `viop`: "bülten biçimi tanınmadı: …" | Dosya depoda tutuldu ama ayrıştırıcı okuyamadı (biçim değişti). Sayfa son iyi seansta kalır. `viop.py` düzeltilir, sonra `finsent viop-load --all` |
 | Bağlantı hatası 2013 "Lost connection" | TiDB boşta kalan bağlantıyı 340 saniyede, 30 dakikayı aşanı da kesebilir; TLS bağlantısı üç kez denenir. Tekrarlıyorsa TiDB panelinde kotaya bak |
 | Kopya eski veriyi gösteriyor | `durum.sh` "Veri sürümü" satırı değişti mi? Değiştiyse sayfa yeni cevabı ilk açılışta hesaplar; beklemeden hazırlatmak için `finsent cloud-warm` (bu sunucuda `env.sh` okunmuş kabukta ya da masaüstünde; gönderim değildir, yalnızca kopyaya sayfalarını hesaplatır) |
 | Masaüstünde `cloud_push` kırmızı, mesajda "held back" | Masaüstünün veritabanı, daha önce gönderdiğinden belirgin biçimde az satır tutuyor (bir ayın %80'inden azı ya da hiç). Masaüstü eksikse önce onu tamamla; masaüstü doğruysa `finsent cloud-push --allow-drop` (yok olan parçalar) ya da `--force` (küçülen parçalar) |
@@ -255,9 +304,10 @@ bağlantı kabul etmez).** Bu sunucunun gerçek tüketimi **ölçülmedi**: TiDB
 - **Her yeni veri sürümü** kopyanın sakladığı cevapları boşaltır; sayfalar bir sonraki açılışta
   (ya da ısıtmada) yeniden hesaplanır. Bütün sayfaların bir kez yeniden hesaplanması yaklaşık
   70 bin birim **tahmin edildi** (ölçüm değil).
-- Bir işlem gününde sürüm sayısı: `kap-now` en çok saatte bir (seans içinde yaklaşık 10, gece
-  bakışlarıyla 3 daha), `daily-bist`, `evening`, `daily-world`, `daily-instrument`, `morning`.
-  Isıtma: `evening`, yeni gün geldiğinde `daily-world`, `morning`.
+- Bir işlem gününde sürüm bırakan işler: `daily-bist` (yeni gün eklediyse), `evening`, `viop` (yeni
+  seans yazdıysa), `daily-world` ve `morning`; gerisi borç bırakır (yukarıda). Isıtma: `evening`,
+  `viop`, `morning` ve yeni gün ya da borç varsa `daily-world`. `viop` her işlem akşamına bir sürüm
+  daha ekler (yaklaşık 70 bin birim, tahmin); yüksek çıkarsa `FINSENT_VIOP_ANNOUNCE=0`.
 - Canlı fiyat işlerinin (15 dakikada bir 624 + 503 + 150 + 11 satır) birim tüketimi bilinmiyor.
 
 Yapılacak: zamanlayıcı kurulduktan sonraki **ilk tam işlem gününün** tüketimini TiDB panelinden
@@ -286,6 +336,12 @@ Hepsi `.env`'de, hepsinin çalışan bir varsayılanı var (`.env.example` açı
 | `FINSENT_FINANCIALS_MINUTES` | `40` | `financials` işinin kaç dakika istek atacağı: İş Yatırım bitimden on dakika önce, SEC bitimde durur; sonrası sunucu veritabanına yüklemedir (işin sınırı 60 dakika) |
 | `FINSENT_FINANCIALS_USER_AGENT` | `finsent/1.0 (personal research project)` | İş Yatırım'a giden isteklerin tarayıcı adı; genel bir ad, kişisel bilgi yok |
 | `FINSENT_SEC_USER_AGENT` | `finsent/1.0 (personal research project)` | SEC bir gün genel adı reddederse buraya bir iletişim adresi eklenebilir (SEC'in adil kullanım kuralı bunu ister); varsayılan kişisel bilgi göndermez |
+| `FINSENT_VIOP_DB` | `~/finsent-data/market/viop.db` | VİOP bülten dosyalarının yerel deposu; bu sunucuda `env.sh` belirler (`.env`'deki değer geçmez) |
+| `FINSENT_VIOP_INTERVAL_S` | `3` | Borsa İstanbul'a iki istek arasındaki saniye; 2'nin altına inmez |
+| `FINSENT_VIOP_HISTORY_DAYS` | `20` | `viop` işinin bir akşamda geçmişten en çok kaç eski seans isteyeceği (iki yıl dolunca istek kalmaz). Son 10 günün eksik seansları bu sınırın dışındadır |
+| `FINSENT_VIOP_SINCE` | boş | Deponun tutacağı ilk seans (YYYY-AA-GG); boşsa iki yıl geri, hiçbir zaman 2021-01-04'ten önce değil |
+| `FINSENT_VIOP_ANNOUNCE` | `1` | `0`: yeni seans kendi veri sürümünü bırakmaz, borç bırakır (gece 03:20'deki `daily-world` ya da sürüm bırakan sonraki iş yayımlar); istek birimini azaltma kolu |
+| `FINSENT_VIOP_USER_AGENT` | `finsent/1.0 (personal research project)` | Borsa İstanbul'a giden isteklerin tarayıcı adı; genel bir ad, kişisel bilgi yok |
 
 `.env` düz metin olarak (ANAHTAR=DEĞER) okunur, kabuk kodu olarak çalıştırılmaz; değerin
 çevresindeki tırnaklar atılır. `MYSQL_HOST`, `MYSQL_TLS`, `FINSENT_LAKE_DIR`, `FINSENT_TARGET` gibi

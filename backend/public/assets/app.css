@@ -907,3 +907,56 @@ table.tbl.flat td.wrap { white-space: normal; min-width: 160px; }
 .bn-ticks .tbl { margin-top: 6px; }
 .bn-ticks .tbl td, .bn-ticks .tbl th { padding: 3px 6px; }
 #bn-fee { margin: 0; font-size: 12px; }
+
+/* VİOP (viop.js) */
+@container view (max-width: 620px) { .vp-wide { display: none; } }
+.vp-dim td { color: var(--muted); }
+.vp-chain th, .vp-chain td { text-align: right; }
+.vp-chain td.vp-k, .vp-chain th.vp-k { text-align: center; font-weight: 600; color: var(--text); border-left: 1px solid var(--line); border-right: 1px solid var(--line); }
+.vp-chain .sharebar { justify-content: flex-end; }
+/* the chain's ladder scrolls in its own box; both head rows stay in sight (the first is one line high) */
+.vp-chain-wrap { max-height: min(72vh, 640px); overflow: auto; }
+.vp-chain thead th { position: sticky; z-index: 1; background: var(--panel); box-shadow: inset 0 -1px 0 var(--line); }
+.vp-chain thead tr:first-child th { top: 0; height: 34px; }
+.vp-chain thead tr + tr th { top: 34px; }
+/* the option chain's side headings span three columns, two on a narrow page where the settlement column leaves */
+.vp-narrow { display: none; }
+@container view (max-width: 620px) { .vp-narrow { display: table-cell; } table.tbl.vp-chain th, table.tbl.vp-chain td { padding-left: 5px; padding-right: 5px; } .vp-chain .sharebar span { margin-left: 5px; } }
+/* a chain bar is a share (--w, 0 to 1) of 60 % of its cell, 22 % on a narrow page, so the bar and its number fit side by side;
+   it shrinks rather than spill over the number or the next column. A flexible series' pill is a small ring on a narrow page
+   (the chain's note says so there, .vp-narrow-t). */
+.vp-chain .sharebar i { width: calc(var(--w, 0) * 60%); flex: 0 1 auto; }
+.vp-chain .pill.vp-flex { font-size: 10.5px; padding: 0 6px; margin-right: 6px; }
+.vp-narrow-t { display: none; }
+@container view (max-width: 620px) {
+  .vp-chain .sharebar i { width: calc(var(--w, 0) * 22%); }
+  .vp-chain .pill.vp-flex { font-size: 0; gap: 0; width: 7px; height: 7px; padding: 0; margin-right: 5px; border-color: var(--text-2); vertical-align: middle; }
+  .vp-narrow-t { display: inline; }
+}
+/* the narrowest phones (a 360 px screen): the chain's and the options table's cells come closer still */
+@container view (max-width: 360px) {
+  table.tbl.vp-chain th, table.tbl.vp-chain td { padding-left: 3px; padding-right: 3px; }
+  #vp-opts table.tbl th, #vp-opts table.tbl td { padding-left: 6px; padding-right: 6px; }
+}
+/* a sortable head stays on one line; on a narrow page it may take two, so the open-interest columns fit */
+th.vp-sh { white-space: nowrap; }
+@container view (max-width: 620px) { th.vp-sh { white-space: normal; } }
+table.tbl.vp-chain th { text-align: right; }            /* over table.tbl th's left */
+table.tbl.vp-chain th.vp-k { text-align: center; }
+.vp-chain tr.hl td { background: var(--accent-soft); }
+.vp-chain tr.hl td.vp-k { color: var(--accent-text); }
+#vp-curve-seg, #vp-hview, #vp-hrange { flex-wrap: wrap; max-width: 100%; }
+/* a contract's name and month: one line, or on a narrow page the name above its month */
+td.vp-name { white-space: nowrap; }
+@container view (max-width: 620px) { td.vp-name .vp-sep { display: none; } td.vp-name .vp-when { display: block; font-size: 12px; color: var(--muted); } }
+/* the glossary: term above its explanation, which is long */
+.kv.vp-gloss { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.vp-gloss dt { color: var(--text); font-weight: 500; margin-top: 10px; }
+.vp-gloss dt:first-child { margin-top: 0; }
+.vp-gloss dd { color: var(--text-2); line-height: 1.55; }
+/* "Diğer sözleşmeler": a card that opens */
+details.vp-more > summary { cursor: pointer; list-style: none; }
+details.vp-more > summary::-webkit-details-marker { display: none; }
+details.vp-more > summary h2 { display: inline; }
+details.vp-more > summary::before { content: "▸ "; color: var(--muted); }
+details.vp-more[open] > summary::before { content: "▾ "; }

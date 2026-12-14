@@ -8,6 +8,7 @@ use FinSent\Controllers\AlertController;
 use FinSent\Controllers\DrawingController;
 use FinSent\Controllers\MarketController;
 use FinSent\Controllers\PairController;
+use FinSent\Controllers\ViopController;
 use FinSent\Db;
 use FinSent\HttpError;
 
@@ -129,16 +130,16 @@ final class AgentTools
                 'delete_all' => ['type' => 'boolean', 'description' => 'true: delete every alert the user has (no need to call list_alerts first)'],
             ]),
             // not "open_page": the API's own web search has a tool of that name and refuses a second one
-            $fn('open_app_page', 'Take the user to a page of the FinSent app; it navigates and changes nothing. piyasa (market overview), hisse (a symbol\'s chart page), cift (two symbols side by side), bildirimler (KAP), sinyaller, model (model basket), takas, akd, fonlar (the funds, or one fund), madenler (gold and the other metals), tarama (the three-market scan), strateji (strategy lab), stratejiler (saved strategies), portfoy (virtual portfolios, or one of them), analiz. Use when the user asks to open, show or go to a page, or right after pointing them to something they should look at there.', [
+            $fn('open_app_page', 'Take the user to a page of the FinSent app; it navigates and changes nothing. piyasa (market overview), hisse (a symbol\'s chart page), cift (two symbols side by side), bildirimler (KAP), sinyaller, model (model basket), takas, akd, fonlar (the funds, or one fund), viop (VİOP futures and options, end of day; symbol = an underlying such as XU030, USDTRY, THYAO, or opsiyon for the options view), madenler (gold and the other metals), tarama (the three-market scan), strateji (strategy lab), stratejiler (saved strategies), portfoy (virtual portfolios, or one of them), analiz. Use when the user asks to open, show or go to a page, or right after pointing them to something they should look at there.', [
                 'page' => ['type' => 'string', 'enum' => AgentPlans::PAGES],
-                'symbol' => ['type' => 'string', 'description' => 'for hisse and cift'],
+                'symbol' => ['type' => 'string', 'description' => 'for hisse and cift; for viop an underlying or opsiyon'],
                 'symbol_b' => ['type' => 'string', 'description' => 'for cift: the second symbol'],
                 'fund' => ['type' => 'string', 'description' => 'for fonlar: a three-character fund code (optional)'],
                 'account_id' => ['type' => 'integer', 'description' => 'for portfoy: which portfolio (optional)'],
                 'market' => ['type' => 'string', 'enum' => ['bist', 'crypto', 'us'], 'description' => 'optional: switch the market selector (piyasa, tarama, strateji, portfoy)'],
             ], ['page']),
             $fn('market_overview', 'BIST 100 level and change, breadth and top movers on the newest data day (as_of), plus the latest STORED market brief (ai_brief) with its age in days. The brief is a summary written on its own date: when it is older than the question (today, this week, "neden düştü"), search with web_search / x_search instead of retelling it.', []),
-            $fn('data_catalog', 'What data FinSent holds and how far back each kind goes: prices of the three markets (Borsa İstanbul, crypto, US stocks), KAP disclosures and their sentiment, patterns, forecasts, the ranking model, custody (takas), broker distribution (AKD), funds, the stored studies; what is NOT in the data; and which tool answers which kind of question. Call it first when the user asks what data there is or since when, and whenever you are not sure a question can be answered from the data.', []),
+            $fn('data_catalog', 'What data FinSent holds and how far back each kind goes: prices of the three markets (Borsa İstanbul, crypto, US stocks), KAP disclosures and their sentiment, patterns, forecasts, the ranking model, custody (takas), broker distribution (AKD), funds, VİOP futures and options (end of day), the stored studies; what is NOT in the data; and which tool answers which kind of question. Call it first when the user asks what data there is or since when, and whenever you are not sure a question can be answered from the data.', []),
             $fn('get_study', 'A stored research study with its tables and stated limits. world_scan: the same simple measures tested in the three markets. akd_study, akd_overlay: does the broker distribution say anything about later returns. takas_study, takas_overlay: does custody data. kap_topics: stock reaction by disclosure topic. model_basket: the ranking model\'s evidence and the basket in force.', [
                 'key' => ['type' => 'string', 'enum' => self::STUDIES],
                 'path' => ['type' => 'string', 'description' => 'optional: one branch of the study, dot-separated, as named in an earlier answer (e.g. markets.crypto.tests.vol_20). Without it you get the outline.'],
@@ -175,6 +176,9 @@ final class AgentTools
                 'symbol' => $sym,
                 'statement' => ['type' => 'string', 'enum' => ['bs', 'is', 'cf', 'ex'], 'description' => 'optional: every line of the newest period of one statement: bs balance sheet, is income statement, cf cash flow, ex notes (depreciation, export sales, net FX position)'],
             ], ['symbol']),
+            $fn('get_viop', 'Borsa İstanbul VİOP (futures and options market), end of day, from the exchange\'s daily bulletin: settlement prices, change, days to expiry, traded value, open interest and its change, the futures premium over spot with its annualised carry (stocks against their close, BIST 30 against the index close, USDTRY against the evening rate), the calendar spread between the two nearest expiries, the USDTRY futures curve, single-stock futures, and per underlying the option open interest of calls and puts, their ratio and the strikes holding most open interest. Without symbol: the market overview. With symbol (XU030 or BIST30, USDTRY or DOLAR, EURTRY, XAUTRY or ALTIN, XAUUSD, XAGUSD, or a stock with futures such as THYAO): that underlying\'s contracts, the last 20 sessions and its option chain summary. Use for "VİOP", "vadeli", "kontrat", "uzlaşma fiyatı", "açık pozisyon", "vade", "baz", "opsiyon", "BIST 30 vadeli", "dolar vadeli". No intraday prices and no order book. Always say the session date; these are end-of-day settlement prices, not live prices.', [
+                'symbol' => ['type' => 'string', 'description' => 'optional: an underlying (XU030, USDTRY, EURTRY, XAUTRY, XAUUSD, XAGUSD, or a stock such as THYAO); aliases BIST30, DOLAR, ALTIN work'],
+            ]),
             $fn('get_fund_company', 'A portfolio management company: its funds and what they hold together (value, share of each stock\'s custody, position against daily traded value). Give the company name or part of it, e.g. "Ak", "Azimut", "Tera".', [
                 'name' => ['type' => 'string', 'description' => 'company name or part of it'],
             ], ['name']),
@@ -321,7 +325,7 @@ final class AgentTools
      */
     private static function catalog(): array
     {
-        $file = sys_get_temp_dir() . '/finsent-catalog-tr3.json';
+        $file = sys_get_temp_dir() . '/finsent-catalog-tr4.json';
         $cached = is_file($file) && time() - (int) @filemtime($file) < 3600 ? json_decode((string) @file_get_contents($file), true) : null;
         if (is_array($cached)) {
             return $cached;
@@ -366,12 +370,13 @@ final class AgentTools
                 'broker_distribution_akd' => $span('akd_daily', 'trade_date') + ['what' => 'hangi borsa üyelerinin alıp sattığı; seans seans ve 1, 5, 21, 63 seanslık toplamlar; get_akd, get_broker_trades'],
                 'funds' => $span('funds', 'returns_as_of') + ['what' => 'yatırım fonları: aylık KAP portföy raporlarından (gecikmeli) varlıkları, getirileri, para giriş çıkışları; fon araçları'],
                 'social_sentiment_x' => $span('social_sentiment', 'as_of') + ['what' => 'bazı hisseler için kayıtlı X duygu özetleri (günlerce eski olabilir; güncel konuşmalar için x_search); get_social_sentiment'],
+                'viop' => $span('viop_assets', 'trade_date') + ['what' => 'VİOP (vadeli işlem ve opsiyon piyasası) gün sonu verisi: vadeli sözleşmelerin uzlaşma fiyatı, değişimi, işlem hacmi, açık pozisyonu, spota göre farkı ve yıllık taşıması; dolar/TL vade eğrisi; opsiyonlarda dayanak bazında alım/satım açık pozisyonu ve son seansın zinciri; get_viop. rows = dayanak × seans'],
             ],
             'financial_statements' => $span('financial_summary', 'period') + ['what' => 'şirketlerin bilanço, gelir tablosu ve nakit akışı: Borsa İstanbul için KAP\'a bildirilen çeyreklik raporlar (derleyen İş Yatırım), ABD için SEC 10-Q/10-K; son beş yıl, son 12 ay kâr, marjlar, F/K, PD/DD; get_financials. rows = mali tablosu olan şirket sayısı, from/to = en eski ve en yeni son dönem'],
             'studies' => ['available' => $studies, 'how' => 'get_study(key) her çalışmanın tablolarını ve sınırlarını verir'],
             'the_user_own' => 'kayıtlı stratejiler (get_saved_strategies), sanal portföyler (list_paper_accounts, get_paper_account), alarmlar (list_alerts), grafik çizimleri (get_user_drawings), kalıcı hafıza (bağlamın başında; remember_memory, forget_memory)',
             'not_in_the_data' => ['emir defteri ve gün içi işlem (tick) verisi', 'gün içi takas ve aracı kurum dağılımı (lisanslı)',
-                                  'opsiyon ve vadeli işlemler', 'kripto için zincir üstü veriler ve fonlama oranları', 'S&P 500\'den çıkmış şirketler', 'analist hedef fiyatları ve tavsiyeleri'],
+                                  'VİOP\'ta gün içi fiyat ve emir defteri (yalnızca gün sonu bülteni var)', 'kripto için zincir üstü veriler ve fonlama oranları', 'S&P 500\'den çıkmış şirketler', 'analist hedef fiyatları ve tavsiyeleri'],
             'which_tool' => [
                 'bir varlığın fiyatı, trendi, seviyeleri (her piyasa)' => 'get_price_history, get_technical_indicators, find_support_resistance',
                 'bir piyasada son veri günü' => 'market_overview (Borsa İstanbul), get_world_market (crypto, us)',
@@ -382,6 +387,7 @@ final class AgentTools
                 'bir şirketle ilgili haberler' => 'get_kap_disclosures; güncel haber ve konuşulanlar: web_search, x_search',
                 'kim tutuyor / kim alıp sattı' => 'get_takas, get_akd, get_broker_trades',
                 'bir şirketin bilançosu, gelir tablosu, nakit akışı, kârı, F/K, PD/DD, borcu (Borsa İstanbul ve ABD)' => 'get_financials',
+                'vadeli işlem, VİOP, kontrat, uzlaşma fiyatı, açık pozisyon, opsiyon (Borsa İstanbul)' => 'get_viop',
                 'fonlar' => 'funds_overview, search_funds, get_fund, get_fund_holders, get_fund_company, analyze_fund_basket',
                 'X getiriyi öngörüyor mu? taramada ne çıktı?' => 'get_study',
             ],
@@ -419,6 +425,7 @@ final class AgentTools
             'get_fund' => FundTools::fund((string) ($a['code'] ?? '')),
             'get_fund_holders' => FundTools::holders($sym()),
             'get_financials' => self::financials($sym(), isset($a['statement']) ? (string) $a['statement'] : null),
+            'get_viop' => self::viop(isset($a['symbol']) && $a['symbol'] ? $sym() : null),
             'get_fund_company' => FundTools::company((string) ($a['name'] ?? '')),
             'analyze_fund_basket' => FundTools::basket(is_array($a['items'] ?? null) ? $a['items'] : []),
             'get_user_drawings' => DrawingController::summarise($sym()),
@@ -664,6 +671,193 @@ final class AgentTools
             }
             $out['statement'] = ['name' => $d['statements'][$statement], 'period_end' => $newest['period_end'],
                                  'cumulative_months' => $statement === 'bs' ? null : $newest['months'], 'lines' => array_slice($rows, 0, 90)];
+        }
+        return $out;
+    }
+
+    /** What get_viop asks of the model, in every answer. */
+    private const VIOP_INSTRUCTION = 'Say the session date. These are end-of-day settlement prices, not live prices. Basis and carry reflect interest rates and expected dividends, not a forecast. Open-interest change shows positions opened or closed, not who bought or sold. Never frame anything as a buy or sell call; mention that futures are leveraged and losses can exceed the margin when the user talks about trading.';
+    /** What the spot behind a basis is (viop_assets.spot_src). */
+    private const VIOP_SPOT = ['close' => 'the stock\'s close that session', 'yahoo' => 'the BIST 30 index close', 'usd_try' => 'the USD/TRY rate at about 18:50'];
+    /** The unit of an underlying's prices and strikes (viop_assets.quote). */
+    private const VIOP_UNITS = ['puan' => 'index points (one point is contract_size TL)', 'TL' => 'TL', 'USD' => 'US dollars', 'oran' => 'a rate, in percent'];
+    /** get_viop's answer stays under 8,000 bytes of JSON: past this the longest lists lose rows. */
+    private const VIOP_BYTES = 7900;
+
+    /** get_viop: the overview without a symbol, one underlying with one (an alias such as BIST30 or DOLAR works). @return array<string,mixed> */
+    private static function viop(?string $symbol): array
+    {
+        $d = $symbol === null ? ViopController::overview() : ViopController::show($symbol);
+        if (($d['ready'] ?? true) === false) {
+            return ['error' => 'VİOP verisi henüz yüklenmedi'];
+        }
+        return self::viopBrief($d, $symbol !== null);
+    }
+
+    /**
+     * get_viop's answer, made from what the page reads (ViopController::overview, or ::show with $one): the figures
+     * a question needs, units in the keys, percents as percents (two decimals), TL amounts whole, lists as columns
+     * and rows (as objects a whole session would be about 13 KB). Bounded: whatever the data, its JSON stays under
+     * 8,000 bytes; past VIOP_BYTES the longest lists lose rows first (pure; tested).
+     *
+     * @param array<string,mixed> $d @return array<string,mixed>
+     */
+    public static function viopBrief(array $d, bool $one): array
+    {
+        $num = fn($v): ?float => ($x = ViopController::num($v)) === null ? null : round($x, 4);         // prices, strikes, sizes
+        $int = fn($v): ?int => ViopController::int($v);
+        $pct = fn($v): ?float => ($x = ViopController::num($v)) === null ? null : round($x * 100, 2);
+        $tl = fn($v): ?int => ($x = ViopController::num($v)) === null || abs($x) >= 9.0e18 ? null : (int) round($x);
+        $ratio = fn($v): ?float => ($x = ViopController::num($v)) === null ? null : round($x, 2);
+        $spot = fn($v): ?string => $v === null ? null : (self::VIOP_SPOT[(string) $v] ?? (string) $v);
+        $table = fn(array $columns, array $rows): array => ['columns' => $columns, 'rows' => array_values($rows)];
+        $note = (string) ($d['note'] ?? ViopController::NOTE);
+        if (!$one) {
+            $assets = array_values(array_filter(is_array($d['assets'] ?? null) ? $d['assets'] : [], 'is_array'));
+            $by = array_column($assets, null, 'asset');
+            $t = is_array($d['totals'] ?? null) ? $d['totals'] : [];
+            $main = [];
+            foreach (ViopController::MAIN as $k) {
+                if (isset($by[$k])) {
+                    $a = $by[$k];
+                    $main[] = [$k, $a['name'] ?? null, $a['near_code'] ?? null, $a['near_expiry'] ?? null, $int($a['near_days'] ?? null), $num($a['near_settle'] ?? null),
+                               $pct($a['near_chg'] ?? null), $num($a['spot'] ?? null), $spot($a['spot_src'] ?? null), $pct($a['basis'] ?? null), $pct($a['carry'] ?? null),
+                               $pct($a['cal_carry'] ?? null), $tl($a['fut_value_tl'] ?? null), $int($a['fut_oi'] ?? null), $int($a['fut_oi_change'] ?? null)];
+                }
+            }
+            $curve = [];
+            foreach (array_slice(is_array($d['curves']['USDTRY'] ?? null) ? $d['curves']['USDTRY'] : [], 0, 16) as $p) {
+                $curve[] = [$p['expiry'] ?? null, $int($p['days'] ?? null), $num($p['settle'] ?? null), $pct($p['carry'] ?? null), $int($p['volume'] ?? null), $int($p['oi'] ?? null)];
+            }
+            $value = fn(array $a): float => $num($a['fut_value_tl'] ?? null) ?? 0.0;
+            $stocks = array_values(array_filter($assets, fn(array $a) => ($a['grp'] ?? null) === 'pay'));
+            usort($stocks, fn(array $x, array $y) => $value($y) <=> $value($x));
+            $stockRows = array_map(fn(array $a) => [$a['asset'] ?? null, $num($a['near_settle'] ?? null), $pct($a['near_chg'] ?? null), $pct($a['basis'] ?? null),
+                                                    $pct($a['carry'] ?? null), $tl($a['fut_value_tl'] ?? null), $int($a['fut_oi'] ?? null), $int($a['fut_oi_change'] ?? null),
+                                                    $ratio($a['pc_oi'] ?? null)], array_slice($stocks, 0, 15));
+            $oi = fn(array $a): int => ($int($a['call_oi'] ?? null) ?? 0) + ($int($a['put_oi'] ?? null) ?? 0);
+            $options = array_values(array_filter($assets, fn(array $a) => ($int($a['opt_series'] ?? null) ?? 0) > 0));
+            usort($options, fn(array $x, array $y) => $oi($y) <=> $oi($x));
+            $optionRows = array_map(fn(array $a) => [$a['asset'] ?? null, $int($a['opt_traded'] ?? null), $int($a['call_volume'] ?? null), $int($a['put_volume'] ?? null),
+                                                     $int($a['call_oi'] ?? null), $int($a['put_oi'] ?? null), $ratio($a['pc_oi'] ?? null), $tl($a['opt_premium_tl'] ?? null),
+                                                     $a['opt_expiry'] ?? null, $num($a['call_top_strike'] ?? null), $num($a['put_top_strike'] ?? null)], array_slice($options, 0, 10));
+            $out = [
+                'as_of' => $d['as_of'] ?? null, 'data' => 'end of day (gün sonu)', 'source' => $d['source']['name'] ?? ViopController::SOURCE['name'],
+                'totals' => ['futures_traded_value_tl' => $tl($t['fut_value_tl'] ?? null), 'futures_open_interest_contracts' => $int($t['fut_oi'] ?? null),
+                             'futures_open_interest_change' => $int($t['fut_oi_change'] ?? null), 'option_premium_tl' => $tl($t['opt_premium_tl'] ?? null),
+                             'option_series' => $int($t['opt_series'] ?? null), 'option_series_traded' => $int($t['opt_traded'] ?? null)],
+                'main_contracts' => $table(['underlying', 'name', 'contract', 'expiry', 'days_to_expiry', 'settlement_price', 'change_percent', 'spot_price', 'spot_source',
+                                            'basis_percent', 'annual_carry_percent', 'calendar_spread_annual_percent', 'traded_value_tl', 'open_interest_contracts',
+                                            'open_interest_change'], $main),
+                'usdtry_curve' => $table(['expiry', 'days_to_expiry', 'settlement_price', 'annual_carry_vs_spot_percent', 'volume_contracts', 'open_interest_contracts'], $curve),
+                'stock_futures_by_value' => $table(['symbol', 'settlement_price', 'change_percent', 'basis_percent', 'annual_carry_percent', 'traded_value_tl',
+                                                    'open_interest_contracts', 'open_interest_change', 'put_call_oi_ratio'], $stockRows),
+                'options_by_open_interest' => $table(['underlying', 'series_traded', 'call_volume', 'put_volume', 'call_oi', 'put_oi', 'put_call_oi_ratio', 'premium_tl',
+                                                      'nearest_expiry', 'most_oi_call_strike', 'most_oi_put_strike'], $optionRows),
+                'note' => $note, 'instruction' => self::VIOP_INSTRUCTION,
+            ];
+            return self::viopFit($out, [[['options_by_open_interest', 'rows'], 3, false], [['stock_futures_by_value', 'rows'], 5, false],
+                                        [['usdtry_curve', 'rows'], 6, false], [['main_contracts', 'rows'], 3, false],
+                                        [['stock_futures_by_value', 'rows'], 0, false], [['options_by_open_interest', 'rows'], 0, false],
+                                        [['usdtry_curve', 'rows'], 0, false], [['main_contracts', 'rows'], 0, false]]);
+        }
+        $a = is_array($d['asset'] ?? null) ? $d['asset'] : [];
+        $futures = array_values(array_filter(is_array($d['futures'] ?? null) ? $d['futures'] : [], 'is_array'));
+        usort($futures, fn(array $x, array $y) => (int) !empty($x['flex']) <=> (int) !empty($y['flex']));     // standard first (a stable sort)
+        $listed = array_slice($futures, 0, 20);
+        $flex = fn(array $rows): int => count(array_filter($rows, fn(array $f) => !empty($f['flex'])));
+        $futureRows = array_map(fn(array $f) => [$f['code'] ?? null, $f['expiry'] ?? null, $int($f['days'] ?? null), !empty($f['flex']), $num($f['settle'] ?? null),
+                                                 $pct($f['chg'] ?? null), $int($f['volume'] ?? null), $int($f['oi'] ?? null), $int($f['oi_change'] ?? null),
+                                                 $pct($f['basis'] ?? null), $pct($f['carry'] ?? null)], $listed);
+        $options = null;
+        $chain = is_array($d['options'] ?? null) ? $d['options'] : null;
+        if ($chain !== null || ($int($a['opt_series'] ?? null) ?? 0) > 0) {
+            // the three nearest expiries, standard ones before those of flexible series only (a flexible expiry is a few contracts)
+            $expiries = array_values(array_filter(is_array($chain['expiries'] ?? null) ? $chain['expiries'] : [], 'is_array'));
+            usort($expiries, fn(array $x, array $y) => [!empty($x['flex_only']), (string) ($x['expiry'] ?? '')] <=> [!empty($y['flex_only']), (string) ($y['expiry'] ?? '')]);
+            $expiries = array_slice($expiries, 0, 3);
+            usort($expiries, fn(array $x, array $y) => strcmp((string) ($x['expiry'] ?? ''), (string) ($y['expiry'] ?? '')));
+            $side = function (array $e, string $which) use ($num, $int, $table): array {
+                $rows = [];
+                foreach (is_array($e['strikes'] ?? null) ? $e['strikes'] : [] as $s) {
+                    $o = $s[$which] ?? null;
+                    if (is_array($o)) {
+                        $rows[] = [$num($s['strike'] ?? null), $num($o['settle'] ?? null), $int($o['volume'] ?? null), $int($o['oi'] ?? null), $int($o['oi_change'] ?? null)];
+                    }
+                }
+                usort($rows, fn(array $x, array $y) => [$y[3] ?? 0, $y[2] ?? 0, $x[0] ?? 0.0] <=> [$x[3] ?? 0, $x[2] ?? 0, $y[0] ?? 0.0]);
+                return $table(['strike', 'settlement', 'volume', 'open_interest', 'oi_change'], array_slice($rows, 0, 6));
+            };
+            $options = [
+                'session' => $chain['day'] ?? ($d['last_day'] ?? null), 'call_oi' => $int($a['call_oi'] ?? null), 'put_oi' => $int($a['put_oi'] ?? null),
+                'call_volume' => $int($a['call_volume'] ?? null), 'put_volume' => $int($a['put_volume'] ?? null), 'put_call_oi_ratio' => $ratio($a['pc_oi'] ?? null),
+                'premium_tl' => $tl($a['opt_premium_tl'] ?? null),
+                'expiries' => array_map(fn(array $e) => ['expiry' => $e['expiry'] ?? null, 'days_to_expiry' => $int($e['days'] ?? null), 'flexible_only' => !empty($e['flex_only']),
+                                                         'calls_by_oi' => $side($e, 'call'), 'puts_by_oi' => $side($e, 'put')], $expiries),
+            ];
+        }
+        $columns = is_array($d['history']['columns'] ?? null) ? $d['history']['columns'] : [];
+        $at = array_flip($columns);
+        $cell = fn(array $r, string $c) => isset($at[$c]) ? ($r[$at[$c]] ?? null) : null;
+        $history = [];
+        foreach (array_slice(is_array($d['history']['rows'] ?? null) ? $d['history']['rows'] : [], -20) as $r) {
+            if (is_array($r)) {
+                $history[] = [$cell($r, 'date'), $cell($r, 'near_code'), $num($cell($r, 'near_settle')), $pct($cell($r, 'near_chg')), $pct($cell($r, 'basis')),
+                              $int($cell($r, 'fut_oi')), $tl($cell($r, 'fut_value_tl'))];
+            }
+        }
+        $quote = isset($a['quote']) ? (string) $a['quote'] : null;
+        $out = [
+            'as_of' => $d['as_of'] ?? null, 'last_session' => $d['last_day'] ?? null, 'current' => (bool) ($d['current'] ?? false),
+            'underlying' => $a['asset'] ?? null, 'name' => $a['name'] ?? null, 'quote_unit' => $quote === null ? null : (self::VIOP_UNITS[$quote] ?? $quote),
+            'contract_size' => $num($a['size'] ?? null), 'notional_tl' => $tl($a['notional_tl'] ?? null), 'spot_price' => $num($a['spot'] ?? null),
+            'spot_source' => $spot($a['spot_src'] ?? null),
+            'near' => ($a['near_code'] ?? null) === null ? null : [
+                'contract' => $a['near_code'], 'expiry' => $a['near_expiry'] ?? null, 'days_to_expiry' => $int($a['near_days'] ?? null),
+                'settlement_price' => $num($a['near_settle'] ?? null), 'change_percent' => $pct($a['near_chg'] ?? null), 'basis_percent' => $pct($a['basis'] ?? null),
+                'annual_carry_percent' => $pct($a['carry'] ?? null), 'volume_contracts' => $int($a['near_volume'] ?? null),
+                'traded_value_tl' => $tl($a['near_value_tl'] ?? null), 'open_interest_contracts' => $int($a['near_oi'] ?? null)],
+            'calendar_spread_annual_percent' => $pct($a['cal_carry'] ?? null),
+            'totals' => ['open_interest_contracts' => $int($a['fut_oi'] ?? null), 'open_interest_change' => $int($a['fut_oi_change'] ?? null),
+                         'traded_value_tl' => $tl($a['fut_value_tl'] ?? null)],
+            'futures' => $table(['contract', 'expiry', 'days_to_expiry', 'flexible', 'settlement_price', 'change_percent', 'volume_contracts', 'open_interest_contracts',
+                                 'open_interest_change', 'basis_percent', 'annual_carry_percent'], $futureRows),
+            'flexible_not_listed' => $flex($futures) - $flex($listed),
+            'options' => $options,
+            'history_last_20' => $table(['date', 'contract', 'settlement_price', 'change_percent', 'basis_percent', 'open_interest_contracts', 'traded_value_tl'], $history),
+            'note' => $note, 'instruction' => self::VIOP_INSTRUCTION,
+        ];
+        return self::viopFit($out, [[['futures', 'rows'], 8, false], [['history_last_20', 'rows'], 5, true], [['options', 'expiries'], 1, false],
+                                    [['futures', 'rows'], 3, false], [['history_last_20', 'rows'], 0, true], [['options', 'expiries'], 0, false],
+                                    [['futures', 'rows'], 0, false]]);
+    }
+
+    /**
+     * A brief cut to VIOP_BYTES: each [path, rows kept at least, from the front] in turn loses rows (its last ones,
+     * or its first: the oldest of a history) while the JSON is too long.
+     *
+     * @param array<string,mixed> $out @param list<array{0: list<string>, 1: int, 2: bool}> $cuts @return array<string,mixed>
+     */
+    private static function viopFit(array $out, array $cuts): array
+    {
+        $size = fn(array $o): int => strlen((string) json_encode($o, JSON_PRESERVE_ZERO_FRACTION));
+        foreach ($cuts as [$path, $min, $front]) {
+            while ($size($out) >= self::VIOP_BYTES) {
+                $list = $out;
+                foreach ($path as $k) {
+                    $list = is_array($list) ? ($list[$k] ?? null) : null;
+                }
+                if (!is_array($list) || count($list) <= $min) {
+                    break;
+                }
+                $list = $front ? array_slice($list, 1) : array_slice($list, 0, -1);
+                $set = function (array $node, array $keys) use (&$set, $list): array {
+                    $k = array_shift($keys);
+                    $node[$k] = $keys ? $set($node[$k], $keys) : $list;
+                    return $node;
+                };
+                $out = $set($out, $path);
+            }
         }
         return $out;
     }
