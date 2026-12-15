@@ -58,6 +58,14 @@ services:
       # value once; it is never changed afterwards: keys saved under it cannot be read with another one.
       - key: FINSENT_VAULT_KEY
         generateValue: true
+      # Binance's real network (#/binance). Left unset, the code's defaults hold: only the owner may connect a live
+      # key, trade live or start a live bot (guests use the testnet, with play money), and a live bot's budget or a
+      # live order is at most 100 USDT. "all" opens live trading to guests, "off" closes it for everyone; raise the
+      # cap on purpose. Uncomment to change either.
+      # - key: FINSENT_BINANCE_LIVE
+      #   value: owner
+      # - key: FINSENT_BINANCE_LIVE_MAX_USDT
+      #   value: "100"
       - key: XAI_MODEL
         value: grok-4.7
       # how hard the model thinks: the assistant's answers, and Grok's structured texts (the reading

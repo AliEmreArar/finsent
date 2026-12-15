@@ -26,6 +26,7 @@ use FinSent\Controllers\OverviewController;
 use FinSent\Controllers\PairController;
 use FinSent\Controllers\PaperController;
 use FinSent\Controllers\PatternController;
+use FinSent\Controllers\ProfileController;
 use FinSent\Controllers\SocialController;
 use FinSent\Controllers\StrategyController;
 use FinSent\Controllers\TakasController;
@@ -59,6 +60,14 @@ final class Routes
         $router->post('/api/access/invite', [AccessController::class, 'rotate']);
         $router->post('/api/access/owner-link', [AccessController::class, 'ownerLink']);
         $router->post('/api/giris/cik', [AccessController::class, 'signOut']);
+        $router->get('/api/access/sessions', [AccessController::class, 'sessions']);
+        $router->post('/api/access/sessions/{id}/{action}', [AccessController::class, 'sessionAction']);   // end | vouch
+        // the visitor's own profile: name, password, sessions
+        $router->get('/api/me/profile', [ProfileController::class, 'show']);
+        $router->post('/api/me/name', [ProfileController::class, 'name']);
+        $router->post('/api/me/password', [ProfileController::class, 'password']);
+        $router->post('/api/me/sessions/end-others', [ProfileController::class, 'endOthers']);
+        $router->post('/api/me/sessions/{id}/end', [ProfileController::class, 'endSession']);
         $router->shared('/api/overview', [OverviewController::class, 'overview']);
         $router->shared('/api/pipeline', [OverviewController::class, 'pipeline']);
         $router->shared('/api/market-summary', [OverviewController::class, 'market']);
@@ -72,7 +81,7 @@ final class Routes
         // daily, weekly and monthly bars come from the database; 15-minute and hourly ones are asked from outside each time
         $router->shared('/api/market/{symbol}', [MarketController::class, 'series'],
             fn(): bool => !in_array(Http::query('interval', '1d'), ['15m', '1h', '4h'], true));
-        $router->get('/api/quote/{symbol}', [MarketController::class, 'quote']);            // the price now, from outside
+        $router->get('/api/quote/{symbol}', [MarketController::class, 'quoteOrLast']);      // the price now, from outside; when the source fails, the last one known (marked stale)
         $router->get('/api/live', [LiveController::class, 'show']);                         // the latest prices the pipeline wrote: they change between two data versions
         $router->shared('/api/forecast/{symbol}', [MarketController::class, 'forecast']);
         // the social pulse is written by this copy itself when somebody asks for a fresh one

@@ -1116,8 +1116,10 @@ function liveCandle() {
 
 // What the header says after a quote's time. A quote older than QUOTE_STALE_MIN minutes is the last price of a
 // session that is over, not a price running 15 minutes behind (the metals page says "seans kapalı" of the same moment).
+// A quote the server answered from what it kept, because the source did not answer (stale), is only the last known price.
 const QUOTE_STALE_MIN = 45;
-function quoteLag(source, market, ageMin) {
+function quoteLag(source, market, ageMin, stale = false) {
+  if (stale) return 'son bilinen';
   const old = !(ageMin <= QUOTE_STALE_MIN);
   if (/Binance/.test(source || '')) return old ? '' : 'canlı';
   if (old) return 'seans kapalı';
@@ -1128,19 +1130,35 @@ async function loadQuote(sym, stats, unit = '', m = null) {
   try {
     const q = await api(`/quote/${sym}`);
     if (window.__stock?.sym !== sym) return;             // the user has moved on
-    $('#st-price').textContent = unit + show(q.price);
-    $('#st-chg').innerHTML = `${chg((q.change_pct ?? 0) / 100)}<span class="muted small">${esc(q.source)} · ${fdate(q.market_time, true)}</span>`;
+    const price = $('#st-price');
+    price.textContent = unit + show(q.price);
+    // a source that did not answer: the server sent the last price it knew (its cache or the 15-minute table) or the last close
+    const close = q.stale && q.stale_from === 'close', at0 = q.stale && !close ? ftime(q.market_time || q.as_of) : '';
+    const label = !q.stale ? `${esc(q.source)} · ${fdate(q.market_time, true)}`
+      : close ? `Günlük kapanış · ${fdate(q.as_of)} · anlık fiyat alınamadı`
+        : `Son bilinen fiyat${at0 ? ` · ${esc(at0)}` : ''} · kaynak şu an yanıt vermiyor`;
+    price.classList.toggle('stale', !!q.stale);
+    if (q.stale && !close && at0) price.title = `Anlık fiyat alınamadı; gösterilen ${at0} tarihli son fiyat.`;
+    else price.removeAttribute('title');
+    $('#st-chg').innerHTML = `${chg((q.change_pct ?? 0) / 100)}<span class="muted small" id="st-src">${label}</span>`;
     window.__stock.quote = q;
     liveCandle();
     // the header: the quote's own time (Istanbul) once it is of a later day than the last daily close
     const at = q.market_time ? new Date(Date.parse(q.market_time) + TZ_SHIFT * 1000).toISOString().slice(0, 16) : '';
     if (m && at.slice(0, 10) > String(m.to).slice(0, 10)) {
-      const lag = quoteLag(q.source, m.market, (Date.now() - Date.parse(q.market_time)) / 6e4);
+      const lag = quoteLag(q.source, m.market, (Date.now() - Date.parse(q.market_time)) / 6e4, !!q.stale);
       $('#asof').textContent = `Fiyatlar: ${ftime(at)}${lag ? ` · ${lag}` : ''}`;
     }
   } catch {
+    if (window.__stock?.sym !== sym) return;             // the user has moved on: never write onto another symbol's page
+    if (window.__stock.quote) {                          // a price is on screen already: keep it, and say this look failed
+      const src = $('#st-src');
+      if (!/ · güncellenemedi$/.test(src.textContent)) src.textContent += ' · güncellenemedi';
+      return;
+    }
     $('#st-price').textContent = unit + show(stats.close);
-    $('#st-chg').innerHTML = `${chg(stats.change_1d)}<span class="muted small">günlük kapanış</span>`;
+    $('#st-price').classList.remove('stale');
+    $('#st-chg').innerHTML = `${chg(stats.change_1d)}<span class="muted small" id="st-src">günlük kapanış</span>`;
   }
 }
 
@@ -2040,6 +2058,7 @@ const ROUTES = { piyasa: pageMarket, hisse: pageStock, cift: (v, a) => pagePair(
   viop: (v, a) => window.pageViop(v, a),
   madenler: (v) => window.pageMetals(v),
   binance: (v) => window.pageBinance(v),
+  profil: (v, a) => window.pageProfile(v, a),
   tarama: (v) => window.pageScan(v) };
 async function route() {
   const [, name = 'piyasa', arg] = location.hash.split('/');

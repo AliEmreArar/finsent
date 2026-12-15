@@ -1,9 +1,10 @@
 # Uygulamayı davet ettiğin kişilerle paylaşmak
 
 FinSent herkese açık bir site olmadan, yalnızca senin onayladığın kişilerin girebileceği biçimde
-paylaşılabilir. Bir bağlantı verirsin; giren kişi adını ve e-postasını yazar; istek sana e-postayla
-gelir; onaylarsın. Sen geliştirmeye devam edersin, hazır olan sürümü tek adımda yayınlarsın;
-gördüklerini uygulamanın içinden sana yazarlar. Alan adı ve ücretli hizmet gerekmez.
+paylaşılabilir. Bir bağlantı verirsin; giren kişi adını, e-postasını ve kendi seçtiği bir şifreyi
+yazar; istek sana e-postayla gelir; onaylarsın. Sonra her cihazdan e-posta ve şifresiyle girer.
+Sen geliştirmeye devam edersin, hazır olan sürümü tek adımda yayınlarsın; gördüklerini uygulamanın
+içinden sana yazarlar. Alan adı ve ücretli hizmet gerekmez.
 
 İçindekiler: [nasıl çalışır](#nasıl-çalışır) · [hemen denemek](#hemen-denemek) ·
 [onay e-postası](#onay-e-postası) · [günlük kullanım](#günlük-kullanım) ·
@@ -17,26 +18,34 @@ gördüklerini uygulamanın içinden sana yazarlar. Alan adı ve ücretli hizmet
 ## Nasıl çalışır
 
 ```
-arkadaşın ── bağlantı (içinde davet kodu) ──> giriş sayfası: ad + e-posta ── "Erişim iste"
+arkadaşın ── bağlantı (içinde davet kodu) ──> giriş sayfası, "Davetle kayıt ol": ad + e-posta + şifre
                                                    │  ekranında 6 haneli doğrulama kodu, bekler
                                                    ▼
-sen ── e-posta: "Ayşe erişim istiyor (kod 040 760)" ── bağlantıyı aç ── Onayla / Reddet / Engelle
+sen ── e-posta: "Ayşe kayıt olmak istiyor (kod 040 760)" ── bağlantıyı aç ── Onayla / Reddet / Engelle
        (aynı istek uygulamada, Sistem sayfasında da durur)
                                                    │
                                                    ▼
-arkadaşının bekleyen sayfası kendiliğinden açılır; o cihaz iki ay boyunca içeridedir
+arkadaşının bekleyen sayfası kendiliğinden açılır; sonra her cihazdan "Giriş yap": e-posta + şifre
 ```
 
 - **Davet kodu bağlantının içindedir.** Kodu bilmeyen biri istek bile gönderemez; adresi bulan bir
   yabancı gelen kutunu dolduramaz. Kodu Sistem sayfasından yenileyebilirsin.
-- **Onay bir cihazı içeri alır.** Arkadaşın telefonundan girdiyse bilgisayarı için yeniden ister.
-  Oturum iki ay sürer, kullanıldıkça kendini yeniler.
+- **Bir kez onay, sonra şifre.** Onayladığın istek bekleyen cihazı içeri alır ve kayıtta yazılan
+  şifreyi kişinin şifresi yapar. Arkadaşın sonra başka bir telefondan ya da bilgisayardan giriş
+  sayfasının *Giriş yap* sekmesinde e-posta ve şifresiyle girer; yeni onay gerekmez, sana yalnızca
+  "yeni bir cihazdan girdi" e-postası gelir (o adresle daha önce girilmemiş bir tarayıcıysa).
+- **Oturum süresi.** *Beni hatırla* işaretliyse oturum 30 gün sürer (14 gün kullanılmazsa biter);
+  işaretli değilse tarayıcı kapanınca, en geç 12 saatte (2 saat kullanılmazsa daha önce) biter.
+  Süre kullanıldıkça uzamaz. Şifreden önce açılmış oturumlar açıldıktan en geç 45 gün sonra biter.
 - **Yazılan e-posta bir etikettir, kanıt değil.** Uygulama yalnızca sana e-posta gönderir;
-  ziyaretçinin o adresin sahibi olduğunu sınayamaz. Onayladığın şey bekleyen cihazdır. Emin
-  olmak için arkadaşına ekranındaki kodu sor: e-postandaki kodla aynıysa bekleyen odur. Zaten
-  içeride olan bir adres adına yeni istek gelirse uygulama bunu ayrıca belirtir.
-- **Senin girişin farklıdır.** Kimse onayla "sahip" olamaz. Kendi adresini yazarsan sana bir
-  giriş bağlantısı gelir (30 dakika, tek kullanım); oturum bağlantıyı açtığın tarayıcıda açılır.
+  ziyaretçinin o adresin sahibi olduğunu sınayamaz. İlk kayıtta onayladığın şey bekleyen cihazdır.
+  Emin olmak için arkadaşına ekranındaki kodu sor: e-postandaki kodla aynıysa bekleyen odur. Zaten
+  içeride olan bir adres adına yeni istek gelirse (şifresi yoksa "yeni cihaz", varsa "şifre
+  yenileme") e-posta ve uygulama bunu ayrıca belirtir.
+- **Senin girişin farklıdır.** Kimse onayla "sahip" olamaz ve sahibin şifresi yoktur. Giriş
+  sayfasının altındaki *Uygulamanın sahibi misin? Giriş bağlantısı iste* formuna kendi adresini ve
+  davet kodunu yazarsan sana bir giriş bağlantısı gelir (30 dakika, tek kullanım); oturum
+  bağlantıyı açtığın tarayıcıda açılır.
 - **İki kopya, tek veri.** Evdeki kopya (`http://localhost:8080`) üzerinde çalıştığın sürümdür ve
   giriş istemez. Arkadaşların ayrı bir "yayın kopyası" görür; o yalnızca `paylasim yayinla`
   deyince güncellenir.
@@ -51,13 +60,14 @@ Hesap, alan adı ve ayar gerekmez; paylaşım değişikliklerinin `main` dalınd
 2. Betik uygulamayı açar, yayın kopyasını hazırlar, kopyanın giriş yapmamış isteklere kapalı
    olduğunu dener, sonra bir **geçici bağlantı** açar ve sana verilecek bağlantıyı yazar
    (Windows'ta panoya da kopyalar).
-3. Bağlantıyı telefonundan aç, adını ve bir e-posta yaz. İstek bilgisayarındaki uygulamada,
-   **Sistem** sayfasının **Paylaşım** bölümünde görünür; **Onayla**'ya bas. Telefondaki sayfa
-   kendiliğinden açılır.
+3. Bağlantıyı telefonundan aç; *Davetle kayıt ol* sekmesinde adını, bir e-posta ve bir şifre
+   yaz. İstek bilgisayarındaki uygulamada, **Sistem** sayfasının **Paylaşım** bölümünde görünür;
+   **Onayla**'ya bas. Telefondaki sayfa kendiliğinden açılır.
 
 Geçici bağlantı Cloudflare'in hesap istemeyen "Quick Tunnel" özelliğidir ve Cloudflare bunu
 deneme için sunar: **adres her başlatmada değişir**, çalışma süresi garantisi yoktur. Adres
-değişince eski bağlantı ölür ve içeridekilerin yeniden onay alması gerekir. Kalıcı kullanım için
+değişince eski bağlantı ölür ve içeridekiler yeniden girer (şifresi olan e-posta ve şifresiyle,
+olmayan yeniden onayla). Kalıcı kullanım için
 [hep açık bir yer](#hep-açık-kalması-için-nerede-barınır) ya da
 [kendi alan adın](#kendi-alan-adınla-kalıcı-adres-ve-cloudflare-access) gerekir.
 
@@ -80,6 +90,9 @@ RESEND_API_KEY=re_...
   da odur. Anahtar sızsa bile yapabileceği şey sana e-posta göndermektir.
 - E-postalar `onboarding@resend.dev` adresinden gelir; ilk seferde gereksiz klasörüne düşerse
   "gereksiz değil" de.
+- Gelen e-postalar: kayıt, yeni cihaz ve şifre yenileme istekleri; bir davetlinin şifresiyle, o
+  adresle daha önce girilmemiş bir tarayıcıdan girmesi ("yeni bir cihazdan girdi"); bir adreste
+  günde 20 hatalı şifre; senin giriş bağlantın. Hepsi birlikte günde en çok 40.
 - Neden Gmail'den doğrudan değil: ücretsiz barındırma servisleri e-posta (SMTP) kapılarını
   kapatıyor, ve Gmail uygulama şifresi sızarsa bütün posta kutunu açar.
 
@@ -103,7 +116,8 @@ Yayın anında olur; açık sayfalarda birkaç dakika içinde "Uygulamanın yeni
 Yenile" bildirimi çıkar.
 
 - Başka bir sürümü yayınlamak ya da geri almak: `paylasim.bat yayinla <commit ya da dal>`.
-- Giriş katmanı olmayan eski bir sürüm yayınlanamaz: betik bunu yayından önce denetler.
+- Giriş katmanı olmayan ya da şifreli girişten önceki bir sürüm yayınlanamaz: betik bunu yayından
+  önce denetler. O sürümlerde onaylı bir arkadaşının adresini yazan herkes şifresiz girer.
 - `backend/composer.json` değiştiyse yayından sonra bir kez:
   `docker compose --profile share up -d --build web-public`.
 - Veritabanı iki kopyanın ortağıdır. Sütun ekleyen bir sürüm sorun çıkarmaz; sütun silen ya da
@@ -118,26 +132,49 @@ olarak girdiğinde). Bekleyen biri varken menüdeki Sistem satırında sayı gö
 - **Onaylamak.** E-postadaki *İsteği aç* → **Onayla**, ya da Paylaşım bölümündeki **Onayla**.
   İstek yedi gün bekler. E-postadaki bağlantı bir kez çalışır ve açmak tek başına bir şey yapmaz
   (posta programları bağlantıları kendiliğinden açıp tarar); karar düğmeyle verilir.
-- **Yeni cihaz.** Aynı kişi başka bir cihazdan girmek isterse yeniden istek gelir ve uygulama
-  "bu adres zaten içeride" diye belirtir. Kodu sormadan onaylama: adresi başka biri yazmış olabilir.
+- **Yeni cihaz, şifre yenileme.** İçerideki bir adres için yeniden istek gelirse istek bunu söyler:
+  şifresi yoksa *Yeni cihaz* (onaylarsan yazdığı şifre belirlenir), varsa *Şifre yenileme*
+  (onaylarsan yeni şifresi geçerli olur, bütün oturumları kapanır). İkisinde de kayıtlı ad ile
+  yazılan ad yan yana görünür ve *Engelle* düğmesi yoktur. Kodu arkadaşına sormadan onaylama:
+  adresi başka biri yazmış olabilir.
 - **Reddetmek / engellemek.** *Reddet* o isteği kapatır, kişi yeniden isteyebilir. *Engelle* o
   adresten gelen istekleri bir daha göstermez.
-- **Erişimi geri almak.** Kişiler tablosunda **Erişimi kaldır**: oturumları o an sonlanır.
-  **Engeli kaldır** yeniden istemesine izin verir (yine onay bekler). Portföyleri ve yazdıkları
-  veritabanında kalır.
+- **Erişimi geri almak.** Kişiler tablosunda **Erişimi kaldır**: oturumları o an sonlanır, şifresi
+  silinir. **Engeli kaldır** yeniden istemesine izin verir (yine onay bekler). Portföyleri ve
+  yazdıkları veritabanında kalır.
+- **Şifre ve oturumlar.** Kişiler tablosunun *Şifre* sütunu şifresi olup olmadığını ve bugünkü
+  hatalı denemeleri gösterir. *Cihaz* sayısına basınca açık oturumları açılır: tek tek *Kapat* ya da
+  *Tüm oturumlarını kapat*. *Şifresini sil* şifreyi kaldırır (istersen oturumlarını da kapatır);
+  kişi yeni bir cihaz için yeniden davet kodu ve onay ister.
+- **Onaysız açılmış oturumlar.** Aralık 2026'da bir süre, içerideki bir adres davet kodu ve onay
+  olmadan başka bir cihazdan girebiliyordu. Bu yolla açılmış ve hâlâ açık oturumlar Paylaşım'da
+  ayrı listelenir: tanıdığın cihaza *Tanıdık* de (o kişi oradan şifre belirleyebilir), tanımadığını
+  *Kapat*.
+- **Son girişler.** Şifreyle yapılan son 30 giriş ve hatalı deneme, Kişiler tablosunun altında.
 - **Davet kodunu yenilemek.** Bağlantı yanlış ellere geçtiyse *Kodu yenile*: eski bağlantıyla
   yeni istek yapılamaz, içeride olanlar etkilenmez.
-- **Kendi girişin.** Paylaşılan adreste kendi adresini yaz; giriş bağlantısı e-postana gelir.
-  E-posta ayarlı değilse evdeki kopyada *Kendi giriş bağlantım* düğmesi tek kullanımlık bir
-  bağlantı üretir (30 dakika).
-- **Kim, ne kadar?** Aynı tablo: durum, cihaz sayısı, son giriş, yapay zekâ kullanımı, portföy,
-  strateji ve mesaj sayısı.
+- **Kendi girişin.** Paylaşılan adreste giriş sayfasının altındaki *Giriş bağlantısı iste*'ye bas,
+  adresini ve davet kodunu yaz; giriş bağlantısı e-postana gelir. Paylaşılan kopyada içerideyken
+  *Kendi giriş bağlantım* de bağlantıyı yalnızca e-postana gönderir (orada e-posta ayarlı değilse
+  bilgisayarındaki `finsent cloud-owner-link` komutunu kullan, Render bölümünde). Evdeki kopyada
+  aynı düğme tek kullanımlık bağlantıyı doğrudan verir (30 dakika). Bağlantının sayfasındaki
+  *Bu cihazda beni hatırla*yı yalnızca kendi cihazında işaretle. Gerçek Binance anahtarını
+  yalnızca son 30 dakikada açılmış bir oturumdan bağlayabilirsin.
+- **Kim, ne kadar?** Aynı tablo: durum, şifre, cihaz sayısı, son giriş, yapay zekâ kullanımı,
+  portföy, strateji ve mesaj sayısı.
 
 ## Arkadaşların ne görür
 
-- **Giriş sayfası.** Ad, e-posta, *Erişim iste*. Sonra altı haneli kod ve "onay bekleniyor";
-  onaylayınca sayfa kendiliğinden açılır. Sekmeyi kapatırlarsa aynı cihazdan bağlantıyı yeniden
-  açmaları yeterli.
+- **Giriş sayfası.** İki sekme: *Giriş yap* (e-posta, şifre, *Beni hatırla*) ve *Davetle kayıt ol*
+  (ad, e-posta, şifre; davet kodu bağlantıdan gelir). Kayıttan sonra altı haneli kod ve "onay
+  bekleniyor"; onaylayınca sayfa kendiliğinden açılır. Sekmeyi kapatırlarsa aynı cihazdan
+  bağlantıyı yeniden açmaları yeterli. Şifresini unutan *Davetle kayıt ol*'dan aynı e-postayla
+  yeni şifre ister; sen onaylarsın.
+- **Profil** (üstteki ad düğmesi → *Profil ve oturumlar*): adını değiştirir, şifresini belirler ya
+  da değiştirir, açık oturumlarını görür ve kapatır. Davet kodu ve yapay zekâ hakkı da orada.
+- **Şifresi olmayanlara şerit.** Şifreden önce girmiş ve şifre belirlememiş davetliler sayfanın
+  üstünde *Hesabına şifre belirle* şeridini görür. Oturumları bitmeden belirlemezlerse yeni bir
+  cihaz için yeniden davet kodu ve onay gerekir.
 - **İlk giriş notu.** Yatırım tavsiyesi olmadığını, verinin kişisel kullanım için olduğunu ve
   başkasıyla paylaşılmayacağını, kendi alanının kendine özel olduğunu, yapay zekâ kotasını ve
   geri bildirim düğmesini anlatır.
@@ -146,8 +183,27 @@ olarak girdiğinde). Bekleyen biri varken menüdeki Sistem satırında sayı gö
 - **Yapay zekâ.** Asistan, strateji üretimi, metin analizi ve canlı X araması günde 30 kullanımla
   sınırlıdır (kenar çubuğunda "Yapay zekâ: bugün 3/30"). Kota dolunca ücretsiz yedeği olan
   özellikler ona düşer, diğerleri nedenini söyler.
-- **Çıkış.** Üstteki ad düğmesi → **Çıkış yap** (o cihazın oturumu biter).
+- **Çıkış.** Üstteki ad düğmesi → **Çıkış yap** (o cihazın oturumu biter; şifresi olmayana önce
+  sorulur).
+- **Binance.** Davetliler yalnızca deneme ağını (testnet, sahte para) kullanır; gerçek hesap
+  sahibine açıktır (`FINSENT_BINANCE_LIVE`).
 - **Telefon.** Menü ekranın altında yana kaydırılan tek satırdır.
+
+**Şifreli girişe geçerken (Aralık 2026, bir kez).** Yayından bir gün önce arkadaşlarına şunu
+gönder:
+
+> Merhaba! FinSent'te girişi değiştiriyorum: yarından itibaren e-posta adresin ve kendi
+> belirlediğin şifreyle gireceksin. Uygulamayı açınca üstte "Hesabına şifre belirle" çıkacak;
+> Profil sayfasından bir kez şifre belirlemen yeterli. Sonra başka telefon ya da bilgisayardan
+> "Giriş yap" sekmesinde e-posta ve şifrenle girersin. "Beni hatırla"yı yalnızca kendi cihazında
+> işaretle. Şifreni unutursan giriş sayfasındaki "Davetle kayıt ol" sekmesinden aynı e-postayla
+> yeni şifre belirle; ben onaylarım. Davet kodun Profil sayfasında da yazıyor.
+
+Şifreden önce açılmış oturumlar açıldıktan en geç 45 gün sonra (ilkleri yaklaşık 17 Ocak 2027'de)
+ya da 14 gün kullanılmazsa biter; o zamana dek şifre belirlemeyen arkadaşın yeniden davet kodu ve
+onay ister. Yayından sonra uygulamayı ilk açan sen ol: yeni sütunlar o ilk istekte eklenir (yarım
+dakika sürebilir). Sonra Sistem → Paylaşım'da *Onaysız açılmış oturumlar*a bak; tanıdığın
+cihazlara *Tanıdık*, tanımadıklarına *Kapat* de.
 
 ## Geri bildirim
 
@@ -267,8 +323,9 @@ doldurursun. Uydurma bir adres yazma: yanlış çıkarsa onay bağlantıları ba
 
 **4. Kendin gir.** İki yol var:
 
-- *E-postayla* (Resend ayarlıysa): adresi aç, davet kodunu ve kendi e-postanı yaz; giriş bağlantısı
-  e-postana gelir.
+- *E-postayla* (Resend ayarlıysa): adresi aç, giriş sayfasının altındaki *Uygulamanın sahibi misin?
+  Giriş bağlantısı iste*'ye bas, kendi e-postanı ve davet kodunu yaz; giriş bağlantısı e-postana
+  gelir.
 - *E-posta olmadan:* bilgisayarında şu komut tek kullanımlık bir giriş bağlantısı yazar (30 dakika
   geçerli). Bağlantıyı giriş yapmak istediğin tarayıcıda aç ve düğmeye bas. E-posta, Render'daki
   `FINSENT_OWNER_EMAILS` değeriyle aynı olmalı.
@@ -286,6 +343,9 @@ bağlantı da oradadır. Resend ayarlı değilse onay istekleri e-postayla gelme
 **Güncellemeler.** `main`'e birleştirilen her değişiklik Render'da kendiliğinden kurulur ve
 yayınlanır (birkaç dakika). Açık sayfalarda "yeni sürüm" bildirimi çıkar. `paylasim yayinla` bu
 kopya için gerekmez. Render yalnızca uygulamayı (PHP ve JS) kurar; veri hattının kodu oraya gitmez.
+Render'ın *Rollback* düğmesiyle şifreli girişten önceki bir sürüme dönme: o sürümde onaylı bir
+arkadaşının adresini yazan herkes şifresiz girer. Mutlaka dönmen gerekirse önce Sistem →
+Paylaşım'da her davetli için *Erişimi kaldır*'a bas.
 Sunucudaki işler için depoyu sunucuda da güncellemek (`git pull`) ve zamanlama değiştiyse
 `scripts/server/install-cron.sh`'i yeniden çalıştırmak gerekir.
 
@@ -460,19 +520,30 @@ ekip adresi, AUD, süre, e-posta); belirteç yoksa yanıt vermez.
 1. **Giriş yapmamış birine yalnızca giriş sayfası verilir.** Yayın kopyası her istekte oturumu
    (ya da Cloudflare Access kipinde imzalı belirteci) kendisi denetler; yoksa ne sayfa ne veri.
 2. **Betiğin denemesi.** Her başlatmada ve her yayında yayın kopyasına girişsiz bir istek atılır;
-   yanıt "giriş gerekli" değilse paylaşım o an durdurulur. Giriş katmanı olmayan bir sürüm
-   yayınlanamaz.
+   yanıt "giriş gerekli" değilse paylaşım o an durdurulur. Giriş katmanı olmayan ya da şifreli
+   girişten önceki bir sürüm yayınlanamaz.
 3. **Yayın kopyası dışarıya kapı açmaz:** yalnızca tünelden ve bu bilgisayarın içinden
    (`127.0.0.1:8090`) erişilir.
 4. **Belirteçlerin yalnızca özeti saklanır;** veritabanının bir kopyası oturum açmaz. Çerezleri
    sayfadaki betikler okuyamaz.
 5. **Başka sitelerden gelen yazma istekleri** reddedilir.
 6. **Davet kodu tahmini** adres başına 10, toplamda 300 hatalı denemeden sonra bir saat durur.
+7. **Şifreler** yalnızca özet olarak saklanır (`password_hash`); hiçbir yanıtta ve günlükte görünmez.
+   En az 8 karakter; çok yaygın şifreler, e-posta adresi ve ad kabul edilmez.
+8. **Şifre tahmini.** Bir adresle 15 dakikada 5 hatalı denemeden sonra o adres 15 dakika bekler
+   (doğru şifre de); o adresle daha önce girilmemiş tarayıcılar için günde 20, herkes için saatte
+   300 sınır var. Her başarısızlık aynı yanıtı alır ("E-posta ya da şifre hatalı."): bir adresin
+   içeride olup olmadığı anlaşılmaz. İçerideki bir adresin 20. hatalı denemesinde sana e-posta
+   gelir (günde bir). IP başına sınırlar yalnızca yardımcıdır: ziyaretçinin değiştirebileceği bir
+   başlıktan okunur.
+9. **Giriş sayfası** yalnızca kendi dosyalarındaki betikleri çalıştırır (Content-Security-Policy).
 
 Bilinmesi gerekenler:
 
-- **E-posta sahipliği sınanmaz** (yukarıda anlatıldı). Koruma, senin isteği tanıman ve gerekirse
-  kodu sormandır. Tanımadığın bir ad görürsen reddet; bağlantı elden ele geçmişse kodu yenile.
+- **E-posta sahipliği sınanmaz** (yukarıda anlatıldı). Koruma, ilk kayıtta ve şifre yenilemede
+  senin isteği tanıman ve kodu sormandır. Yanlışlıkla onaylanan bir şifre yenileme hesabı
+  başkasına verir; arkadaşının bütün oturumları kapandığı için hemen fark edilir. Tanımadığın bir
+  ad görürsen reddet; bağlantı elden ele geçmişse kodu yenile.
 - **Bir onay e-postası bağlantısı, onu açabilen herkes için geçerlidir.** Posta kutunu koru;
   e-postayı iletme.
 - **Ev kopyası giriş istemez.** `http://localhost:8080` bu bilgisayarda sahibindir. Bu yüzden
@@ -495,7 +566,13 @@ birleştirmeden önce ya da hemen sonra Docker'lı bir makinede koşulmalı): ya
 istemenin içeri almadığını, e-postadaki bağlantının bir kez ve yalnızca düğmeyle çalıştığını,
 onayın yalnızca isteyen tarayıcıyı içeri aldığını, sahip girişini, reddi, engeli, kod tahmininin
 kesildiğini; davetlilerin birbirinin ve sahibin verisini göremediğini, kotayı, geri bildirimi.
-Dış servise gitmez, yazdığı satırları siler.
+Dış servise gitmez, yazdığı satırları siler. 15 Aralık 2026'da şifreli giriş için baştan yazıldı
+ve **henüz koşulmadı**: birleştirmeden önce Docker'lı bir makinede iki kez koşulmalı, MySQL'le ve
+Render imajı + TiDB test kabıyla
+(`SELFTEST_IMAGE=finsent-render-test SELFTEST_DB_HOST=finsent-tidb-test SELFTEST_DB_PORT=4000`).
+Docker'sız geliştirme makinesinde aynı akışları geliştirme veritabanına karşı
+`backend/tests/e2e/auth.php` dener (yalnızca `@example.test` adresleri, sonunda siler; 15 Aralık'ta
+110 / 110). TiDB'de henüz hiç denenmedi.
 
 ## Sorun giderme
 
@@ -504,10 +581,13 @@ Dış servise gitmez, yazdığı satırları siler.
 | Bağlantı açılmıyor | Paylaşım kapalı, bilgisayar kapalı ya da uykuda, ya da geçici adres değişti. `paylasim.bat durum`; gerekirse `baslat` ve yeni bağlantıyı gönder. |
 | "Davet kodu geçersiz" | Bağlantı eksik kopyalanmış ya da kod yenilenmiş. Güncel bağlantıyı Sistem → Paylaşım'dan kopyala. |
 | İstek e-postası gelmiyor | `.env`'de `RESEND_API_KEY` ya da `FINSENT_OWNER_EMAILS` boş; Resend hesabı başka bir adresle açılmış (alan adsız yalnızca kendi adresine gönderir); e-posta gereksiz klasöründe; aynı kişi için 10 dakikada birden çok e-posta gönderilmez. İstek her durumda Sistem sayfasında durur. |
+| "E-posta ya da şifre hatalı" | Yanlış e-posta ya da şifre; kişinin hiç şifresi yok (şifreden önce girmiş ve belirlememiş); ya da isteği hâlâ onay bekliyor. Şifresi yoksa ya da unuttuysa *Davetle kayıt ol*'dan aynı e-postayla yeni şifre ister, sen onaylarsın. |
+| "Bu adresle çok fazla hatalı deneme yapıldı" | 15 dakikada 5 hatalı şifre: 15 dakika bekler. "Bugün çok fazla" diyorsa o adresle daha önce girilmemiş tarayıcılar ertesi güne kadar bekler; daha önce girdiği cihazdan girebilir. |
 | Arkadaşım "onay bekleniyor"da kaldı | İsteği onaylamamışsın, yanlış isteği onaylamışsın (kodlara bak) ya da adresi engelli. |
 | "Çok fazla hatalı deneme" | Davet kodu art arda yanlış girilmiş; bir saat sonra açılır. |
 | Düğmeler "Bu istek uygulamanın kendi sayfasından gelmiyor" diyor | Kendi alan adınla: `FINSENT_PUBLIC_URL` adresle aynı değil. |
-| "Bağlantı kesildi ya da oturumun sona erdi" | Oturum bitmiş ya da erişim kaldırılmış: sayfayı yenileyince giriş sayfası gelir. |
+| "Oturumun sona erdi" | Süresi dolmuş (hatırlanan 30 gün, hatırlanmayan 12 saat ya da 2 saat kullanılmadan), başka bir yerden kapatılmış ya da erişim kaldırılmış: *Giriş yap* giriş sayfasını açar. |
+| "Sunucuya ulaşılamıyor" | İnternet yok ya da kopya uykudan uyanıyor (Render'da ilk açılış bir dakika sürebilir): *Yeniden dene*. |
 | Yeni sürüm görünmüyor | `paylasim.bat durum` yayındaki sürümü ve `main`'de bekleyen değişiklik sayısını gösterir. |
 | Cloudflare Access kipinde "belirteç başka bir uygulama / kuruluş için düzenlenmiş" | `FINSENT_ACCESS_AUD` ya da `FINSENT_ACCESS_TEAM` yanlış. |
 

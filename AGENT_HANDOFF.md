@@ -1,7 +1,7 @@
 # FinSent: agent devir dosyası (handoff)
 
 > Bu dosya, projeyi devralacak bir yapay zekâ ajanı ya da geliştirici için yazıldı. Projede ne var, neler yapıldı, neler denendi ve tutmadı, açık işler neler ve nelere dokunulmamalı, hepsi burada.
-> Son güncelleme: 2026-12-14 (§35: VİOP sekmesi: Borsa İstanbul'un günlük vadeli işlem ve opsiyon bülteni, akşam işi `viop`, `#/viop` sayfası, hisse sayfasında VİOP kartı, asistanda `get_viop`; §2'de bir kural, §3 test sayıları, §5, §10, §11 güncellendi). Önceki: 2026-12-06 (§33: şirketlerin mali tabloları: İş Yatırım ve SEC, gece işi `financials`, hisse sayfasında kart, asistanda `get_financials`. §31: sunucu kopyanın tek yazarı; KAP dakikalar içinde ve hafta sonu da, X'te en çok konuşulanlar, tahmin/model sepeti/altın/fonlar sunucuda, Veri tazeliği, sepet takibi kopyada, onaylı adreslerin her cihazdan girişi, tek harfli ABD sembolleri. §30: hep açık sunucu veriyi doğrudan ve yalnızca ekleyerek yazıyor, 15 dakika gecikmeli canlı fiyat, kıymetli madenler sayfası, "Özgür Demirtaş'a sor" asistanı ve onay kartları, yeni logo, yerleşim, arama; §2'de üç yeni kural; §3 test sayıları ve Docker'sız çalıştırma; §10, §11, §12 güncellendi), 2026-12-03 (§29d: hep açık kopya kuruldu, saklanan cevaplar), 2026-12-01 (§29–§29c: paylaşım), 2026-11-30 (§27, §28), 2026-11-29 (aracı kurum dağılımı §26; fonlar §25: Ağustos–Eylül raporları ve Ekim'de her fon türü, altı düzen ve OCR, fiyatla tarihleme, bedelsiz düzeltmesi, muafiyet durumu). Önceki: 2026-11-28 (model sepeti §20, takas ve takas sinyalleri §21, eksik gün tamamlama ve gün içi KAP akışı §22, Kronos §23, tek parametreli kural sepeti §24, fonlar §25), 2026-11-26 (§14–§18).
+> Son güncelleme: 2026-12-15 (§36: giriş v2: e-posta + şifre, "Beni hatırla" ve oturum süreleri, profil `#/profil`, eski e-postayla giriş yolunun kapanması ve onaysız açılmış oturumlar; Binance gerçek hesap sahibe özel, `/api/quote` son bilinen fiyat, asistanda para taşımanın bedeli, VİOP kaldıraç uyarısı başta; §2'de bir kural, §3 test sayıları, §29b ve §31'deki giriş satırları düzeltildi). Önceki: 2026-12-14 (§35: VİOP sekmesi: Borsa İstanbul'un günlük vadeli işlem ve opsiyon bülteni, akşam işi `viop`, `#/viop` sayfası, hisse sayfasında VİOP kartı, asistanda `get_viop`; §2'de bir kural, §3 test sayıları, §5, §10, §11 güncellendi). Önceki: 2026-12-06 (§33: şirketlerin mali tabloları: İş Yatırım ve SEC, gece işi `financials`, hisse sayfasında kart, asistanda `get_financials`. §31: sunucu kopyanın tek yazarı; KAP dakikalar içinde ve hafta sonu da, X'te en çok konuşulanlar, tahmin/model sepeti/altın/fonlar sunucuda, Veri tazeliği, sepet takibi kopyada, onaylı adreslerin her cihazdan girişi, tek harfli ABD sembolleri. §30: hep açık sunucu veriyi doğrudan ve yalnızca ekleyerek yazıyor, 15 dakika gecikmeli canlı fiyat, kıymetli madenler sayfası, "Özgür Demirtaş'a sor" asistanı ve onay kartları, yeni logo, yerleşim, arama; §2'de üç yeni kural; §3 test sayıları ve Docker'sız çalıştırma; §10, §11, §12 güncellendi), 2026-12-03 (§29d: hep açık kopya kuruldu, saklanan cevaplar), 2026-12-01 (§29–§29c: paylaşım), 2026-11-30 (§27, §28), 2026-11-29 (aracı kurum dağılımı §26; fonlar §25: Ağustos–Eylül raporları ve Ekim'de her fon türü, altı düzen ve OCR, fiyatla tarihleme, bedelsiz düzeltmesi, muafiyet durumu). Önceki: 2026-11-28 (model sepeti §20, takas ve takas sinyalleri §21, eksik gün tamamlama ve gün içi KAP akışı §22, Kronos §23, tek parametreli kural sepeti §24, fonlar §25), 2026-11-26 (§14–§18).
 > Kavramların açıklamalı eğitim versiyonu [docs/EGITIM.md](docs/EGITIM.md) dosyasındadır. Hep açık sunucudaki işlerin kılavuzu: [docs/sunucu.md](docs/sunucu.md); paylaşım kılavuzu: [docs/paylasim.md](docs/paylasim.md).
 
 ---
@@ -42,6 +42,7 @@ Proje başlangıçta bir CV proje tanımından yola çıktı. Kullanıcı Türk�
 | **Asistan kullanıcının verisini onay kartı olmadan değiştirmez.** Portföy, emir, sıfırlama, silme, toplu alarm ve her alarm silme bir plandır; tarayıcı, kullanıcı düğmeye basınca uygular. Tek istisna: kullanıcının kendi mesajında istediği tek bir yeni alarm (tur başına en çok bir). Model metninden yazmaya giden bir yol eklenmez. | Yapıştırılan metin ya da bir web sayfası modele talimat verebilir; kullanıcının verisi onun onayıyla değişir (§30b) |
 | Borsa İstanbul'un VİOP bültenine **dürüst User-Agent** ve seyrek istekle gidilir: işlem günü başına tek dosya, 3 sn aralık, tutulan gün bir daha istenmez. 403 / 418 / 429 işi durdurur, 7 gün yalnızca günün dosyası istenir. VİOP tabloları herkese açık veri paketine, `seed`'e ve `cloud-push`'a **konmaz**, toplu dışa aktarılmaz; kaynak her görünümde adıyla ve bağlantısıyla gösterilir. Borsa İstanbul itiraz ederse iş durdurulur. | Sitenin koşulları kopyalamayı ve "ileride kullanılmak üzere saklamayı" yasaklıyor; gün sonu VİOP verisi lisanslı bir ürün. Kişisel araştırma kopyasıdır (§35) |
 | Paylaşılan kopya (**`FINSENT_REQUIRE_LOGIN=1`**) giriş yapmamış birine giriş sayfasından başka **hiçbir şey** vermez (onaylı oturum ya da Access belirteci); kişisel tablolar `owner` sütunuyla süzülür. Bu ikisine dokunan her değişiklikten sonra `python backend/tests/e2e/share_selftest.py` çalıştırılır. Tünel belirteci (`CLOUDFLARE_TUNNEL_TOKEN`) bir sırdır: yazdırılmaz, sohbete istenmez. | Kullanıcı uygulamayı yalnızca seçtiği kişilere açıyor (§29); bir sızıntı hem gizlilik hem veri lisansı sorunu |
+| **Şifre taşıyan her parametre `#[\SensitiveParameter]` alır**; şifre ve özeti hiçbir hata mesajına, günlüğe ya da yanıta girmez (Render: `zend.exception_ignore_args = On`). `SignIn::request()` hiçbir zaman `approved` satır eklemez; içeri yalnızca doğru şifre, sahibin onayı ya da sahibin mail bağlantısı alır; paylaşılan kopyada oturumdan istenen sahip bağlantısı yanıtta dönmez, yalnızca e-postaya gider. `SignIn.php`, `AccessController.php`, `index.php`, `giris.html`, `giris.js` **`e896c56`'ya geri alınmaz** (Render'ın *Rollback* düğmesiyle de); `SignIn::PASSWORD_SIGNIN` silinmez (`paylasim yayinla` onu arar). Giriş sayfasında satır içi betik olmaz (CSP). | Şifreli giriş (§36): eski sürüm e-postayla girişi herkese yeniden açar; Render günlüğü yığın izini argümanlarıyla tutuyordu |
 
 ---
 
@@ -75,15 +76,16 @@ docker compose exec airflow finsent seed   # veri: GitHub Release data-* (~730 M
 
 **Bellek:** Docker Desktop (WSL2) ~8 GB. `mem_limit` değerleri: airflow 5g, mysql 1536m. Hisse tahmin modelinin yeniden eğitimi ~3 GB kullanır. Eskiden VM'i kilitliyordu, çözümü slim float32 frame ve joblib kaydıydı. VM kilitlenirse: `wsl --shutdown` ve Docker Desktop'ı yeniden başlatın.
 
-**Testler (sayılar 2026-12-14):**
+**Testler (sayılar 2026-12-15):**
 - Python: `cd pipeline && .venv/bin/python -m pytest tests -q -p no:cacheprovider` (**503 test**, ~26 sn; masaüstünde depo kökündeki `.venv` ile `python -m pytest pipeline/tests -q`). Takım, çağıran kabuğun bütün `FINSENT_*`, `MYSQL_*`, `XAI_*`, `ANTHROPIC_*`, `JARVIS_*`, `MLFLOW_*` değişkenlerini ilk `Settings()`'ten önce siler (`FINSENT_KAP_SAMPLE` hariç), `FINSENT_LLM_PROVIDER=lexicon` ve `FINSENT_KAP_MODE=sample` sabitler ve döngü adresi dışındaki her bağlantıyı `AssertionError` ile düşürür (`pipeline/tests/conftest.py`): `.env` ya da `scripts/server/env.sh` okunmuş bir kabukta koşmak güvenlidir. `test_paper_follow::test_run_job_round_trip_and_timeout` zamanlamaya duyarlı: makine yük altındayken (GPU işi sürerken) bir kez kaldı, tek başına ve yeniden koşunca geçti. 6 Aralık'ta bir koşu da yaklaşık on dakika çıktısız asılı kaldı (başka ajanlar aynı anda dosya düzenliyordu); hangi testin takıldığı bulunamadı, yinelenince temiz geçti.
-- JS: `node --test 'backend/tests/js/*.test.js'` (**160 test**; Node 18+, bağımlılık yok). Strateji motoruna ek olarak: `agent-md`, `agent-plan`, `brand-mark`, `search`, `page-helpers`, `financials`, `viop` ve birkaç küçük dosya. `search` ve `page-helpers` saf yardımcıları `app.js`'ten **ilk satırlarına bakarak keser**; `viop` da `viop.js`'in saf bölümünü (`// ---- pure:` … `// ---- end pure ----`) ve metinlerini (oradan `// ---…--- small pieces` satırına kadar; metinler tanımlandıkları yerde `app.js` çağırmamalı) işaret satırlarından keser. O satırları değiştirirken testi de güncelleyin.
-- PHP: `php backend/tests/php/run.php` (**74 kontrol**; saf: veritabanı ve e-posta yok; `backend/vendor` gerekir: `cd backend && composer install`). Ana makinede PHP yoksa: `web` konteynerine yalnızca `public`, `src`, `vendor`, `sql` bağlı olduğu için `tests/` klasörü `docker cp` ile konteynere kopyalanıp orada koşulur.
-- Uçtan uca: `python backend/tests/e2e/share_selftest.py` (Docker ister; son koşu 3 Aralık'ta 168 kontrol). 6 Aralık'ta `/api/live`, `/api/metals`, `POST /api/agent/plan` ve alarm sınırı denemeleri eklendi ama **koşulmadı** (§30).
+- JS: `node --test 'backend/tests/js/*.test.js'` (**185 test**; Node 18+, bağımlılık yok). Strateji motoruna ek olarak: `agent-md`, `agent-plan`, `brand-mark`, `search`, `page-helpers`, `financials`, `viop`, `giris` (`giris.js`'in saf bölümü ve `giris.html`), `share` (`share.js` ile `profil.js`'in saf bölümleri), `config` (`php.ini`, `.htaccess` ve `index.php`'deki CSP, `paylasim.sh` / `.bat`'ın şifreli giriş denetimi: `run.php`'nin göremediği dosyalar) ve birkaç küçük dosya. `search` ve `page-helpers` saf yardımcıları `app.js`'ten **ilk satırlarına bakarak keser**; `viop` da `viop.js`'in saf bölümünü (`// ---- pure:` … `// ---- end pure ----`) ve metinlerini (oradan `// ---…--- small pieces` satırına kadar; metinler tanımlandıkları yerde `app.js` çağırmamalı) işaret satırlarından keser. O satırları değiştirirken testi de güncelleyin.
+- PHP: `php backend/tests/php/run.php` (**89 kontrol**; saf: veritabanı ve e-posta yok; `backend/vendor` gerekir: `cd backend && composer install`). Ana makinede PHP yoksa: `web` konteynerine yalnızca `public`, `src`, `vendor`, `sql` bağlı olduğu için `tests/` klasörü `docker cp` ile konteynere kopyalanıp orada koşulur.
+- Uçtan uca: `python backend/tests/e2e/share_selftest.py` (Docker ister; son koşu 3 Aralık'ta 168 kontrol). 6 Aralık'ta `/api/live`, `/api/metals`, `POST /api/agent/plan` ve alarm sınırı denemeleri eklendi ama **koşulmadı** (§30). 15 Aralık'ta onaylı giriş bölümü şifreli giriş için baştan yazıldı (yeni fikstür `backend/tests/e2e/auth.php`); **koşulmadı**, birleştirmeden önce MySQL'le ve Render imajı + TiDB ile iki kez koşulmalı (§36). Docker'sız makinede aynı akışlar `auth.php`'nin kendi takımıyla denenir (aşağıda).
 
 **Docker'ı ve `php`'si olmayan makinede (hep açık Linux sunucusu):**
 - Veri hattı `pipeline/.venv` ve `scripts/server/env.sh` ile çalışır; göl bir klasördür (`FINSENT_LAKE_DIR`), depolar `~/finsent-data/market/` altındadır (depodaki `data/` klasörü orada uid 50000'e aittir, yazılamaz). Kılavuz: [docs/sunucu.md](docs/sunucu.md).
-- `http://localhost:8080` çalışma klasöründeki `backend/public` ve `backend/src`'yi canlı sunan bir geliştirme sunucusuysa PHP testleri onun içinde koşulabilir: `run.php`, içindeki `dirname(__DIR__, 2)` → `dirname(__DIR__)` yapılarak `backend/public/` altına rastgele bir adla kopyalanır, bir kez istenir ve silinir. **Yalnızca geliştirme hilesidir; dosya sunulan klasörde asla kalmamalı** (6 Aralık'ta böyle 45 / 45 geçti; 14 Aralık'ta bir çalışma ağacının kopyasıyla 74 / 74). Sözdizimi için `php-parser` (node) kullanıldı.
+- `http://localhost:8080` çalışma klasöründeki `backend/public` ve `backend/src`'yi canlı sunan bir geliştirme sunucusuysa PHP testleri onun içinde koşulabilir: `run.php`, içindeki `dirname(__DIR__, 2)` → `dirname(__DIR__)` yapılarak `backend/public/` altına rastgele bir adla kopyalanır, bir kez istenir ve silinir. **Yalnızca geliştirme hilesidir; dosya sunulan klasörde asla kalmamalı** (6 Aralık'ta böyle 45 / 45 geçti; 14 Aralık'ta bir çalışma ağacının kopyasıyla 74 / 74; 15 Aralık'ta 89 / 89; betik `~/finsent-dev/work/fx-php-backend/runphp-wt.sh <ağaç>`). Sözdizimi için `php-parser` (node) kullanıldı (`phplint.mjs`).
+- Aynı yolla veritabanlı giriş akışları: `runphp-e2e.sh <ağaç> [suite|census]` çalışma ağacının `backend/tests/e2e/auth.php`'sini geliştirme MySQL'ine karşı koşar (15 Aralık: 110 / 110). Yalnızca `@example.test` satırları yazar, sonunda ne olursa olsun siler; veritabanı yerel değilse ya da erişim tablolarında başka adreslerin satırı varsa çalışmaz. `census` yalnızca okur.
 - O geliştirme sunucusunda opcache değişen dosyayı yaklaşık 2 saniye sonra yeniden okur: bir PHP düzenlemesinin hemen ardından atılan `/api/health` isteği eski kodu sınayabilir.
 - Uçtan uca öz-test ve `finsent.sh` / `paylasim.sh` orada çalışmaz (Docker).
 
@@ -889,17 +891,17 @@ Kullanıcı: "sadece ben yakın arkadaşlarıma paylaşacağım bu uygulamayı, 
 Kullanıcı ilk kurulumu görünce: "alan adına ücret ödemek istemiyorum … sürekli de açık kalsın istiyorum, Hugging Face'in sağladığı Space gibi bir şey … Cloudflare'e sürekli girip mailleri ekleyemem; linkini veririm, giriş yapmaya çalışan kişinin maili bana gelir, ben onay verebilirim mailden".
 
 **Giriş artık varsayılan olarak sahibin onayıyla** (`FINSENT_SIGNIN=approval`; Cloudflare Access `FINSENT_SIGNIN=access` olarak duruyor). `backend/src/SignIn.php`, `Mailer.php`, `Settings.php`, `Controllers/AccessController.php`, `public/giris.html`, `src/cli.php`.
-- Akış: davet kodlu bağlantı → ad + e-posta → `POST /api/giris/iste` → tarayıcıya cihaz belirteci (`fs_device` çerezi) ve 6 haneli kod → sahibe e-posta + uygulamada istek → onay → bekleyen tarayıcının `GET /api/giris/durum` sorgusu oturum çerezini (`fs_session`, 60 gün, kullanıldıkça yenilenir) alır.
-- **Yazılan adres kanıt değildir** (yalnız sahibe e-posta gidiyor): onaylanan şey cihazdır, kod bunun içindir. Zaten içeride olan bir adres adına gelen istek e-postada ve arayüzde işaretlenir. Daha güçlüsü (yapılmadı): içerideki kişinin yeni cihazını kendi açık oturumundan onaylaması.
-- **Sahip onayla girilmez:** sahip adresi yazılırsa `kind = 'owner'` istek oluşur, e-postaya `/gir/{id}.{belirteç}` bağlantısı gider (30 dk, tek kullanım), oturum bağlantıyı açan tarayıcıda açılır. Evdeki kopyadan `POST /api/access/owner-link` ile de üretilir.
+- Akış: davet kodlu bağlantı → ad + e-posta → `POST /api/giris/iste` → tarayıcıya cihaz belirteci (`fs_device` çerezi) ve 6 haneli kod → sahibe e-posta + uygulamada istek → onay → bekleyen tarayıcının `GET /api/giris/durum` sorgusu oturum çerezini (`fs_session`, 60 gün, kullanıldıkça yenilenir) alır. (§36'dan beri oturum uzamaz: hatırlanırsa 30 gün, yoksa 12 saat.)
+- **Yazılan adres kanıt değildir** (yalnız sahibe e-posta gidiyor): onaylanan şey cihazdır, kod bunun içindir. Zaten içeride olan bir adres adına gelen istek e-postada ve arayüzde işaretlenir. (§36'dan beri: kayıtta şifre de yazılır; onaydan sonra kişi her cihazdan e-posta ve şifresiyle girer. İçerideki adres için gelen istek "yeni cihaz" (şifresi yok) ya da "şifre yenileme"dir (şifresi var); "Engelle" yoktur.) Daha güçlüsü (yapılmadı): içerideki kişinin yeni cihazını kendi açık oturumundan onaylaması.
+- **Sahip onayla girilmez:** sahip adresi yazılırsa `kind = 'owner'` istek oluşur, e-postaya `/gir/{id}.{belirteç}` bağlantısı gider (30 dk, tek kullanım), oturum bağlantıyı açan tarayıcıda açılır. Evdeki kopyadan `POST /api/access/owner-link` ile de üretilir. (§36'dan beri kayıt formuna yazılan sahip adresi `ignored` olur, mail gitmez; sahip bağlantıyı giriş sayfasındaki ayrı formdan, davet koduyla ister. Paylaşılan kopyada içerideyken `owner-link` bağlantıyı yanıtta vermez, e-postaya gönderir.)
 - E-postadaki `/onay/{id}.{belirteç}` sayfası GET ile hiçbir şey değiştirmez; karar POST düğmesiyle. Bağlantılar tek kullanımlık; taban adres `FINSENT_PUBLIC_URL` → `app_settings.public_url` (betik yazar) → en son istek Host'u. Sayfalar `Referrer-Policy: no-referrer`.
 - Sınırlar: hatalı davet kodu adres başına 10/saat, toplam 300/saat (kod ~50 bit); geçerli istek 20/saat; e-posta 40/gün, kişi başına 10 dakikada bir; kişi başına en çok 3 bekleyen istek. Engelli adres normal yanıt alır, sessizce bekler (`status = 'ignored'`).
 - Tablolar: `access_people`, `access_requests`, `access_sessions`, `app_settings`. Belirteçlerin yalnızca SHA-256 özeti saklanır. Hepsi `snapshot.PERSONAL` içinde.
-- Giriş yapmadan erişilen uçlar yalnızca `index.php` başındaki blok: `/api/giris/iste`, `/api/giris/durum`, `/onay/…`, `/gir/…` ve (401'de) giriş sayfası. Oraya ekleme yapmak güvenlik kararıdır.
+- Giriş yapmadan erişilen uçlar (§36'daki hâliyle): `index.php` başındaki onaylı giriş bloğu (`/api/giris/iste`, `/api/giris/durum`, `/api/giris/gir`, `/api/giris/sahip`, `/onay/…`, `/gir/…`), 401'de giriş sayfası (ve Apache'nin doğrudan sunduğu `/giris.html`, Render'ın sağlık denetimi), veritabanındaki anahtarla `POST /api/warm` (§29d), tek kullanımlık belirteçle `POST /api/jobs/*` (§31) strateji kum havuzu betiği `/assets/strategy/sandbox.js` ve Apache'nin doğrudan sunduğu durağan dosyalar (`/assets/…`, simgeler; veri yok). Tam liste §36'da. Oraya ekleme yapmak güvenlik kararıdır.
 - **E-posta Resend HTTPS API'si ile** (`RESEND_API_KEY`): ücretsiz barındırıcılar SMTP kapılarını kapatıyor; alan adsız Resend yalnızca hesabın kendi adresine gönderir (403 `validation_error` aksi halde), bu uygulamanın tek alıcısı o. Resend `User-Agent` başlığı ister. Anahtar yoksa istekler yalnızca uygulamada görünür.
 - **PHP uyarıları artık yanıta yazılmıyor** (`display_errors=0`, `index.php` başı): bir uyarı başlıkları (çerez, JSON) bozuyor ve dosya yolu gösteriyordu.
 
-**Tünel.** `CLOUDFLARE_TUNNEL_TOKEN` yoksa `paylasim baslat` bir **Quick Tunnel** açar (`tunnel-quick` servisi, profil `share-quick`): hesap ve alan adı yok, adres `*.trycloudflare.com`, **her başlatmada değişir**, Cloudflare "test ve geliştirme için" diyor (200 eşzamanlı istek, SSE yok, süre garantisi yok). Betik adresi günlükten okur (`cli.php tunnel-url`), `app_settings.public_url`'e yazar, davet bağlantısını basar. Adres değişince çerezler de boşa düşer: herkes yeniden onay ister. **Gerçek bir Quick Tunnel bu makinede açılmadı** (kullanıcıdan izin beklendi); adres okuma günlük benzetimiyle sınandı.
+**Tünel.** `CLOUDFLARE_TUNNEL_TOKEN` yoksa `paylasim baslat` bir **Quick Tunnel** açar (`tunnel-quick` servisi, profil `share-quick`): hesap ve alan adı yok, adres `*.trycloudflare.com`, **her başlatmada değişir**, Cloudflare "test ve geliştirme için" diyor (200 eşzamanlı istek, SSE yok, süre garantisi yok). Betik adresi günlükten okur (`cli.php tunnel-url`), `app_settings.public_url`'e yazar, davet bağlantısını basar. Adres değişince çerezler de boşa düşer: herkes yeniden onay ister (§36'dan beri şifresi olan e-posta ve şifresiyle girer). **Gerçek bir Quick Tunnel bu makinede açılmadı** (kullanıcıdan izin beklendi); adres okuma günlük benzetimiyle sınandı.
 
 **Barındırma araştırması (servislerin kendi sayfalarından, 2026-12-01).**
 - Hugging Face: "Static Spaces are free for everyone. Gradio and Docker Spaces run on compute and require a paid plan to create: PRO" (9 $/ay). Ayrıca disk kalıcı değil, dışarıya yalnızca 80/443/8080.
@@ -1182,9 +1184,10 @@ ile işlenir: sunucu tek kullanımlık anahtarın SHA-256'sını `app_settings.j
 `app_settings.host_status` yazar; Sistem sayfasının başında "Veri tazeliği" (misafir yalnızca veri
 setlerini görür, `GET /api/host-status`).
 
-**Giriş.** Onaylı bir adres başka bir cihazdan davet kodu ve onay olmadan girer; sahibe "yeni bir
-cihazdan girdi" maili gider (Sistem'den engellenebilir). Bilinen bedel: yazılan adres doğrulanmaz,
-onaylı birinin adresini bilen onun yerine girebilir. Sahip adresleri yine mail bağlantısıyla girer.
+**Giriş (kaldırıldı, §36).** Onaylı bir adres başka bir cihazdan davet kodu ve onay olmadan giriyordu;
+sahibe "yeni bir cihazdan girdi" maili gidiyordu (88d4a3a). Bilinen bedeli (onaylı birinin adresini
+bilen onun yerine girebiliyordu) yüzünden 15 Aralık'ta kapandı: o yolla açılmış oturumlar `via =
+'onaysiz'` işaretlenir ve Sistem'de "Onaysız açılmış oturumlar" altında sahibin kararını bekler.
 
 **Geri bildirimler.** #1 (AT&T): sembol deseni `{2,12}` tek harfli ABD hisselerini (T, F, C, V, A, …)
 geçersiz sayıyordu; her yerde `{1,12}`. #4001: çift sayfası ve portföy emir kutusu ada göre öneri
@@ -1665,3 +1668,248 @@ söyler).
   kapatır.
 - Kapsam dışı bırakılanlar: akşam seansı ve geçici bülten, `viopms`, örtük oynaklık ve Greek'ler, TLREF adil değeri, canlı Takasbank
   teminatı, iki seanstan eski opsiyon zincirleri, EURTRY ve madenlerde spot, strateji laboratuvarı.
+
+## 36. Giriş v2: e-posta + şifre, oturum süreleri, profil; Binance, fiyat, asistan, VİOP düzeltmeleri (2026-12-15, kullanıcı isteği)
+
+**Neden.** Bir davetlinin geri bildirimi (#12001): başka bir tarayıcıda kendisinden "kullanıcı adı" ve "referans" istendi, ikisini
+de hiçbir yerde bulamadı; uygulama ona yalnızca e-postasını gösteriyor, bir kez girince de bir daha hiç sormuyor. Bir arkadaşın
+mesajları: e-postayla giriş güvenli değil, profil sayfası yok, oturum hiç bitmiyor. Üçü de doğruydu: 88d4a3a'dan (§31) beri onaylı
+bir adresi yazan herkes başka bir cihazdan davet kodu ve onay olmadan giriyordu; oturum 60 gündü ve her kullanımda uzuyordu; ad ve
+davet kodu (o "referans") misafire hiçbir ekranda gösterilmiyordu. Bir tarayıcı ajanının raporu üç şey daha buldu: Binance
+sayfasında misafir de gerçek anahtar bağlayıp gerçek emir verebiliyor ve gerçek bot açabiliyordu (hiçbir uç sahibi denetlemiyordu);
+`GET /api/quote/{symbol}` kaynak (Yahoo, Binance) yanıt vermeyince 502 dönüyordu; asistan para taşımayı anlatırken valör, stopaj ve
+maliyetten söz etmiyordu. Ayrıca VİOP sayfasının kaldıraç uyarısı yalnızca en alttaki kartta duruyordu.
+
+**Nasıl yapıldı.** Beş harita (`auth-map`, `binance-map`, `quote-502`, `assistant-prompt`, `viop-risk`) ve iki taslak (güvenlik
+önce, arkadaşın telefonu önce) `~/finsent-dev/data/auth-design/spec.md`'de birleşti: kararlar ve gerekçeleri spec §2, uç sözleşmesi
+§7, yayın §15, elle deneme listesi §16, sahibe ve arkadaşlara söylenecekler §17. İki kişi paralel yazdı (PHP, ön yüz), birleştirme,
+sonra saldırgan ve ön yüz incelemesi ve düzeltme (aşağıda "İncelemeden sonra"). Spec dört parça önerir: **PR1 giriş (bölünmeden
+birleştirilir)**, PR2 Binance, PR3 fiyat + asistan, PR4 VİOP. Hepsi `claude/auth-1215` dalında birlikte.
+
+**Sahibin kararları (spec §18, hepsi varsayılan).** Eski yolun oturumları kalır, `onaysiz` işaretli; sahip "Tanıdık" diyene dek o
+oturum ilk şifreyi belirleyemez ve öbür oturumları kapatamaz. Davet kodu misafirin profilinde görünür. "Beni hatırla" işaretsiz
+gelir. Sahibin şifresi yok (yalnızca mail bağlantısı). Süreler aşağıda. `FINSENT_BINANCE_LIVE=owner`,
+`FINSENT_BINANCE_LIVE_MAX_USDT=100`, gerçek anahtar yalnızca en çok 30 dakikalık oturumdan. `runphp-wt.sh` kullanılabilir (ana
+kopyanın `backend/public` klasörüne geçici bir klasör yazar ve siler). IP başına sınırlar yalnızca yardımcı.
+
+**Ne yapıldı (giriş, PR1).** `SignIn.php` büyük ölçüde yeniden; `Auth.php`, `AccessController.php`, yeni `ProfileController.php`,
+`AccountController.php`, `Routes.php`, `index.php`, `.htaccess`, `schema.sql`, `deploy/render/php.ini`, `render.yaml` (yorum);
+`giris.html` + yeni `assets/giris.js`, `share.js`, yeni `assets/profil.js`, `app.html`, `app.css`; `paylasim.sh` / `.bat`.
+- **Giriş sayfası:** iki sekme, *Giriş yap* (e-posta, şifre, "Göster", *Beni hatırla*) ve *Davetle kayıt ol* (*Adın*: "Uygulamada
+  bu adla görünürsün", e-posta, şifre; davet kodu bağlantıdan gelir, `?davet=`). Altta *Uygulamanın sahibi misin? Giriş bağlantısı
+  iste*. Girişten sonra aynı `#/…` sayfası açılır (`location.replace`). Şifreyi unutan *Davetle kayıt ol*'dan aynı e-postayla yeni
+  şifre ister; şifre istekte özetli bekler, sahip onaylayınca geçerli olur (onaydan sonra ikinci adım yok).
+- **İstek türleri** (mail, `/onay` sayfası ve Sistem aynı metni söyler): *yeni* ("kayıt olmak istiyor"), *yeni cihaz* (içeride,
+  şifresi yok: onay yazdığı şifreyi belirler), *şifre yenileme* (içeride, şifresi var: onay bütün oturumlarını kapatır, bilinen
+  tarayıcılarını unutur), *yeni cihaz (eski istek)* (`old`: içerideki birinin v2'den önce kalmış şifresiz isteği; onay yalnızca o
+  cihazı içeri alır, şifreye ve oturumlara dokunmaz). Son üçünde kayıtlı ve yazılan ad yan yana, "Engelle" yok (sunucu da 409
+  verir). Onaylanan istek kişinin öbür bekleyen isteklerini kapatır, onların şifre özetini siler.
+- **Profil** `#/profil` (`profil.js`): ad değişir (üst çubukta hemen), e-posta salt okunur, misafire davet kodu, şifre belirleme /
+  değiştirme ("Diğer cihazlardaki oturumlarımı kapat"), açık oturumlar ve tek tek "Kapat". Üst çubukta baş harfli avatar; menüde ad,
+  e-posta, *Profil ve oturumlar*. Şifresiz misafire üstte *Hesabına şifre belirle* şeridi (oturumun son günüyle; `onaysiz`
+  oturumda "Bu cihaz onaysız açıldı…"). Şifresiz biri çıkış yapmadan önce uyarılır.
+- **Sahibin Sistem → Paylaşım'ı:** *Şifre* sütunu (var / yok, bugünkü hatalar), kişinin oturumları, *Tüm oturumlarını kapat*,
+  *Şifresini sil* (isteğe bağlı oturumlarla), *Onaysız açılmış oturumlar* (*Tanıdık* / *Kapat*), *Son girişler* (son 30).
+  *Erişimi kaldır* artık şifreyi de siler ve bilinen tarayıcıları unutur.
+- **Sahip:** şifresi yok. Giriş bağlantısını giriş sayfasındaki form (`/api/giris/sahip`, davet kodu ister) ya da Sistem'deki
+  *Kendi giriş bağlantım* (`POST /api/access/owner-link`) verir; `/gir/…` sayfasında "Bu cihazda beni hatırla (30 gün)". Paylaşılan
+  kopyada oturumdan istenen bağlantı **yanıtta dönmez, yalnızca e-postaya gider** (`{mailed: true}`; e-posta ayarlı değilse 400 ve
+  `finsent cloud-owner-link`'i gösterir; dakikada bir, yoksa 429). Evde (oturum yok) ve `cloud-owner-link` komutunda bağlantı
+  eskisi gibi doğrudan verilir. Sahip adresi kayıt formuna yazılırsa istek `ignored` olur, sessizce bekler.
+- **Yeni uçlar** (oturumlu): `GET /api/me/profile`, `POST /api/me/name`, `/api/me/password`, `/api/me/sessions/{id}/end`,
+  `/api/me/sessions/end-others`; sahibe `GET /api/access/sessions`, `POST /api/access/sessions/{id}/end|vouch`. `/api/me/*` hiçbir
+  zaman başka ziyaretçi için saklanmaz (`run.php`).
+
+**Kurallar.**
+- İçeri yalnızca üç şey alır: doğru şifre, sahibin bekleyen bir tarayıcıyı onaylaması, sahibin mail bağlantısı.
+  `SignIn::request()` hiçbir zaman `approved` satır eklemez, `AccessController::request()` `SignIn::status()`'u çağırmaz (ikisini
+  de `run.php` iğneler). Yazılan adres yine kanıt değildir: ilk kayıtta ve şifre yenilemede sahip arkadaşına ekrandaki 6 haneli
+  kodu sorar.
+- **Tek yanıt:** her başarısız giriş (bilinmeyen, sahip, bekleyen, engelli, şifresiz adres, yanlış şifre) aynı 401
+  `E-posta ya da şifre hatalı.` alır ve tam bir `password_verify` yapılır (şifresiz adreste kapsayıcı başına bir kez üretilip geçici
+  dosyada tutulan sahte özete karşı, `dummyHash()`). Kayıt her adrese `{status: 'pending', code}` döner; hiçbir yanıtta `kind` yok.
+- **Sınırlar** (`access_requests`'te `kind = 'login'` satırlarıyla, her özetten önce): adres başına 15 dakikada 5 hata, her
+  tarayıcıya (kilitliyken doğru şifre de 429); o adresle girmemiş tarayıcılara adres başına günde 20, herkese saatte 300; IP başına
+  15 dakikada 20 (yardımcı: adres ziyaretçinin değiştirebildiği `X-Forwarded-For`'un ilk girdisinden okunur). "Bilinen tarayıcı" =
+  o adresle girmiş `fs_known` çerezi: yetki vermez, yalnızca kilitlenmeyi ve "yeni bir cihazdan girdi" mailini önler; paylaşılan
+  bir tarayıcıda giriş var olan `fs_known`'u korur. İçerideki bir adresin günün 20. hatasında sahibe bir sel maili gider (günde
+  bir). Posta bütçesi yine günde 40; 10 dakikalık ara türe göre ayrı sayılır (giriş bildirimi istek mailini susturmaz).
+- **Şifre kuralı:** 8–256 karakter; yaygın şifreler, e-posta ve ad olmaz; denetim karakteri olmaz; birleşim kuralı yok.
+  `PASSWORD_DEFAULT` (PHP 8.3'te bcrypt, maliyet 10) ve `password_needs_rehash`; bcrypt yalnızca ilk 72 baytı okur.
+- **Günlük:** şifre taşıyan her parametrede `#[\SensitiveParameter]` (`run.php` hepsini sayar), Render'da
+  `zend.exception_ignore_args = On`; şifre ve özeti hiçbir yanıtta görünmez (e2e denetler).
+- **Giriş sayfası:** satır içi betik yok; aynı CSP (`script-src 'self'`, `form-action 'self'`, `frame-ancestors 'none'`) hem
+  `index.php`'den (her yol) hem `.htaccess`'ten (`/giris.html`) gider, `config.test.js` ikisini karşılaştırır. Formlar
+  `method="post"`; gönder düğmeleri `disabled` gelir, `giris.js` işleyicileri bağlayınca açar (betik çalışmazsa tarayıcı şifreyi
+  adres satırına ve sunucu günlüğüne koyan bir GET göndermez).
+- Her yeni POST kapısı önce `Auth::checkOrigin`; çerezler `HttpOnly`, `SameSite=Lax`, HTTPS'te `Secure`; her belirteci sunucu
+  üretir, başarılı giriş tarayıcının eski oturumunu kapatır. Uygulama içinde 401 yalnızca "oturum yok" demektir (yanlış şu anki
+  şifre 400), çünkü 401 `finsent:signedout`'u tetikler.
+
+**Tablolar ve sütunlar.** Yeni tablo ve dizin yok; 8 sütun, hepsi boş bırakılabilir ya da varsayılanlı:
+- `access_people.pass_hash` (`password_hash()`; NULL = şifre yok), `access_people.pass_set_at`;
+- `access_requests.pass_hash` (kayıt ya da yenilemeyle yazılan şifrenin özeti; onayda `access_people`'a taşınır, sonra NULL; ret,
+  süre dolumu, engel ve `ignored` satırlarda da NULL), `access_requests.remember` (istekteki "Beni hatırla");
+- `access_sessions.remember` (1 hatırlanan, 0 değil, **NULL = v2'den önce**), `access_sessions.via` (`sifre`; `onay`: sahibin
+  onayı ya da "Tanıdık"; `baglanti`: sahibin mail bağlantısı; `onaysiz`: eski yol; NULL: v2'den önce, onayla ya da bağlantıyla),
+  `access_sessions.known_hash` (`fs_known`'un SHA-256'sı), `access_sessions.ip`.
+- Giriş denemeleri `access_requests`'te `kind = 'login'`: `failed`, `ok`, `flood` (sel maili gitti), `cleared` (sahip o adresi
+  onayladıktan sonra sayılmayan eski hata). Sahibin görünen adı `app_settings.owner_name`. `snapshot.PERSONAL`, `cloud.SKIP`,
+  `cleanup.php` değişmedi.
+- Ekleme: `ensureTables()` kapsayıcı başına bir kez (geçici dosya işareti, `TradeBots` kalıbı) `information_schema`'ya bakar, eksik
+  sütunu tek tek `ALTER TABLE … ADD COLUMN` eder. `schema.sql` yeni veritabanları için güncel. Hep açık sunucu tablo değiştirmez
+  (§31): ikinci yazar yok.
+- Temizlik (Render'da cron yok; sahibin her Sistem açılışında, `LIMIT 1000`): 90 günden eski giriş satırları, 30 günden eski
+  `refused` istekler, 90 gün önce kapanmış ya da süresi geçmiş oturumlar.
+
+**Eski yolun oturumları (`onaysiz`).** `markUnapproved()` işaret yokken (yayından sonraki ilk istek) ve sahibin her Sistem
+açılışında çalışır, hiçbir oturumu kapatmaz, işaretlediği sayıyı günlüğe yazar. İşaretlenen: eski yolun isteğinden
+(`kind = 'guest'`, `status = 'used'`, `decided_at IS NULL`, aynı cihaz) en çok 120 sn sonra açılan oturum (eski kod oturumu sahibe
+maili gönderdikten sonra açıyordu; posta sahip adresi başına 12 sn'ye kadar sürebiliyordu) ve kapalı-güvenli olarak, önünde aynı
+adres ve cihazdan sahibin karar verdiği bir istek olmayan her misafir oturumu (sahibin oturumları hariç). İşaretsiz bir oturum ilk
+şifreyi belirlemeden, öbür oturumları kapatmadan ve profil açılırken `currentVia()` işareti yeniden çalıştırıp `via`'yı
+veritabanından okur: yayın sırasında eski kopyanın açtığı oturum da yakalanır. Toplanmamış eski `approved` satırlar `expired` olur.
+(Spec §5.3 10 sn ve kapalı-güvenli kural olmadan yazmıştı; incelemede açık bulundu.)
+
+**Girişsiz açık kapılar (tam liste, `FINSENT_SIGNIN=approval`).** Buraya ekleme yapmak güvenlik kararıdır.
+1. `index.php` başındaki giriş bloğu: `POST /api/giris/iste` (kayıt, yeni cihaz, şifre yenileme), `GET /api/giris/durum` (bekleyen
+   tarayıcı), `POST /api/giris/gir` (e-posta + şifre), `POST /api/giris/sahip` (davet koduyla sahibe giriş bağlantısı),
+   `GET|POST /onay/{id}.{belirteç}` (sahibin onay sayfası; GET hiçbir şey değiştirmez), `GET|POST /gir/{id}.{belirteç}` (sahibin
+   giriş bağlantısı). `run.php` bu blokta tam olarak dört `/api/giris/…` kapısı olduğunu iğneler.
+2. 401'de giriş sayfası (her yol için, `index.php`'nin CSP'siyle) ve Apache'nin doğrudan sunduğu `/giris.html` (Render'ın sağlık
+   denetimi).
+3. `POST /api/warm`: veritabanındaki anahtarla (§29d).
+4. `POST /api/jobs/basket-follow|bots-plan|bots-run|live-plan|live-run`: tek kullanımlık belirteçle (§31, §34).
+5. `/assets/strategy/sandbox.js` (strateji kum havuzu, kendi CSP'siyle).
+6. Apache'nin doğrudan sunduğu durağan dosyalar: `/assets/…` betik ve stilleri, `favicon.svg`, `favicon.ico`,
+   `apple-touch-icon.png` (kod ve resim, veri yok). `app.html` `index.php`'den geçer, girişsiz verilmez.
+
+Çıkış (`POST /api/giris/cik`) yönlendiriciden geçer, oturum ister.
+
+**Oturum süreleri.** Süre okunurken hesaplanır (`liveSql`, `hardSql`, `idleSql`, saf `sessionVerdict`); `expires_at` bir kez yazılır,
+**uzatılmaz**, hiçbir satır yeniden yazılmaz.
+
+| Oturum | Mutlak son | Boşta | Çerez `fs_session` |
+|---|---|---|---|
+| Hatırlanan (`remember = 1`) | 30 gün | 14 gün | Expires 30 gün sonra |
+| Hatırlanmayan (`remember = 0`, varsayılan) | 12 saat | 2 saat | oturum çerezi (Expires yok) |
+| v2'den önce (`remember IS NULL`) | açılıştan 45 gün (ilkleri yaklaşık 2027-01-17'den) | 14 gün | eski çerez |
+
+- Adres başına en çok 20 canlı oturum (fazlasında `last_seen`'i en eski olan kapanır). Erişimi kaldırılan ya da engellenen kişinin
+  oturumu hemen biter. Şifre yenileme onayı ve "Tüm oturumlarını kapat" hepsini kapatır.
+- `fs_known` 400 gün (yetki değil), `fs_device` (bekleyen tarayıcı) 7 gün, sahibin giriş bağlantısı 30 dakika.
+- Gizli sekmedeki alarm yoklaması (`agent.js`) `X-FinSent-Background: 1` gönderir; o istek `last_seen`'i ilerletmez. Görünür sekmede
+  `app.js`'in fiyat yenilemesi kullanım sayılır.
+- Mobil tarayıcılar oturum çerezini yeniden başlatmada tutabilir: hatırlanmayan oturumda geçerli olan sunucudaki 12 saat / 2 saattir.
+
+**Binance (PR2; `TradeBots.php`, `ExchangeController.php`, `binance.js`).** `FINSENT_BINANCE_LIVE` (`owner` varsayılan, `all`,
+`off`): gerçek ağda anahtar bağlama, alış, bot açma ve sürdürme sahibe özel; satış, duraklatma, silme, anahtarı kaldırma herkese
+açık. Gerçek anahtar için üç kutulu uyarı kartı (`ack: 'canli-v1'`, izinlere `ack_at` ile yazılır) ve en çok 30 dakikalık oturum
+(veritabanı saatiyle, `Auth::sessionAge()`); sayfa daha eski oturumda e-postadaki bağlantıyı açmayı söyler. Gerçek ağda emir ve bot
+bütçesi en çok `FINSENT_BINANCE_LIVE_MAX_USDT`; canlı ve Grok botlarına zarar durdur zorunlu; günlük botun zarar durdur alanı kalktı
+(hiç denetlenmiyordu). Motor misafirin gerçek botunu işletmez; botların şema işareti ilk kurulduğunda misafirlerin etkin gerçek
+botları bir kez duraklatılır. Vadeli, marjin ya da opsiyon izinli anahtar reddedilir; işlem anında izinleri değişen anahtarın
+botları duraklar. `share.js` karşılama notundaki Binance cümlesi bu parçaya aittir. Canlı veritabanında yalnızca sahibin testnet
+anahtarı var, bot yok: hiçbir misafir etkilenmez.
+
+**Fiyat (PR3; `MarketController.php`, `Routes.php`, `app.js`).** `GET /api/quote/{symbol}` (`quoteOrLast`) kaynak yanıt vermezse 502
+yerine son bilinen fiyatı verir (`stale`, `stale_from: cache|live|close`, `as_of`, başlık `X-FinSent-Stale: 1`): önbellek dosyası
+ile `market_live`'ın yenisi, ikisi de yoksa son günlük kapanış (`market_daily.pct_change` kesirdir, yüzdeye çevrilir). Hiçbiri
+yoksa eski 404 / 502 / 503. Yahoo ya da Binance gerçekten çöktüyse (yanıt yok, 5xx, 418, 429) 60 sn (418 / 429'da 300 sn) yeniden
+sorulmaz; teklif yolunda 8 sn zaman aşımı; önbellek dosyaları yarım yazılmaz. `quote()` kâğıt emirler ve alarmlar için katı kalır.
+Sayfa "Son bilinen fiyat … · kaynak şu an yanıt vermiyor" der ve fiyatı soluklaştırır; başka hisseye geçildiyse geç gelen cevabı
+yazmaz.
+
+**Asistan (PR3).** `AgentController::SYSTEM`'in FAYDALI OL bölümüne bir madde: gerçek parayı bir üründen ötekine taşımak
+konuşuluyorsa geçişin bedeli tek maddede (valör, TEFAS fonunda stopaj ya da yurt dışı ETF ve hissede beyan, küçük tutarda
+komisyon, döviz makası, yönetim ücreti); oranları ezberden yazmaz, `web_search` ile bulur ya da kontrol etmesini söyler (`run.php`
+iğneler). `FundTools::RULES`'a: getiri birim fiyattan, yönetim ücretinden sonra ve stopajdan önce; ücret, valör ve vergi bu veride
+yok.
+
+**VİOP (PR4; `viop.js`).** `T_HONEST` kutusuna kaldıraç cümlesi ("vadelide ve opsiyon satışında zarar yatırılan teminatı
+aşabilir"); kutu artık ayrıntı sayfasının (`#/viop/{DAYANAK}`) da başında.
+
+**Denendi (2026-12-15).** Bu makinede Docker ve `php` yok; testler geliştirme sunucusunun içinde koşuldu (§3).
+- JS 185 / 185 (160'tan: yeni `giris` 12, `share` 7, `config` 4; `page-helpers` ve `viop` birer ek).
+- `run.php` 89 / 89 (74'ten 15 yeni kontrol), `runphp-wt.sh` ile; `phplint.mjs` değişen her PHP dosyasında temiz.
+- Veritabanlı akışlar: `backend/tests/e2e/auth.php`, `~/finsent-dev/work/fx-php-backend/runphp-e2e.sh` ile geliştirme sunucusunda
+  (127.0.0.1:8080) **geliştirme MySQL'ine** karşı, 110 / 110. Betik `FINSENT_REQUIRE_LOGIN=1`, `FINSENT_SIGNIN=approval` ve deneme
+  sahip adresi / davet koduyla kopyalanmış `index.php`'yi çerez kavanozlu tarayıcılar gibi sürer; posta geçici klasöre yazılır,
+  dış servise gidilmez. Kapsam: yabancıya yalnızca kapı, kayıt ve onay, onay sayfası (bakmak karar vermez), sahip bağlantısı,
+  sahip adresiyle kayıt, şifreyle giriş, tek yanıt, sınırlar ve sel maili, şifre yenileme, yeni cihaz, süreler ve v2 öncesi
+  oturumlar, profil, eski yol ve "Tanıdık", yayın sırasındaki eski yol oturumu, 100 sn geç açılan ve sahibin kararına bağlanamayan
+  oturum, uygulamadan istenen sahip bağlantısının yalnızca e-postaya gitmesi (ve 429, 31 dakikalık oturum), iki kişinin paylaştığı
+  tarayıcı, v2 öncesi şifresiz bekleyen istek, gizli sekmenin isteği, sahibin araçları, Binance kapıları, son bilinen fiyat,
+  hiçbir yanıtta özet olmaması, davet kodu sınırı. Yalnızca `@example.test` satırları yazar, sonunda ne olursa olsun siler; son
+  sayım (`census`) 0 satır.
+- Düzeltmeler geri alınmış bir kopyada (yeni testler duruyorken) yeni ya da değişen 11 e2e denetimi ve yeni `giris` / `config`
+  testleri kaldı; düzeltilmiş ağaçta geçti. İnceleyicinin saldırı betiği (`~/finsent-dev/work/attack-auth/run-attack.sh`)
+  düzeltilmiş ağaçta 403 / 401 alıyor ya da bağlantı yanıtta değil e-postada.
+- Birleştirmede, sahte API'yle başsız Firefox'ta giriş sayfası, profil ve Sistem → Paylaşım 390 ve 1366 px'te: düzen yerinde, CSP
+  ihlali ve betik hatası yok. İnceleme düzeltmelerinden (formlar, `profil.js`) sonra yinelendiği kayıtlı değil.
+- `share_selftest.py` güncellendi (vakalar 1-18 şifreli girişe göre yeniden yazıldı; yayın sırasındaki eski yol oturumu ve 100 sn
+  geç açılan oturum eklendi; uygulama içi sahip bağlantısı posta kutusundan okunur) ama **koşulmadı**: yalnızca Python'un onu
+  ayrıştırdığı denendi. pytest koşulmadı (`pipeline/` değişmedi).
+
+**Denenmedi.**
+- Docker'lı `share_selftest.py` (§2'deki kural): birleştirmeden önce bir Docker makinesinde iki kez, MySQL'le ve Render imajı + TiDB
+  test kabıyla (`SELFTEST_IMAGE=finsent-render-test SELFTEST_DB_HOST=finsent-tidb-test SELFTEST_DB_PORT=4000`); ikisi de tam yeşil
+  olmalı.
+- **TiDB hiç denenmedi:** takma adlı `UPDATE access_sessions s SET …`, çok tablolu `UPDATE … JOIN`, `NOT EXISTS` alt sorgulu
+  `UPDATE`, `<=>`, `DELETE … LIMIT`, `DATE_ADD(…, INTERVAL (CASE …) SECOND)` ve ilk istekteki 8 `ALTER`. Bir `ALTER` düşerse her
+  istek 503 verir (kesinti, açık değil).
+- Render'da bcrypt süresi (0,1 CPU; tahmin hash başına 0,5–1 sn) ölçülmedi.
+- Gerçek posta (Resend), gerçek Binance, gerçek telefonlar: spec §16'daki elle deneme listesi (21 adım) yayından sonra.
+- Açık bırakılmış görünür sekme: fiyat yenilemesi kullanım sayıldığı için o sekmede 2 saatlik boşta sonu gelmez (mutlak son gelir).
+
+**Yayın.** Ayrı şema adımı yok: sütunlar yayından sonraki ilk istekte eklenir.
+1. Birleştirmeden önce: yukarıdaki iki selftest koşusu.
+2. Bir gün önce: sahip arkadaşlara spec §17'deki mesajı gönderir (`docs/paylasim.md`, "Arkadaşların ne görür").
+3. `main`'e birleştir; Render kurar. Sağlık denetimi (`/giris.html`, durağan dosya) PHP'siz geçer.
+4. **İlk ziyaretçi sahip olmalı**, "Live" olur olmaz: o istek 3 `CREATE TABLE IF NOT EXISTS`, bir `information_schema` sorgusu,
+   8 `ALTER` (TiDB'de 10-30 sn sürebilir) ve `markUnapproved()` çalıştırır; sonraki istekler DDL çalıştırmaz.
+5. Render günlüğünde `[finsent] sign-in v2: N sessions opened without approval are marked 'onaysiz'` satırına bakar (hiçbiri
+   işaretlenmediyse satır yok).
+6. Sistem → Paylaşım: *Şifre* sütunu; *Onaysız açılmış oturumlar* (her birine *Tanıdık* ya da *Kapat*); *Son girişler*.
+7. Telefonunda *Kendi giriş bağlantım* ya da giriş sayfasındaki *Giriş bağlantısı iste* ile gelen bağlantıyı açar, "Bu cihazda
+   beni hatırla"yı işaretler; tarayıcının geliştirici araçlarında `fs_session` `HttpOnly; Secure; SameSite=Lax`, son kullanma
+   yaklaşık 30 gün sonra.
+8. Spec §16'daki elle deneme listesi.
+
+**Geri alma.** `SignIn.php`, `AccessController.php`, `index.php` `e896c56`'ya **geri alınmaz** (e-postayla girişi herkese açar).
+Ön yüz dosyaları tek başına geri alınabilir, **`giris.html` ve `giris.js` hariç**: onlar `index.php`, `.htaccess` ve `SignIn.php`
+ile birliktedir (eski sayfanın satır içi betiklerini yeni CSP çalıştırmaz, eski kayıt formu şifre göndermez; kimse giremez). Yeni
+sütunlar eski koda zararsızdır (her INSERT sütun adlarını yazar, `SELECT *` yok). `paylasim yayinla` şifreli girişten önceki bir
+sürümü yayınlamaz: `paylasim.sh` / `.bat` sürümde `const PASSWORD_SIGNIN`'i arar (`e896c56` reddedildi, denendi; `config.test.js`
+denetimi iğneler). Render'ın *Rollback* düğmesi için aynı kural `docs/paylasim.md`'de yazılı. Hepsi geri alınacaksa önce Sistem'de
+her davetlinin erişimi kaldırılır.
+
+**İncelemeden sonra** (altı önemli bulgu, ikisi aynı sorun; hepsi düzeltildi):
+- Giriş sayfasının formlarında `method` yoktu: betik yüklenmeden gönderilen form şifreyi GET ile adres satırına koyardı. Şimdi
+  `method="post"` ve betik bağlanana dek kapalı düğmeler (`giris.test.js`).
+- `onaysiz` işareti açık kalıyordu (10 sn'lik pencere, ama sahibe posta sahip adresi başına 12 sn'ye kadar sürüyordu; yayın
+  örtüşmesi de açıktı): 120 sn, kapalı-güvenli ikinci kural ve `currentVia()`.
+- Bayat bir sahip oturumu *Kendi giriş bağlantım* ile kendine taze oturum açabiliyordu (30 dakika kuralı ve 30 günlük son
+  aşılırdı): oturumlu istekte bağlantı yalnızca e-postaya.
+- Geri alma notu `giris.html` / `giris.js`'in tek başına geri alınmasına izin veriyordu: düzeltildi (spec §15 de).
+- Şifreli girişten önceki bir sürümün yayınlanmasını durduran bir şey yoktu: `SignIn::PASSWORD_SIGNIN` ve yayın betiklerinin
+  denetimi.
+- Küçükler: şifresiz bir isteği onaylamak şifre yenileme sayılıyordu (artık `old`); `login()` paylaşılan tarayıcının `fs_known`'unu
+  değiştirip yanlış "yeni cihaz" maili yolluyordu; gizli sekmenin yoklaması oturumu canlı tutuyordu (inceleyicinin önerisi,
+  yoklamayı gizli sekmede atlamak, fiyat alarmı bildirimlerini susturacaktı; onun yerine `X-FinSent-Background`); "Başa dön"
+  yarışı (`giris.js`'te `left` bayrağı); `onaysiz` oturumda öbür oturumların "Kapat"ı artık kapalı; `onay` etiketi "sahibin
+  onayıyla"; reddedilen görünümde "Şifrenle giriş yap" bağlantısı.
+
+**Açık / bilinen.**
+- Binance izin adları `enableVanillaOptions` ve `enablePortfolioMarginTrading` belgeyle doğrulanmadı; Render'ın çıkış IP'leri
+  bilinmiyor ("anahtarı IP'ye kısıtla" öneri olarak kalıyor).
+- `onrender.com`'un Public Suffix List'te olduğu doğrulanmadı; değilse `__Host-` çerez adları gerekir (kardeş bir `*.onrender.com`
+  uygulamasından çerez atma, spec §19; ertelendi).
+- Render'ın vekil sunucusunun `X-Forwarded-For`'a hangi adresi koyduğu bilinmiyor: IP sınırları yardımcı sayılır.
+- Sahip giriş formu sahip adresine daha yavaş yanıt verir (posta istek içinde gönderilir): sahip adresini yalnızca davet kodunu
+  bilen biri anlayabilir; kabul edildi.
+- Yanlışlıkla onaylanan bir şifre yenileme hesabı başkasına verir; arkadaşın bütün oturumları kapandığı için hemen fark edilir.
+- Geliştirme MySQL'inin erişim tablolarında e2e koşusu yüzünden 8 yeni sütun var; ev kopyası etkilenmez (INSERT'ler sütun
+  adlarını yazar).
+- Access kipinde (`FINSENT_SIGNIN=access`) misafirin adı yok (o kipte `access_people` satırı tutulmaz): profil "Değiştir"
+  göstermez, `POST /api/me/name` 403 verir; şifre ve oturum bölümleri de o kipte yok.

@@ -589,7 +589,115 @@ dialog.dlg::backdrop { background: rgba(0,0,0,.62); }
 .who-menu.open { display: grid; gap: 6px; }
 .who-mail { font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
 .who-menu .btn { justify-content: center; margin-top: 6px; }
-@media (max-width: 900px) { #who { max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; } }
+/* the button in the header: round initials and the first name (the initials alone on a phone) */
+.who-btn { display: inline-flex; align-items: center; gap: 8px; padding: 2px 12px 2px 2px; border-radius: 99px; border: 1px solid var(--line-2);
+           background: var(--panel-2); color: var(--text); cursor: pointer; font-size: 13px; max-width: 200px; }
+.who-btn:hover { background: #1f1f23; }
+.who-av { position: relative; flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft);
+          color: var(--accent-text); font-size: 12px; font-weight: 650; letter-spacing: .02em; border: 1px solid rgba(191,138,46,.35); }
+.who-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who-dot { position: absolute; top: -1px; right: -1px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--bg); }
+.who-full { font-size: 14px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.who-warn { display: flex; align-items: center; gap: 7px; color: var(--accent-text); margin-top: 2px; }
+.who-dot-i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
+@media (max-width: 900px) { .who-btn { padding: 0; border: 0; background: none; } .who-name { display: none; } }
+
+/* the strip under the top bar for a guest without a password (share.js renderNag) */
+.nag { display: flex; align-items: center; gap: 14px; margin: 14px max(32px, calc((100% - 1256px) / 2)) 0; padding: 10px 12px 10px 16px; border: 1px solid rgba(191,138,46,.45);
+       border-left: 3px solid var(--accent); border-radius: 12px; background: var(--accent-soft); font-size: 13px; line-height: 1.5; color: var(--text-2); }
+.nag b { color: var(--text); font-weight: 600; }
+.nag-t { flex: 1; min-width: 0; }
+.nag-act { display: flex; align-items: center; gap: 6px; flex: none; }
+.nag .nag-narrow { display: none; }
+.nag .x { width: 32px; height: 32px; border: 0; background: none; color: var(--text-2); font-size: 20px; line-height: 1; cursor: pointer; border-radius: 8px; }
+.nag .x:hover { background: var(--panel-2); color: var(--text); }
+@media (max-width: 900px) {
+  .nag { margin: 12px 16px 0; padding: 8px 6px 8px 12px; gap: 8px; }
+  .nag .nag-wide { display: none; }
+  .nag .nag-narrow { display: inline-flex; }
+  .nag-t .nag-narrow { display: inline; }
+}
+
+/* a password field with its "Göster" button inside (the sign-in page and the profile) */
+.pw-wrap { position: relative; display: block; }
+.pw-wrap .field { width: 100%; padding-right: 74px; }
+.pw-show { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); min-height: 36px; min-width: 62px; padding: 0 10px; border: 0; border-radius: 8px;
+           background: none; color: var(--accent-text); font-size: 13px; cursor: pointer; }
+.pw-show:hover { background: var(--panel-2); }
+
+/* the sign-in page (giris.html): 16 px fields so a phone does not zoom in, 44 px touch targets, the two tabs */
+.door .field { font-size: 16px; padding: 11px 12px; }
+.door .pw-wrap .field { padding-right: 74px; }
+.door .btn { min-height: 44px; font-size: 15px; }
+.door .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; margin-bottom: 18px; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; }
+.door .tabs button { min-height: 44px; border: 0; border-radius: 9px; background: none; color: var(--text-2); font-size: 14px; font-weight: 500; cursor: pointer; }
+.door .tabs button[aria-selected="true"] { background: var(--panel-2); color: var(--text); box-shadow: 0 0 0 1px var(--line-2); }
+.door .remember { display: flex; align-items: center; gap: 10px; min-height: 32px; font-size: 14px; color: var(--text); cursor: pointer; }
+.door .remember input { width: 18px; height: 18px; accent-color: var(--accent); }
+
+/* the profile page (#/profil, profil.js) */
+.prof-col { display: grid; gap: 16px; align-content: start; }
+.prof-card h2 { margin: 0; }
+.prof-pw.prof-first { border-color: rgba(191,138,46,.55); box-shadow: inset 3px 0 0 var(--accent); }
+.prof-rows { margin: 0; display: grid; }
+.prof-row { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.prof-row:first-child { border-top: 0; padding-top: 0; }
+.prof-row dt { color: var(--muted); font-size: 13px; }
+.prof-row dd { margin: 0; overflow-wrap: anywhere; }
+.prof-row .note { margin-top: 3px; }
+.prof-code { letter-spacing: .04em; font-weight: 600; }
+.prof-lead { margin: 0 0 12px; color: var(--text-2); }
+.prof-why { margin: 0; font-size: 13px; line-height: 1.55; }
+.prof-form { display: grid; gap: 12px; margin-bottom: 12px; }
+.prof-fld { display: grid; gap: 5px; }
+.prof-fld > label { font-size: 12px; color: var(--muted); }
+.prof-fld .note { margin: 0; }
+.prof .err { color: var(--down); min-height: 0; }
+.prof .err:empty { display: none; }
+.prof-name-form { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.prof-name-form .field { flex: 1 1 180px; min-width: 0; }
+.prof-name-form .err { flex-basis: 100%; }
+.prof-llm { font-size: 18px; font-weight: 600; }
+.prof-bar { height: 6px; border-radius: 99px; background: var(--line-2); overflow: hidden; margin-top: 10px; }
+.prof-bar i { display: block; height: 100%; background: var(--accent); border-radius: 99px; }
+.prof-foot { margin-top: 12px; display: flex; justify-content: flex-end; }
+.prof-out { margin-top: 16px; display: flex; justify-content: flex-end; }
+.sess-row { display: flex; align-items: flex-start; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+.prof-card .card-head + .sess-row { border-top: 0; padding-top: 0; }
+.sess-ico { flex: none; width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; background: var(--panel-2); color: var(--text-2); }
+.sess-ico svg { width: 17px; height: 17px; }
+.sess-main { flex: 1; min-width: 0; }
+.sess-main > div { overflow-wrap: anywhere; }
+/* the owner's view: the sessions of one person under their row, the old door's sessions, the last sign-ins */
+.sh-sess td { background: var(--panel-2); }
+.sess-list { display: grid; gap: 6px; padding: 4px 0; white-space: normal; text-align: left; font-size: 12.5px; }
+.sess-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; color: var(--text-2); }
+.sess-line.ended { color: var(--muted); }
+.sh-dev { padding: 2px 9px; font-size: 12px; }
+details.sh-logins { margin-top: 16px; }
+details.sh-logins > summary { cursor: pointer; color: var(--text-2); font-size: 13px; padding: 8px 0; list-style: none; }
+details.sh-logins > summary::-webkit-details-marker { display: none; }
+details.sh-logins > summary::before { content: "▸ "; color: var(--muted); }
+details.sh-logins[open] > summary::before { content: "▾ "; }
+@media (max-width: 900px) {
+  .prof .field { font-size: 16px; }
+  .prof-cols > .prof-col { display: contents; }
+  .prof-pw.prof-first { order: -1; }
+  .prof-row { grid-template-columns: 96px minmax(0, 1fr); }
+  .prof-foot .btn, .prof-out .btn { width: 100%; justify-content: center; min-height: 44px; }
+  /* a toast above the bottom menu, as wide as the screen allows (the profile's longer ones wrapped into half the width) */
+  .toast { width: max-content; max-width: calc(100vw - 32px); bottom: 76px; text-align: center; }
+}
+
+/* a price the server answered from what it kept because the source did not answer (app.js loadQuote) */
+.stale { opacity: .65; }
+
+/* Binance (binance.js): the closed live tab, the owner's warnings before a live key */
+.bn-risk { margin: 6px 0 12px; padding-left: 18px; display: grid; gap: 6px; font-size: 13px; color: var(--text-2); line-height: 1.5; }
+.bn-acks { display: grid; gap: 8px; margin: 4px 0; }
+.bn-ack { display: flex; gap: 9px; align-items: flex-start; font-size: 13px; color: var(--text); cursor: pointer; line-height: 1.45; }
+.bn-ack input { flex: none; width: 16px; height: 16px; margin-top: 2px; accent-color: var(--accent); }
+.bn-closed p { line-height: 1.6; }
 
 /* ---------------------------------------------------------------- phones: the people the app is shared with mostly open it on one */
 @media (max-width: 900px) {

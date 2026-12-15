@@ -20,7 +20,8 @@ final class FundTools
         . 'A money-flow figure that is null means the company leaves those lines of its reports blank: say it is not reported, never that it was zero. '
         . 'lots_change_pct compares two reports with the earlier lots restated for bonus issues and splits in between, so it is a real change in the position. '
         . 'Short positions and borrowed shares are not in the holdings. Funds sold only to qualified investors (most hedge funds) need not publish a portfolio report. '
-        . 'Describe and compare; do not tell the user to buy, sell or hold.';
+        . 'Describe and compare; do not tell the user to buy, sell or hold. '
+        . 'Returns come from the fund\'s unit price: after its management fee, before withholding tax (stopaj); fees, settlement days (valör) and tax rates are not in this data.';
 
     private static function r(mixed $v, int $d = 1): ?float
     {

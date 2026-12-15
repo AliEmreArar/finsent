@@ -514,6 +514,190 @@ check('sign-in: the mail to the owner is text in the app\'s colours, never the v
     eq(\FinSent\Mailer::send('not an address', 'x', 'y', 'z') !== null, true);
 });
 
+// ------------------------------------------------------------------ sharing: sign-in v2 (e-mail and password, sessions, profile)
+check('sign-in v2: an address as a phone types it, and its length', function () {
+    $S = \FinSent\SignIn::class;
+    eq($S::normEmail(' İsmail@Gmail.COM '), 'ismail@gmail.com');
+    eq($S::normEmail("ay\u{200B}se@x.com\u{FEFF}"), 'ayse@x.com');                     // zero-width characters a paste brings along
+    eq($S::normEmail("Ayşe.YILMAZ@X.com"), 'ayşe.yilmaz@x.com');
+    $long = fn(int $n) => str_repeat('a', $n - 187) . '@' . str_repeat('b', 60) . '.' . str_repeat('c', 60) . '.' . str_repeat('d', 60) . '.com';
+    eq([strlen($long(190)), strlen($long(191))], [190, 191]);
+    eq([$S::validEmail($long(190)), $S::validEmail($long(191)), $S::validEmail('adres degil')], [true, false, false]);
+});
+
+check('sign-in v2: the password policy', function () {
+    $S = \FinSent\SignIn::class;
+    $P = fn(string $pw, string $e = 'ayse.yilmaz@x.com', string $n = '') => $S::passwordProblem($pw, $e, $n);
+    eq($P('abcxyz1'), 'Şifre en az 8 karakter olmalı.');
+    eq([strlen('çğıöşüÇĞ'), $P('çğıöşüÇĞ')], [16, null]);                                // eight characters, sixteen bytes
+    eq($P(str_repeat('ab', 128)), null);                                                  // 256 characters
+    eq($P(str_repeat('ab', 128) . 'c'), 'Şifre en çok 256 karakter olabilir.');
+    eq($P(str_repeat('ş', 513)), 'Şifre en çok 256 karakter olabilir.');                  // 1026 bytes: refused before anything is read
+    eq($P(str_repeat('x', 1025)), 'Şifre en çok 256 karakter olabilir.');
+    eq($P("abc\0defgh"), 'Şifrede görünmeyen karakter olamaz.');
+    eq($P("abcd\tefgh"), 'Şifrede görünmeyen karakter olamaz.');
+    eq($P("abcdefgh\xff"), 'Şifrede geçersiz bir karakter var.');
+    foreach (['Şifre123', 'GALATASARAY', '12345678', '87654321', 'abcdefgh', 'qwertyui', 'aaaaaaaa', 'Password1', 'ZYXWVUTS'] as $w) {
+        eq(str_contains((string) $P($w), 'çok yaygın'), true, $w);
+    }
+    eq($P('ayse.yilmaz@x.com'), 'Şifre e-posta adresinle aynı olamaz.');
+    eq($P('ayse.yilmaz'), 'Şifre e-posta adresinle aynı olamaz.');                       // the local part
+    eq($P('AYSE.YILMAZ'), 'Şifre e-posta adresinle aynı olamaz.');
+    eq($P('ayseyilmaz', 'a@x.com', 'Ayşe Yılmaz'), 'Şifre adınla aynı olamaz.');         // the name without its space
+    eq($P('ayşe yılmaz', 'a@x.com', 'Ayşe Yılmaz'), 'Şifre adınla aynı olamaz.');
+    eq($P('mavi kedi bahçede'), null);
+    eq($P(' mavi kedi bahçede '), null);                                                  // kept as typed, spaces too
+});
+
+check('sign-in v2: the hash an unknown address is checked against', function () {
+    $S = \FinSent\SignIn::class;
+    $h = $S::dummyHash();
+    $info = password_get_info($h);
+    $ref = password_get_info(password_hash('x', PASSWORD_DEFAULT));
+    eq([$info['algo'], $info['options']['cost'] ?? null], [$ref['algo'], $ref['options']['cost'] ?? null]);
+    eq(password_verify('', $h), false);
+    eq($S::dummyHash(), $h);                                                              // made once, then read
+});
+
+check('sign-in v2: when a sign-in attempt is not even looked at', function () {
+    $r = [\FinSent\SignIn::class, 'loginRefusal'];
+    eq($r(4, 0, 0, 0, false), null);
+    eq(str_contains((string) $r(5, 0, 0, 0, true), 'Bu adresle çok fazla'), true);        // every browser obeys the 15 minutes
+    eq($r(0, 19, 0, 0, false), null);
+    eq(str_contains((string) $r(0, 20, 0, 0, false), 'bugün'), true);
+    eq($r(0, 20, 0, 0, true), null);                                                      // a browser known for the address is not locked out by a stranger
+    eq((string) $r(0, 0, 20, 0, true), 'Çok fazla hatalı deneme yapıldı. 15 dakika sonra yeniden dene.');
+    eq(str_contains((string) $r(0, 0, 0, 300, false), 'Bir saat sonra'), true);
+    eq($r(0, 0, 0, 300, true), null);
+});
+
+check('sign-in v2: how long a session lasts, and when it lets its holder in', function () {
+    $S = \FinSent\SignIn::class;
+    eq([$S::lifetime(true), $S::lifetime(false), $S::lifetime(null)], [[2592000, 1209600], [43200, 7200], [3888000, 1209600]]);
+    $d = 86400;
+    $v = fn(?int $rem, int $age, int $idle, bool $owner = false, ?string $st = 'approved') => $S::sessionVerdict($rem, $age, $idle, $owner, $st);
+    eq([$v(1, 29 * $d, 13 * $d), $v(1, 31 * $d, 0), $v(1, $d, 15 * $d)], [true, false, false]);
+    eq([$v(0, 11 * 3600, 3600), $v(0, 13 * 3600, 0), $v(0, 3600, 3 * 3600)], [true, false, false]);
+    eq([$v(null, 44 * $d, 13 * $d), $v(null, 46 * $d, 0), $v(null, $d, 15 * $d)], [true, false, false]);
+    eq([$v(1, 0, 0, true, null), $v(1, 0, 0, false, 'pending'), $v(1, 0, 0, false, 'blocked'), $v(1, 0, 0, false, null)], [true, false, false, false]);
+});
+
+check('sign-in v2: the lifetimes as SQL, read at query time', function () {
+    $S = \FinSent\SignIn::class;
+    $hard = 'CASE WHEN s.remember = 1 THEN 2592000 WHEN s.remember = 0 THEN 43200 ELSE 3888000 END';
+    $idle = 'CASE WHEN s.remember = 0 THEN 7200 ELSE 1209600 END';
+    eq($S::hardSql('s'), $hard);
+    eq($S::idleSql('s'), $idle);
+    eq($S::liveSql('s'), "s.revoked_at IS NULL AND s.expires_at > NOW() AND TIMESTAMPDIFF(SECOND, s.created_at, NOW()) <= $hard"
+        . " AND TIMESTAMPDIFF(SECOND, s.last_seen, NOW()) <= $idle");
+    eq($S::endsSql('s'), "LEAST(s.expires_at, DATE_ADD(s.created_at, INTERVAL ($hard) SECOND))");
+    foreach (['liveSql', 'hardSql', 'idleSql', 'endsSql'] as $fn) {
+        $threw = false;
+        try {
+            $S::$fn('s; DROP');
+        } catch (\InvalidArgumentException) {
+            $threw = true;
+        }
+        eq($threw, true, $fn);
+    }
+});
+
+check('sign-in v2: what a request is, and the mails about it', function () {
+    $S = \FinSent\SignIn::class;
+    eq([$S::requestKind(null, false), $S::requestKind(['status' => 'pending', 'has_password' => 0], false)], ['new', 'new']);
+    eq([$S::requestKind(['status' => 'approved', 'has_password' => 0], false), $S::requestKind(['status' => 'approved', 'has_password' => 1], false)], ['device', 'reset']);
+    eq([$S::requestKind(['status' => 'blocked', 'has_password' => 1], false), $S::requestKind(null, true), $S::requestKind(['status' => 'approved'], true)],
+       ['ignored', 'ignored', 'ignored']);
+    // a request from before v2 carries no password: for someone in it is a new device, never a reset (approving it changes no password)
+    eq([$S::requestKind(['status' => 'approved', 'has_password' => 1], false, false), $S::requestKind(['status' => 'approved', 'has_password' => 0], false, false),
+        $S::requestKind(null, false, false), $S::requestKind(['status' => 'blocked'], false, false)], ['old', 'old', 'new', 'ignored']);
+    $f = ['name' => '<b>Ayşe</b>', 'stored_name' => 'Ayşe Yılmaz', 'email' => 'ayse@x.com', 'device' => 'Chrome · Android', 'ip' => '10.0.0.1', 'code' => '123456'];
+    foreach (['new', 'device', 'reset', 'old'] as $k) {
+        $t = $S::mailText($k, $f);
+        eq(str_contains($t['subject'], '(kod 123 456)'), true, $k);
+        eq($t['facts']['Doğrulama kodu'], '123 456', $k);
+    }
+    eq(str_contains($S::mailText('new', $f)['subject'], '<b>Ayşe</b> kayıt olmak istiyor'), true);   // the typed name for a new person
+    eq(str_contains($S::mailText('reset', $f)['subject'], 'Ayşe Yılmaz şifresini yenilemek istiyor'), true);   // the stored one otherwise
+    eq(str_contains($S::mailText('device', $f)['subject'], 'Ayşe Yılmaz yeni bir cihazdan girmek istiyor'), true);
+    $o = $S::mailText('old', $f);
+    eq([str_contains($o['title'], 'Ayşe Yılmaz yeni bir cihazdan girmek istiyor'), str_contains($o['lead'], 'şifresi değişmez'), str_contains($o['lead'], 'yeni şifre'),
+        str_contains($o['lead'], 'kodu arkadaşına sormadan')], [true, true, false, true]);
+    eq([$S::mailText('device', $f)['facts']['Kayıtlı ad'], $S::mailText('device', $f)['facts']['Yazılan ad']], ['Ayşe Yılmaz', '<b>Ayşe</b>']);
+    foreach (['login', 'flood'] as $k) {
+        eq(preg_match('/\d{3} \d{3}/', $S::mailText($k, $f)['subject']), 0, $k);
+    }
+    eq(str_contains($S::mailText('flood', $f)['subject'], 'ayse@x.com için çok sayıda hatalı şifre denemesi'), true);
+    eq(str_contains($S::mailText('login', $f)['subject'], 'yeni bir cihazdan girdi'), true);
+    eq([str_contains($S::mailText('device', $f)['lead'], 'kodu arkadaşına sormadan'), str_contains($S::mailText('reset', $f)['lead'], 'kodu arkadaşına sormadan')], [true, true]);
+    $t = $S::mailText('device', $f);
+    $html = \FinSent\Mailer::layout($t['title'], $t['lead'], $t['facts'], $t['button'], 'https://x.example/onay/1.' . str_repeat('ab', 32), $t['foot']);
+    eq([str_contains($html, '<b>Ayşe'), str_contains($html, '&lt;b&gt;Ayşe&lt;/b&gt;')], [false, true]);
+});
+
+check('sign-in v2: the columns added to tables made before, and schema.sql has them all', function () {
+    $S = \FinSent\SignIn::class;
+    $added = (new \ReflectionClassConstant($S, 'ADDED_COLUMNS'))->getValue();
+    $schema = (string) @file_get_contents(dirname(__DIR__, 2) . '/sql/schema.sql');
+    foreach ($added as $table => $cols) {
+        eq(array_keys($S::missingColumns($table, ['email', 'name'])), array_keys($cols), $table);
+        eq($S::missingColumns($table, array_merge(['email'], array_keys($cols))), [], $table);
+        eq(preg_match('/CREATE TABLE IF NOT EXISTS ' . $table . ' \((.*?)\n\) ENGINE/s', $schema, $m), 1, $table);
+        foreach ($cols as $col => $def) {
+            eq(preg_match('/^\s+' . $col . '\s+' . preg_quote(strtok($def, ' '), '/') . '/m', $m[1]), 1, "$table.$col");
+        }
+    }
+    eq($S::missingColumns('access_sessions', ['remember', 'via']), ['known_hash' => 'CHAR(64) NULL', 'ip' => 'VARCHAR(45) NULL']);
+    eq($S::missingColumns('another', []), []);
+});
+
+check('sign-in v2: the doors without a session, and the trusted path is gone', function () {
+    $index = (string) file_get_contents(dirname((string) (new \ReflectionClass(\FinSent\Router::class))->getFileName()) . '/../public/index.php');
+    $before = substr($index, 0, (int) strpos($index, 'Auth::boot()'));
+    preg_match_all("#'/api/giris/([a-z]+)'#", $before, $m);
+    $doors = array_values(array_unique($m[1]));
+    sort($doors);
+    eq($doors, ['durum', 'gir', 'iste', 'sahip']);
+    foreach (\FinSent\Routes::build()->routes() as $r) {
+        if (str_starts_with($r['pattern'], '/api/giris/')) {
+            eq($r['pattern'], '/api/giris/cik');
+        }
+    }
+    $body = function (string $class, string $method): string {
+        $m = new \ReflectionMethod($class, $method);
+        return implode('', array_slice(file((string) $m->getFileName()), $m->getStartLine() - 1, $m->getEndLine() - $m->getStartLine() + 1));
+    };
+    eq(preg_match("/'approved'/", $body(\FinSent\SignIn::class, 'request')), 0);          // a request never lets anybody in by itself
+    eq(str_contains($body(\FinSent\Controllers\AccessController::class, 'request'), 'SignIn::status'), false);
+    eq(str_contains($index, "script-src 'self'"), true);                                  // the sign-in page's policy
+});
+
+check('sign-in v2: every parameter that carries a password is kept out of stack traces', function () {
+    $seen = 0;
+    foreach ((new \ReflectionClass(\FinSent\SignIn::class))->getMethods() as $m) {
+        foreach ($m->getParameters() as $p) {
+            if (in_array($p->getName(), ['password', 'pw', 'current', 'new'], true)) {
+                eq(count($p->getAttributes(\SensitiveParameter::class)), 1, $m->getName() . '($' . $p->getName() . ')');
+                $seen++;
+            }
+        }
+    }
+    eq($seen >= 6, true);                                                                 // request, login, passwordProblem, setPassword (2), verify
+});
+
+check('sign-in v2: the profile and the owner\'s session routes, never kept for another visitor', function () {
+    $routes = [];
+    foreach (\FinSent\Routes::build()->routes() as $r) {
+        $routes[$r['method'] . ' ' . $r['pattern']] = $r;
+    }
+    foreach (['GET /api/me/profile', 'POST /api/me/name', 'POST /api/me/password', 'POST /api/me/sessions/{id}/end', 'POST /api/me/sessions/end-others',
+              'GET /api/access/sessions', 'POST /api/access/sessions/{id}/{action}'] as $k) {
+        eq(isset($routes[$k]), true, $k);
+        eq($routes[$k]['shared'] ?? null, false, $k);
+    }
+    eq($routes['GET /api/quote/{symbol}']['handler'], [\FinSent\Controllers\MarketController::class, 'quoteOrLast']);
+});
+
 check('assistant: a study is cut down to what a model can read, with the true lengths kept', function () {
     $c = [\FinSent\Services\AgentTools::class, 'compact'];
     eq($c(0.123456789), 0.1235);
@@ -1594,6 +1778,7 @@ check('viop: routes kept, tool defined, page openable, wired in the browser', fu
     eq([str_contains($tools, 'finsent-catalog-tr4.json'), str_contains($tools, "'opsiyon ve vadeli işlemler'")], [true, false]);
     $system = (string) (new \ReflectionClassConstant(\FinSent\Controllers\AgentController::class, 'SYSTEM'))->getValue();
     eq([str_contains($system, 'get_viop'), str_contains($system, 'emir defteri, opsiyon')], [true, false]);
+    eq([str_contains($system, 'valör'), str_contains($system, 'stopaj'), str_contains($system, 'ezberden yazma')], [true, true, true]);   // what moving money costs
 });
 
 check('viop: the note says end of day, no advice, and the risk names leverage', function () {
@@ -1634,6 +1819,117 @@ check('viop: the controller reads the columns schema.sql has', function () {
         $missing = array_diff(array_map('trim', explode(',', $list)), $columns($table));
         eq(array_values($missing), [], $table);
     }
+});
+
+check('bots: the real network is the owner\'s by default, and closed by a setting', function (): void {
+    $T = \FinSent\Services\TradeBots::class;
+    $was = [getenv('FINSENT_BINANCE_LIVE'), getenv('FINSENT_BINANCE_LIVE_MAX_USDT')];
+    try {
+        $guest = 'Gerçek Binance hesabı bu paylaşılan kopyada yalnızca uygulamanın sahibine açık. Aynı botları ve emirleri deneme ağında (testnet) sahte parayla çalıştırabilirsin.';
+        $off = 'Gerçek Binance hesabı bu kurulumda kapalı. Deneme ağını (testnet) kullanabilirsin.';
+        eq([$T::liveRefusal(true, 'owner'), $T::liveRefusal(false, 'owner')], ['', $guest]);
+        eq([$T::liveRefusal(true, 'all'), $T::liveRefusal(false, 'all')], ['', '']);
+        eq([$T::liveRefusal(true, 'off'), $T::liveRefusal(false, 'off')], [$off, $off]);
+        eq([$T::liveRefusal(true, 'hepsi'), $T::liveRefusal(false, 'hepsi')], ['', $guest]);          // an unknown setting counts as owner
+        eq($T::liveFilterSql('all'), '');
+        eq($T::liveFilterSql('owner'), " AND (k.network <> 'live' OR b.owner = '')");
+        eq($T::liveFilterSql('off', 'bb', 'kk'), " AND kk.network <> 'live'");
+        eq($T::liveFilterSql('nonsense'), " AND (k.network <> 'live' OR b.owner = '')");
+        putenv('FINSENT_BINANCE_LIVE');
+        putenv('FINSENT_BINANCE_LIVE_MAX_USDT');
+        eq([$T::liveSetting(), $T::liveMaxUsdt()], ['owner', 100.0]);
+        putenv('FINSENT_BINANCE_LIVE= OFF ');
+        putenv('FINSENT_BINANCE_LIVE_MAX_USDT=250');
+        eq([$T::liveSetting(), $T::liveMaxUsdt()], ['off', 250.0]);
+        putenv('FINSENT_BINANCE_LIVE=yes');
+        putenv('FINSENT_BINANCE_LIVE_MAX_USDT=-5');
+        eq([$T::liveSetting(), $T::liveMaxUsdt()], ['owner', 100.0]);
+    } finally {
+        putenv('FINSENT_BINANCE_LIVE' . ($was[0] === false ? '' : '=' . $was[0]));
+        putenv('FINSENT_BINANCE_LIVE_MAX_USDT' . ($was[1] === false ? '' : '=' . $was[1]));
+    }
+    $threw = false;
+    try {
+        $T::liveFilterSql('owner', 'b; DROP');
+    } catch (\InvalidArgumentException) {
+        $threw = true;
+    }
+    eq($threw, true);
+});
+
+check('bots: a key that can trade futures, margin or options is refused; a spot key is not', function (): void {
+    $T = \FinSent\Services\TradeBots::class;
+    $spot = ['enableReading' => true, 'enableSpotAndMarginTrading' => true, 'enableWithdrawals' => false];
+    eq($T::refuseKey($spot), '');
+    foreach (['enableFutures', 'enableMargin', 'enableVanillaOptions', 'enablePortfolioMarginTrading'] as $f) {
+        eq(str_contains($T::refuseKey($spot + [$f => true]), 'vadeli işlem, marjin ya da opsiyon'), true, $f);
+        eq($T::refuseKey($spot + [$f => false]), '', $f);
+    }
+});
+
+check('bots: on the real network live and AI bots need a stop-loss and a budget under the cap; a daily bot has none', function (): void {
+    $X = \FinSent\Controllers\ExchangeController::class;
+    $was = getenv('FINSENT_BINANCE_LIVE_MAX_USDT');
+    try {
+        putenv('FINSENT_BINANCE_LIVE_MAX_USDT');
+        $strat = ['id' => 7, 'name' => 'RSI', 'config' => json_encode(['symbols' => ['BTCUSDT'], 'timeframe' => '1d'])];
+        $base = ['budget_usdt' => 100, 'max_order_usdt' => 50];
+        eq($X::botInput($base + ['stop_loss_pct' => 15], $strat, 0, 0)['stop_loss_pct'], null);               // a daily bot's would never be checked
+        eq($X::botInput($base + ['stop_loss_pct' => 95], $strat, 0, 0, 'live')['stop_loss_pct'], null);       // nor refused
+        throwsHttp(fn() => $X::botInput($base + ['mode' => 'live', 'interval' => '1m'], $strat, 0, 0, 'live'), 400);
+        $prompt = 'Fiyat 20 günlük ortalamanın üstündeyse al; altına inerse sat, riski küçük tut.';
+        throwsHttp(fn() => $X::botInput($base + ['mode' => 'ai', 'interval' => '15m', 'symbols' => 'BTC', 'prompt' => $prompt], null, 0, 0, 'live'), 400);
+        eq($X::botInput($base + ['mode' => 'live', 'interval' => '1m', 'stop_loss_pct' => 10], $strat, 0, 0, 'live')['stop_loss_pct'], 10.0);
+        eq($X::botInput($base + ['mode' => 'live', 'interval' => '1m'], $strat, 0, 0)['stop_loss_pct'], null);   // the testnet as before
+        $over = ['budget_usdt' => 101, 'max_order_usdt' => 50, 'mode' => 'live', 'interval' => '1m', 'stop_loss_pct' => 10];
+        try {
+            $X::botInput($over, $strat, 0, 0, 'live');
+            throw new \RuntimeException('expected HttpError');
+        } catch (\FinSent\HttpError $e) {
+            eq([$e->status, $e->getMessage()], [400, 'Gerçek hesapta bu kurulumda en çok 100 USDT ile işlem yapılabilir (FINSENT_BINANCE_LIVE_MAX_USDT).']);
+        }
+        eq($X::botInput($over, $strat, 0, 0)['budget'], 101.0);
+        eq([$X::recentEnough(1000, 2800), $X::recentEnough(1000, 2801)], [true, false]);
+    } finally {
+        putenv('FINSENT_BINANCE_LIVE_MAX_USDT' . ($was === false ? '' : '=' . $was));
+    }
+});
+
+check('quote: a cache file that is empty or half written is a miss; the last price known, marked stale', function (): void {
+    $M = \FinSent\Controllers\MarketController::class;
+    $f = tempnam(sys_get_temp_dir(), 'fxq');
+    try {
+        file_put_contents($f, '');
+        eq($M::readJson($f), null);
+        file_put_contents($f, '{"a":');
+        eq($M::readJson($f), null);
+        $M::writeJson($f, ['a' => 'ş']);
+        eq($M::readJson($f), ['a' => 'ş']);
+        eq($M::readJson($f . '.nope'), null);
+    } finally {
+        @unlink($f);
+    }
+    $keys = ['symbol', 'price', 'previous_close', 'change_pct', 'day_high', 'day_low', 'volume', 'market_time', 'name', 'source', 'intraday', 'cached',
+             'stale', 'stale_from', 'as_of'];
+    $live = $M::fromLive(['price' => '312.5', 'prev_close' => '310', 'change_pct' => 0.8, 'day_high' => '315', 'day_low' => '309', 'volume' => null,
+                          'bar_time' => '2026-12-15 14:30:00'], 'THYAO');
+    eq(array_keys($live), $keys);
+    eq([$live['price'], $live['stale'], $live['stale_from'], $live['market_time'], $live['as_of'], $live['intraday']],
+       [312.5, true, 'live', '2026-12-15T14:30:00+03:00', '2026-12-15T14:30:00+03:00', []]);
+    $close = $M::fromClose(['trade_date' => '2026-12-12', 'close' => '101', 'high' => '102', 'low' => '99', 'pct_change' => 0.01], 'THYAO');
+    eq(array_keys($close), $keys);
+    eq([$close['market_time'], $close['as_of'], $close['stale_from'], $close['change_pct'], $close['previous_close'], $close['source']],
+       [null, '2026-12-12', 'close', 1.0, 100.0, 'Günlük kapanış']);                       // market_daily.pct_change is a fraction; the quote's is percent
+    eq($M::fromClose(['trade_date' => '2026-12-12', 'close' => '5', 'high' => null, 'low' => null, 'pct_change' => null], 'X')['previous_close'], null);
+    $kept = $M::fromCache(['symbol' => 'THYAO', 'price' => 311.0, 'market_time' => '2026-12-15T14:45:00+03:00', 'source' => 'Yahoo Finance (gecikmeli)',
+                           'intraday' => [['t' => 'x', 'p' => 1]]], 'THYAO');
+    eq(array_keys($kept), $keys);
+    eq([$kept['stale_from'], $kept['as_of'], $kept['cached'], $kept['intraday']], ['cache', '2026-12-15T14:45:00+03:00', true, [['t' => 'x', 'p' => 1]]]);
+    eq($M::newer($kept, $live)['stale_from'], 'cache');                                    // 14:45 is after 14:30
+    eq($M::newer($live, $kept)['stale_from'], 'cache');
+    eq($M::newer(null, $live)['stale_from'], 'live');
+    eq($M::newer(null, null), null);
+    eq([$M::downSeconds('429'), $M::downSeconds('418'), $M::downSeconds('')], [300, 300, 60]);
 });
 
 echo "\n$passed passed, $failed failed\n";

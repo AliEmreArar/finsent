@@ -185,6 +185,13 @@ test('the leverage example from the BIST 30 settlement and the dated margin rate
   assert.deepEqual(V.viopLeverage(13893, 10, 0.114), { notional: 138930, margin: 15800, ratePct: 11, per1: 9 });
 });
 
+test('the box at the top of every view says the contracts are leveraged', () => {
+  assert.match(T.T_HONEST, /kaldıraçlıdır/);
+  assert.match(T.T_HONEST, /zarar yatırılan teminatı aşabilir/);
+  // the detail page opens with the same box (and the stale line when the bulletin is late), also for an underlying without contracts
+  assert.match(src, /\$\{d\.current === false \? `[^`]*<div class="gfc-honest reveal">\$\{T_HONEST\}<\/div>` : honest\(d\.as_of\)\}/);
+});
+
 test('the market page: main contracts in a fixed order, stocks by value, options by open interest', () => {
   const list = [
     asset({ asset: 'THYAO', grp: 'pay', fut_value_tl: 3.0e9, opt_series: 90, call_oi: 7020, put_oi: 2311 }),

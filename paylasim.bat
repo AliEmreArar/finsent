@@ -121,6 +121,13 @@ if errorlevel 1 (
   echo Paylaşım değişikliklerini içeren bir sürüm seç ya da önce onları main'e birleştir.
   goto :fail
 )
+rem Nor one from before the password sign-in: there an approved friend's address alone let anybody in.
+git grep -q "const PASSWORD_SIGNIN" "%REF%" -- backend/src/SignIn.php 2>nul
+if errorlevel 1 (
+  echo %REF% şifreli girişten önceki bir sürüm; yayınlanmadı.
+  echo O sürümde onaylı bir arkadaşının e-posta adresini yazan herkes şifresiz girer. Daha yeni bir sürüm seç.
+  goto :fail
+)
 call :release
 if errorlevel 1 goto :fail
 git -C "%REL%" checkout --quiet --detach "%REF%"

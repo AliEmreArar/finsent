@@ -160,6 +160,9 @@ case "$CMD" in
     # A version from before sharing existed has no sign-in layer: it would answer everybody.
     git cat-file -e "$ref:backend/src/SignIn.php" 2>/dev/null || fail "$ref sürümünde giriş katmanı yok; yayınlanmadı.
 Paylaşım değişikliklerini içeren bir sürüm seç ya da önce onları main'e birleştir."
+    # Nor one from before the password sign-in: there an approved friend's address alone let anybody in.
+    git grep -q "const PASSWORD_SIGNIN" "$ref" -- backend/src/SignIn.php 2>/dev/null || fail "$ref şifreli girişten önceki bir sürüm; yayınlanmadı.
+O sürümde onaylı bir arkadaşının e-posta adresini yazan herkes şifresiz girer. Daha yeni bir sürüm seç."
     REF="$ref"
     release
     git -C "$REL" checkout --quiet --detach "$ref" || fail "Yayın kopyası güncellenemedi. $REL klasöründe elle yapılmış değişiklik olabilir."

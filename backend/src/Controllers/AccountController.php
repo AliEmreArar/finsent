@@ -34,6 +34,10 @@ final class AccountController
             'version' => self::version(),
             'llm' => Usage::status(),
             'feedback' => FeedbackController::counts(),
+            // the owner's (or, at home, the copy's) display name from the settings; a guest's from their person row
+            'name' => Auth::isOwner() ? SignIn::ownerName() : Auth::name(),
+            'password' => Auth::mode() === 'approval' && !Auth::isOwner() ? Auth::hasPassword() : null,    // false: the banner asks for one
+            'session' => Auth::session(),                                                 // {id, remember, via, created_at, ends_at}; null at home
         ];
     }
 

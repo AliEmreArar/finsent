@@ -44,9 +44,11 @@ if (Auth::required()) {
     SignIn::rememberUrl();      // where this copy is, for the owner's machine (a file check after the first time)
 }
 
-// The doors of a copy that lets people in by the owner's approval: asking to be let in, waiting,
-// and the two pages the owner opens from their mail. These are the only things such a copy does
-// for somebody who is not signed in.
+// The doors of a copy that lets people in with an e-mail address and a password, behind the owner's
+// approval: signing up (or asking for a new password) with the invite code (iste), waiting for the
+// owner (durum), signing in (gir), the owner asking for a sign-in link (sahip), and the two pages the
+// owner opens from their mail (/onay/..., /gir/...). These are the only things such a copy does for
+// somebody who is not signed in; signing out (cik) goes through the router like every signed-in call.
 if (Auth::mode() === 'approval') {
     try {
         if ($path === '/api/giris/iste' && $method === 'POST') {
@@ -56,6 +58,16 @@ if (Auth::mode() === 'approval') {
         }
         if ($path === '/api/giris/durum' && $method === 'GET') {
             Http::json(AccessController::status());
+            return;
+        }
+        if ($path === '/api/giris/gir' && $method === 'POST') {
+            Auth::checkOrigin($method);
+            Http::json(AccessController::login());
+            return;
+        }
+        if ($path === '/api/giris/sahip' && $method === 'POST') {
+            Auth::checkOrigin($method);
+            Http::json(AccessController::ownerRequest());
             return;
         }
         if (preg_match('#^/(onay|gir)/(\d{1,18})\.([a-f0-9]{64})$#', $path, $m) && in_array($method, ['GET', 'POST'], true)) {
@@ -124,9 +136,11 @@ try {
     if ($isApi) {
         Http::json(['error' => $e->getMessage()], $e->status);
     } elseif ($e->status === 401 && Auth::mode() === 'approval') {
-        // not signed in: the one page a stranger gets, where they ask to be let in
+        // not signed in: the one page a stranger gets, where they sign in or ask to be let in. It takes passwords:
+        // no script but its own files (the same policy .htaccess sends with the static /giris.html)
         header('Content-Type: text/html; charset=utf-8');
         header('Cache-Control: no-store');
+        header("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
         readfile(__DIR__ . '/giris.html');
     } else {
         http_response_code($e->status);

@@ -69,6 +69,162 @@ final class MarketController
     }
 
     /**
+     * GET /api/quote/{symbol}: the price now; when the source fails, the last price known (marked stale, with the
+     * header X-FinSent-Stale). quote() itself stays strict: paper fills and alerts never use a stale price.
+     * @return array<string,mixed>
+     */
+    public static function quoteOrLast(string $symbol): array
+    {
+        $symbol = Http::symbol($symbol);                     // 400 stays 400
+        try {
+            return self::quote($symbol) + ['stale' => false, 'stale_from' => null, 'as_of' => null];
+        } catch (HttpError | \PDOException $e) {
+            $last = self::lastKnown($symbol);
+            if ($last === null) {
+                throw $e;                                    // nothing stored at all: the old answer
+            }
+            header('X-FinSent-Stale: 1');
+            return $last;
+        }
+    }
+
+    /**
+     * The last price known for a symbol: the newer of the last quote file (any age) and the always-on host's
+     * market_live row, or else the last daily close; null when there is none of them.
+     * @return array<string,mixed>|null
+     */
+    private static function lastKnown(string $symbol): ?array
+    {
+        $file = self::readJson(sys_get_temp_dir() . "/finsent_quote_$symbol.json");
+        $cached = $file !== null && isset($file['price']) ? self::fromCache($file, $symbol) : null;
+        $live = null;
+        try {
+            $row = Db::one('SELECT price, prev_close, change_pct, day_high, day_low, volume, bar_time FROM market_live WHERE symbol = ?', [$symbol]);
+            $live = $row ? self::fromLive($row, $symbol) : null;
+        } catch (\PDOException $e) {
+            if (!LiveController::missingTable($e)) {
+                error_log('[finsent] last known price: ' . $e->getMessage());     // the database is down: the file may still answer
+            }
+        }
+        $pick = self::newer($cached, $live);
+        if ($pick !== null) {
+            return $pick;
+        }
+        try {
+            $row = Db::one('SELECT trade_date, close, high, low, pct_change FROM market_daily WHERE symbol = ? ORDER BY trade_date DESC LIMIT 1', [$symbol]);
+        } catch (\PDOException $e) {
+            error_log('[finsent] last known price: ' . $e->getMessage());
+            return null;
+        }
+        return $row ? self::fromClose($row, $symbol) : null;
+    }
+
+    /** A kept quote, as the last known price (pure). @param array<string,mixed> $q @return array<string,mixed> */
+    public static function fromCache(array $q, string $symbol): array
+    {
+        $keys = ['symbol' => $symbol, 'price' => null, 'previous_close' => null, 'change_pct' => null, 'day_high' => null, 'day_low' => null,
+                 'volume' => null, 'market_time' => null, 'name' => self::NAMES[$symbol] ?? null, 'source' => null, 'intraday' => []];
+        $out = [];
+        foreach ($keys as $k => $default) {
+            $out[$k] = array_key_exists($k, $q) ? $q[$k] : $default;
+        }
+        return $out + ['cached' => true, 'stale' => true, 'stale_from' => 'cache', 'as_of' => $out['market_time']];
+    }
+
+    /**
+     * The always-on host's last price (market_live, written every 15 minutes from its own address, so independent of
+     * what the source does to this copy's), in the quote's shape (pure; tested). bar_time is Istanbul wall-clock time.
+     * @param array<string,mixed> $row
+     * @return array<string,mixed>
+     */
+    public static function fromLive(array $row, string $symbol): array
+    {
+        $num = fn($v): ?float => $v === null ? null : (float) $v;
+        $at = $row['bar_time'] !== null ? (new \DateTimeImmutable((string) $row['bar_time'], new \DateTimeZone('Europe/Istanbul')))->format('c') : null;
+        return ['symbol' => $symbol, 'price' => (float) $row['price'], 'previous_close' => $num($row['prev_close']), 'change_pct' => $num($row['change_pct']),
+                'day_high' => $num($row['day_high']), 'day_low' => $num($row['day_low']), 'volume' => $num($row['volume']), 'market_time' => $at,
+                'name' => self::NAMES[$symbol] ?? null, 'source' => "FinSent sunucusu (15 dk'da bir)", 'intraday' => [], 'cached' => false,
+                'stale' => true, 'stale_from' => 'live', 'as_of' => $at];
+    }
+
+    /**
+     * The last daily close, in the quote's shape (pure; tested). market_daily.pct_change is a fraction (0.0125 for
+     * +1.25 %: the pipeline's pandas pct_change), the quote's change_pct is in percent. No market_time: the page
+     * then draws no live candle and keeps its header.
+     * @param array<string,mixed> $row
+     * @return array<string,mixed>
+     */
+    public static function fromClose(array $row, string $symbol): array
+    {
+        $close = (float) $row['close'];
+        $pct = $row['pct_change'] !== null ? (float) $row['pct_change'] : null;
+        return ['symbol' => $symbol, 'price' => $close, 'previous_close' => $pct !== null && $pct > -1 ? round($close / (1 + $pct), 6) : null,
+                'change_pct' => $pct !== null ? round($pct * 100, 4) : null, 'day_high' => $row['high'] !== null ? (float) $row['high'] : null,
+                'day_low' => $row['low'] !== null ? (float) $row['low'] : null, 'volume' => null, 'market_time' => null,
+                'name' => self::NAMES[$symbol] ?? null, 'source' => 'Günlük kapanış', 'intraday' => [], 'cached' => false,
+                'stale' => true, 'stale_from' => 'close', 'as_of' => (string) $row['trade_date']];
+    }
+
+    /** The more recent of two last-known prices by market_time (pure; tested). @return array<string,mixed>|null */
+    public static function newer(?array $a, ?array $b): ?array
+    {
+        if ($a === null || $b === null) {
+            return $a ?? $b;
+        }
+        $ta = is_string($a['market_time'] ?? null) ? strtotime($a['market_time']) : false;
+        $tb = is_string($b['market_time'] ?? null) ? strtotime($b['market_time']) : false;
+        if ($ta === false || $tb === false) {
+            return $ta !== false ? $a : ($tb !== false ? $b : $a);
+        }
+        return $tb > $ta ? $b : $a;
+    }
+
+    /** A cache file's data, or null: an empty, half-written or corrupt file is a miss, never an error. @return array<mixed>|null */
+    public static function readJson(string $file): ?array
+    {
+        $d = is_file($file) ? json_decode((string) @file_get_contents($file), true) : null;
+        return is_array($d) ? $d : null;
+    }
+
+    /** Writes a cache file whole or not at all (another request may be reading it). */
+    public static function writeJson(string $file, array $data): void
+    {
+        $tmp = $file . '.' . getmypid() . '.tmp';
+        if (@file_put_contents($tmp, json_encode($data, JSON_UNESCAPED_UNICODE)) !== false) {
+            @rename($tmp, $file);
+        }
+    }
+
+    /** How long a failing source is left alone (pure): five minutes after it said "slow down" (429, 418), else one. */
+    public static function downSeconds(string $held): int
+    {
+        return in_array(trim($held), ['418', '429'], true) ? 300 : 60;
+    }
+
+    /** Before calling a source out: a failure a moment ago answers at once, without paying the time-out again. */
+    private static function checkSource(string $source, string $what): void
+    {
+        $mark = sys_get_temp_dir() . "/finsent_down_$source";
+        if (is_file($mark) && time() - (int) @filemtime($mark) < self::downSeconds((string) @file_get_contents($mark))) {
+            throw new HttpError(502, $what);
+        }
+    }
+
+    /**
+     * A source failed: why goes to the log (its status or the kind of error, never a body), and when the source itself
+     * is down or says "slow down" (no answer, 5xx, 418, 429) it is left alone a while. A 404 or 400 is about the one
+     * symbol asked for, not the source: other symbols are still asked.
+     */
+    private static function sourceFailed(string $source, string $detail, \Throwable $e): void
+    {
+        $status = $e instanceof \GuzzleHttp\Exception\RequestException && $e->getResponse() ? $e->getResponse()->getStatusCode() : null;
+        error_log("[finsent] $source $detail: " . ($status ?? get_class($e)));
+        if ($status === null || $status >= 500 || in_array($status, [418, 429], true)) {
+            @file_put_contents(sys_get_temp_dir() . "/finsent_down_$source", in_array($status, [418, 429], true) ? (string) $status : '');
+        }
+    }
+
+    /**
      * The price now. Borsa İstanbul and US stocks: Yahoo Finance's chart API (free; BIST about
      * 15 minutes behind). Crypto: Binance's public ticker (live). Cached for 60 s in a temp file.
      * @return array<string,mixed>
@@ -77,18 +233,18 @@ final class MarketController
     {
         $symbol = Http::symbol($symbol);
         $cache = sys_get_temp_dir() . "/finsent_quote_$symbol.json";
-        if (is_file($cache) && time() - filemtime($cache) < 60) {
-            return json_decode((string) file_get_contents($cache), true) + ['cached' => true];
+        if (is_file($cache) && time() - filemtime($cache) < 60 && ($kept = self::readJson($cache)) !== null) {
+            return $kept + ['cached' => true];
         }
         if (Markets::of($symbol) === 'crypto') {
             $out = self::cryptoQuote($symbol);
-            file_put_contents($cache, json_encode($out, JSON_UNESCAPED_UNICODE));
+            self::writeJson($cache, $out);
             return $out + ['cached' => false];
         }
-        $data = self::rowsFor($symbol, '5m', '1d', 60);
+        $data = self::rowsFor($symbol, '5m', '1d', 60, 8);
         $res = ['meta' => $data['meta'], 'timestamp' => array_column($data['rows'], 0),
                 'indicators' => ['quote' => [['close' => array_column($data['rows'], 4)]]]];
-        if (isset($res['meta']['chartPreviousClose'], $res['meta']['regularMarketPrice']) && empty($res['meta']['regularMarketChangePercent'])) {
+        if (!empty($res['meta']['chartPreviousClose']) && isset($res['meta']['regularMarketPrice']) && empty($res['meta']['regularMarketChangePercent'])) {
             $res['meta']['regularMarketChangePercent'] = ($res['meta']['regularMarketPrice'] / $res['meta']['chartPreviousClose'] - 1) * 100;
         }
         $m = $res['meta'];
@@ -112,7 +268,7 @@ final class MarketController
             'source' => Markets::of($symbol) === 'us' ? 'Yahoo Finance' : 'Yahoo Finance (gecikmeli)',
             'intraday' => $points,
         ];
-        file_put_contents($cache, json_encode($out, JSON_UNESCAPED_UNICODE));
+        self::writeJson($cache, $out);
         return $out + ['cached' => false];
     }
 
@@ -154,20 +310,22 @@ final class MarketController
     private static function binance(string $path, array $query, int $ttl): array
     {
         $cache = sys_get_temp_dir() . '/finsent_bn_' . md5($path . json_encode($query)) . '.json';
-        if (is_file($cache) && time() - filemtime($cache) < $ttl) {
-            return json_decode((string) file_get_contents($cache), true);
+        if (is_file($cache) && time() - filemtime($cache) < $ttl && ($kept = self::readJson($cache)) !== null) {
+            return $kept;
         }
+        self::checkSource('binance', 'Binance verisi alınamadı');
         $client = new \GuzzleHttp\Client(['timeout' => 15, 'headers' => ['User-Agent' => 'finsent/1.0 (personal research project)']]);
         try {
             $resp = $client->get('https://api.binance.com' . $path, ['query' => $query]);
         } catch (\GuzzleHttp\Exception\GuzzleException $e) {
+            self::sourceFailed('binance', $path, $e);
             throw new HttpError(502, 'Binance verisi alınamadı');
         }
         $data = json_decode((string) $resp->getBody(), true);
         if (!is_array($data)) {
             throw new HttpError(502, 'Binance yanıtı okunamadı');
         }
-        file_put_contents($cache, json_encode($data));
+        self::writeJson($cache, $data);
         return $data;
     }
 
@@ -204,18 +362,21 @@ final class MarketController
         return Markets::of($symbol) === 'us' ? (Markets::US_YAHOO[$symbol] ?? $symbol) : "$symbol.IS";
     }
 
-    /** Raw Yahoo chart rows [ts, o, h, l, c, v], cached. */
-    private static function yahooRaw(string $ticker, string $yInt, string $yRange, int $ttl = 600): array
+    /** Raw Yahoo chart rows [ts, o, h, l, c, v], cached. $timeout: 20 s for the long histories; the quote path asks for 8. */
+    private static function yahooRaw(string $ticker, string $yInt, string $yRange, int $ttl = 600, int $timeout = 20): array
     {
         $cache = sys_get_temp_dir() . '/finsent_bars_' . preg_replace('/[^A-Za-z0-9]/', '_', $ticker) . "_{$yInt}_{$yRange}.json";
-        if (is_file($cache) && time() - filemtime($cache) < $ttl) {
-            return json_decode((string) file_get_contents($cache), true);
+        if (is_file($cache) && time() - filemtime($cache) < $ttl && ($kept = self::readJson($cache)) !== null) {
+            return $kept;
         }
-        $client = new \GuzzleHttp\Client(['timeout' => 20, 'headers' => ['User-Agent' => 'finsent/1.0 (personal research project)']]);
+        self::checkSource('yahoo', 'Yahoo Finance verisi alınamadı');
+        $client = new \GuzzleHttp\Client(['timeout' => $timeout, 'headers' => ['User-Agent' => 'finsent/1.0 (personal research project)']]
+            + ($timeout < 20 ? ['connect_timeout' => 4] : []));
         try {
             $resp = $client->get('https://query1.finance.yahoo.com/v8/finance/chart/' . rawurlencode($ticker),
                 ['query' => ['interval' => $yInt, 'range' => $yRange]]);
         } catch (\GuzzleHttp\Exception\GuzzleException $e) {
+            self::sourceFailed('yahoo', $ticker, $e);
             throw new HttpError(502, 'Yahoo Finance verisi alınamadı');
         }
         $res = json_decode((string) $resp->getBody(), true)['chart']['result'][0] ?? null;
@@ -229,19 +390,19 @@ final class MarketController
                 $raw[] = [$ts, $q['open'][$i], $q['high'][$i], $q['low'][$i], $q['close'][$i], $q['volume'][$i] ?? 0];
             }
         }
-        file_put_contents($cache, json_encode(['meta' => $res['meta'], 'rows' => $raw]));
+        self::writeJson($cache, ['meta' => $res['meta'], 'rows' => $raw]);
         return ['meta' => $res['meta'], 'rows' => $raw];
     }
 
     /** Rows for any symbol; a gram price (gold, silver, platinum, palladium) = ounce x USD/TRY / 31.1 on matching timestamps. */
-    private static function rowsFor(string $symbol, string $yInt, string $yRange, int $ttl = 600): array
+    private static function rowsFor(string $symbol, string $yInt, string $yRange, int $ttl = 600, int $timeout = 20): array
     {
         if (!isset(self::DERIVED[$symbol])) {
-            return self::yahooRaw(self::yahooTicker($symbol), $yInt, $yRange, $ttl);
+            return self::yahooRaw(self::yahooTicker($symbol), $yInt, $yRange, $ttl, $timeout);
         }
         [$oz, $fx] = self::DERIVED[$symbol];
-        $a = self::yahooRaw(self::yahooTicker($oz), $yInt, $yRange, $ttl);
-        $b = self::yahooRaw(self::yahooTicker($fx), $yInt, $yRange, $ttl);
+        $a = self::yahooRaw(self::yahooTicker($oz), $yInt, $yRange, $ttl, $timeout);
+        $b = self::yahooRaw(self::yahooTicker($fx), $yInt, $yRange, $ttl, $timeout);
         $fxRows = $b['rows'];
         $k = 0;
         $rate = null;

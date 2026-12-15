@@ -13,18 +13,32 @@ rests on. With Cloudflare Access (three made-up visitors, tokens signed by a key
   * a write coming from another site is refused;
   * a guest's daily allowance of paid model calls holds.
 
-With the owner's approval (the default; visitors are browsers with a cookie jar, the owner's mail
-is written to a folder in the container and read from there):
+With the owner's approval and passwords (the default; visitors are browsers with a cookie jar and
+an address of their own, the owner's mail is written to a folder in the container and read from
+there; auth.php ages sessions and failures and plants the old path's rows in the copy's database):
 
-  * a stranger gets the sign-in page and nothing else; without the invite code nobody can even ask;
-  * asking lets nobody in: the request waits until the owner answers it;
+  * a stranger gets the sign-in page (with its script policy) and nothing else; without the invite
+    code nobody can even ask, and nobody signs up without a password that will do;
+  * signing up lets nobody in: the request waits until the owner answers it, and an address that is
+    in already gets exactly the same answer (the e-mail-only way in of commit 88d4a3a is gone);
   * the link in the owner's mail points at the published address whatever Host the request named,
     opening it decides nothing, pressing the button does, and it works once;
-  * approval lets in the one browser that asked, with a session of its own;
-  * the owner's own address is never approved into: it gets a sign-in link, and the session opens
-    in the browser that opens the link, not in the one that asked;
+  * approval lets in the one browser that asked; from then on the password works from anywhere, and
+    the owner is mailed once for each browser never used for that address;
+  * every failed sign-in gets the same answer; the limits per address and for everyone hold, a
+    friend's own browser is not locked out by a stranger, and the owner hears of a flood once;
+  * a new password asked for with the invite code ends every session once the owner approves it;
+  * sessions end when they should (12 hours / 2 hours idle, 30 days / 14 days idle remembered,
+    45 days for those made before passwords), and a session in use never gets a later end;
+  * the profile: name, password (a wrong current one is 400, not 401), one's own sessions;
+  * sessions the old path opened without approval cannot set a first password until the owner
+    vouches for them; the owner clears passwords and ends sessions;
+  * the owner's own address is never approved into: it gets a sign-in link (asked for with the
+    invite code), and the session opens in the browser that opens the link;
   * a refusal is said, a blocked address waits in silence and its sessions end at once;
-  * guessing the invite code is cut short.
+  * no answer ever carries a password hash; a guest cannot connect a live Binance key; a quote
+    whose source is down answers the last price known;
+  * guessing passwords and the invite code is cut short.
 
 On a copy that keeps answers between two pushes of data (the always-on copy; FINSENT_CACHE=1):
 
@@ -89,6 +103,7 @@ COMMON = {
 }
 APPROVAL = COMMON | {
     "FINSENT_SIGNIN": "approval",
+    "FINSENT_TRUST_PROXY": "1",                     # each Browser sends its own X-Forwarded-For: one check's per-IP limits do not spill into another
     "FINSENT_INVITE_CODE": INVITE,
     "FINSENT_PUBLIC_URL": PUBLISHED,
     "FINSENT_MAIL_SINK": "/tmp/finsent-mail",       # the owner's mail lands here instead of being sent
@@ -180,6 +195,7 @@ def run_copy(title: str, env: dict[str, str], checks) -> None:
         docker("cp", str(HERE / "mint.php"), f"{NAME}:/tmp/mint.php", quiet=True)
         docker("cp", str(HERE / "cleanup.php"), f"{NAME}:/tmp/cleanup.php", quiet=True)
         docker("cp", str(HERE / "cache.php"), f"{NAME}:/tmp/cache.php", quiet=True)
+        docker("cp", str(HERE / "auth.php"), f"{NAME}:/tmp/auth.php", quiet=True)
         docker("exec", NAME, "php", "/tmp/cleanup.php", quiet=True)          # leftovers of a run that was interrupted
         checks()
     finally:
@@ -351,11 +367,18 @@ def main() -> int:
 
 
 class Browser:
-    """A visitor's browser: keeps its cookies, follows redirects, speaks JSON or posts a form."""
+    """A visitor's browser: keeps its cookies, follows redirects, speaks JSON or posts a form. Each one comes from an
+    address of its own (X-Forwarded-For, which the copy reads with FINSENT_TRUST_PROXY=1), so that the per-IP limits
+    of one check do not spill into another."""
+
+    bodies: list[str] = []          # every answer any browser got, for the check that no password hash ever goes out
+    _count = 0
 
     def __init__(self) -> None:
         self.jar = http.cookiejar.CookieJar()
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
+        Browser._count += 1
+        self.ip = f"198.51.100.{Browser._count % 250 + 1}"
 
     def call(self, method: str, path: str, body: dict | None = None, form: dict | None = None, headers: dict | None = None) -> tuple[int, object]:
         if form is not None:
@@ -364,6 +387,7 @@ class Browser:
             data, kind = (json.dumps(body).encode() if body is not None else (b"{}" if method == "POST" else None)), "application/json"
         req = urllib.request.Request(BASE + path, data=data, method=method)
         req.add_header("Content-Type", kind)
+        req.add_header("X-Forwarded-For", self.ip)
         for k, v in (headers or {}).items():
             req.add_header(k, v)
         try:
@@ -371,13 +395,19 @@ class Browser:
                 raw, status = res.read(), res.status
         except urllib.error.HTTPError as e:
             raw, status = e.read(), e.code
+        text = raw.decode("utf-8", "replace")
+        Browser.bodies.append(text)
         try:
-            return status, json.loads(raw.decode("utf-8"))
+            return status, json.loads(text)
         except ValueError:
-            return status, raw.decode("utf-8", "replace")
+            return status, text
 
     def cookie(self, name: str):
         return next((c for c in self.jar if c.name == name), None)
+
+    def session_id(self) -> int:
+        s, me = self.call("GET", "/api/me")
+        return int(me["session"]["id"]) if s == 200 and isinstance(me, dict) and me.get("session") else 0
 
 
 def mails() -> list[dict]:
@@ -392,8 +422,27 @@ def link_in(mail: dict, kind: str) -> str:
     return m.group(1) if m else ""
 
 
+def fixture(*args: str):
+    """The sign-in fixture (auth.php) in the copy's database: ages sessions and failures, plants the old path's rows."""
+    return json.loads(docker("exec", NAME, "php", "/tmp/auth.php", *args))
+
+
+def days_ahead(cookie) -> float | None:
+    """How many days a cookie lasts; None for one that ends when the browser closes."""
+    return None if cookie is None or cookie.expires is None else (cookie.expires - time.time()) / 86400
+
+
+def waiting(boss: Browser, email: str) -> dict:
+    """The newest request of this address in the owner's list ({} when none waits)."""
+    s, acc = boss.call("GET", "/api/access")
+    mine = [x for x in acc.get("pending", []) if x["email"] == email] if s == 200 and isinstance(acc, dict) else []
+    return max(mine, key=lambda x: x["id"]) if mine else {}
+
+
 def approval_checks() -> None:
-    stranger, ayse, mehmet, boss, thief = Browser(), Browser(), Browser(), Browser(), Browser()
+    stranger, ayse, mehmet, boss, thief, laptop = Browser(), Browser(), Browser(), Browser(), Browser(), Browser()
+    pw = "mavi kedi bahçede"
+    wrong_once: list[str] = []                  # the bodies of failed sign-ins, which must be one and the same, byte for byte
 
     # --- a stranger gets the door and nothing else
     for path in ("/api/health", "/api/me", "/api/overview", "/api/paper", "/api/access", "/api/users", "/api/live", "/api/metals", "/api/host-status", "/api/viop"):
@@ -403,45 +452,57 @@ def approval_checks() -> None:
     check("stranger: the assistant prices no plan for them", s == 401, s)
     for path in ("/", "/app.html", "/herhangi/bir/yol"):
         s, page = stranger.call("GET", path)
-        check(f"stranger: {path} is the sign-in page, not the app", s == 200 and "Erişim iste" in str(page) and "/assets/app.js" not in str(page), s)
+        check(f"stranger: {path} is the sign-in page, not the app",
+              s == 200 and "Giriş yap" in str(page) and "Davetle kayıt ol" in str(page) and "/assets/app.js" not in str(page), s)
+    s, h, _ = fetch("/herhangi/bir/yol")
+    csp = h.get("Content-Security-Policy") or ""
+    check("the sign-in page runs no script but its own files (CSP from index.php)", "script-src 'self'" in csp and "frame-ancestors 'none'" in csp, csp)
     s, r = stranger.call("GET", "/api/giris/durum")
     check("stranger: nothing is waiting for them", s == 200 and r == {"status": "none"}, r)
-    s, r = stranger.call("POST", "/api/giris/iste", {"email": "x@selftest.example", "name": "X", "invite": ""})
+    form = {"email": "x@selftest.example", "name": "X", "password": pw, "invite": INVITE}
+    s, r = stranger.call("POST", "/api/giris/iste", form | {"invite": ""})
     check("no invite code: cannot even ask", s == 403, (s, r))
-    s, r = stranger.call("POST", "/api/giris/iste", {"email": "x@selftest.example", "name": "X", "invite": "YANLISKOD1"})
+    s, r = stranger.call("POST", "/api/giris/iste", form | {"invite": "YANLISKOD1"})
     check("a wrong invite code: cannot ask", s == 403, (s, r))
-    s, r = stranger.call("POST", "/api/giris/iste", {"email": "adres degil", "name": "X", "invite": INVITE})
+    s, r = stranger.call("POST", "/api/giris/iste", form | {"email": "adres degil"})
     check("not an e-mail address: refused", s == 400, (s, r))
-    s, r = stranger.call("POST", "/api/giris/iste", {"email": "x@selftest.example", "name": "  ", "invite": INVITE})
+    s, r = stranger.call("POST", "/api/giris/iste", form | {"name": "  "})
     check("no name: refused", s == 400, (s, r))
-    s, r = stranger.call("POST", "/api/giris/iste", {"email": "x@selftest.example", "name": "X", "invite": INVITE}, headers={"Origin": "https://evil.example"})
+    s, r = stranger.call("POST", "/api/giris/iste", {k: v for k, v in form.items() if k != "password"})
+    check("sign-up needs a password: none, refused", s == 400, (s, r))
+    s, r = stranger.call("POST", "/api/giris/iste", form | {"password": "12345678"})
+    check("sign-up needs a password: a common one is refused, and said so", s == 400 and "yaygın" in str(r), (s, r))
+    s, r = stranger.call("POST", "/api/giris/iste", form | {"password": "x@selftest.example"})
+    check("sign-up needs a password: the address itself is refused", s == 400, (s, r))
+    s, r = stranger.call("POST", "/api/giris/iste", form, headers={"Origin": "https://evil.example"})
     check("asking from another site's page: refused", s == 403, (s, r))
     check("none of this reached the owner's inbox", mails() == [], mails())
 
-    # --- a friend asks; asking lets nobody in
-    s, r = ayse.call("POST", "/api/giris/iste", {"email": "Ayse@SelfTest.example", "name": "Ayşe <b>Yılmaz</b>", "invite": " selftest-23 "},
+    # --- a friend signs up; signing up lets nobody in
+    s, r = ayse.call("POST", "/api/giris/iste", {"email": "Ayse@SelfTest.example", "name": "Ayşe Yılmaz", "password": pw, "invite": " selftest-23 ", "remember": True},
                      headers={"Host": "evil.example", "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"})
     code = r.get("code", "") if isinstance(r, dict) else ""
-    check("a friend asks: the request waits, the screen shows a code", s == 200 and r.get("status") == "pending" and re.fullmatch(r"\d{3} \d{3}", code) is not None, (s, r))
+    check("a friend signs up: the request waits, the screen shows a code, the answer says nothing more",
+          s == 200 and r == {"status": "pending", "code": code} and re.fullmatch(r"\d{3} \d{3}", code) is not None, (s, r))
     dev = ayse.cookie("fs_device")
     check("the waiting browser holds a token no script can read", dev is not None and dev.has_nonstandard_attr("HttpOnly"), dev)
     s, r = ayse.call("GET", "/api/giris/durum")
-    check("waiting: still pending, same code", s == 200 and r == {"status": "pending", "code": code, "kind": "guest"}, r)
+    check("waiting: still pending, same code, no kind", s == 200 and r == {"status": "pending", "code": code}, r)
     s, _ = ayse.call("GET", "/api/me")
     check("waiting is not being in", s == 401 and ayse.cookie("fs_session") is None, s)
     box = mails()
-    check("the owner gets one mail: who, which device, the code",
-          len(box) == 1 and box[0]["to"] == "owner@selftest.example" and "Ayşe" in box[0]["subject"] and code in box[0]["subject"]
+    check("the owner gets one mail: kayıt olmak istiyor, the device, the code",
+          len(box) == 1 and box[0]["to"] == "owner@selftest.example" and "Ayşe Yılmaz kayıt olmak istiyor" in box[0]["subject"] and code in box[0]["subject"]
           and "ayse@selftest.example" in box[0]["text"] and "Chrome · Android" in box[0]["text"], box)
-    check("a name is text, never markup, in the mail", "<b>" not in box[0]["html"] and "<b>" not in box[0]["subject"], box[0]["subject"])
-    onay = link_in(box[0], "onay")
+    onay = link_in(box[0], "onay") if box else ""
     check("the link in the mail points at the published address, not at the Host the request named", bool(onay) and "evil.example" not in json.dumps(box[0]), box[0]["text"][-200:])
 
     # --- the owner's page: looking decides nothing, the button does, once
     s, page = stranger.call("GET", onay[:-1] + ("0" if onay[-1] != "0" else "1"))
     check("an altered link opens nothing", s == 404, s)
     s, page = stranger.call("GET", onay)
-    check("opening the link shows the request", s == 200 and "ayse@selftest.example" in str(page) and code in str(page) and "Onayla" in str(page), s)
+    check("opening the link shows the request: a new person, three buttons", s == 200 and "ayse@selftest.example" in str(page) and code in str(page)
+          and "kayıt olmak istiyor" in str(page) and "Reddet ve bu adresi engelle" in str(page), s)
     s, r = ayse.call("GET", "/api/giris/durum")
     check("opening the link decided nothing (mail programs open links by themselves)", r.get("status") == "pending", r)
     s, page = stranger.call("POST", onay, form={"action": "approve"}, headers={"Origin": "https://evil.example"})
@@ -455,12 +516,16 @@ def approval_checks() -> None:
     s, r = thief.call("GET", "/api/giris/durum")
     check("another browser gains nothing from the approval", r == {"status": "none"} and thief.cookie("fs_session") is None, r)
     s, r = ayse.call("GET", "/api/giris/durum")
-    ses = ayse.cookie("fs_session")
-    check("the waiting browser is let in", s == 200 and r == {"status": "approved"} and ses is not None and ses.has_nonstandard_attr("HttpOnly"), (r, ses))
+    ses, known = ayse.cookie("fs_session"), ayse.cookie("fs_known")
+    check("the waiting browser is let in: a session remembered for 30 days, and the known-browser cookie, both HttpOnly",
+          s == 200 and r == {"status": "approved", "name": "Ayşe Yılmaz"} and ses is not None and ses.has_nonstandard_attr("HttpOnly")
+          and abs((days_ahead(ses) or 0) - 30) < 0.1 and known is not None and known.has_nonstandard_attr("HttpOnly") and ayse.cookie("fs_device") is None, (r, ses, known))
     s, r = ayse.call("GET", "/api/giris/durum")
     check("the device token is spent", r == {"status": "none"}, r)
     s, me = ayse.call("GET", "/api/me")
-    check("she is in, as a guest", s == 200 and me["email"] == "ayse@selftest.example" and me["owner"] is False and me["signin"] == "approval" and me["access"] is None, me)
+    check("she is in, as a guest, with her name and her password", s == 200 and me["email"] == "ayse@selftest.example" and me["owner"] is False
+          and me["signin"] == "approval" and me["access"] is None and me["name"] == "Ayşe Yılmaz" and me["password"] is True
+          and me["session"]["via"] == "onay" and me["session"]["remember"] is True, me)
     s, page = ayse.call("GET", "/")
     check("she gets the app", s == 200 and "/assets/app.js?v=" in str(page), s)
     s, r = ayse.call("POST", "/api/paper", {"name": "Ayşe", "market": "bist"})
@@ -471,85 +536,299 @@ def approval_checks() -> None:
     s, r = ayse.call("POST", "/api/access/owner-link")
     check("a guest cannot make an owner's sign-in link", s == 403, (s, r))
 
-    # --- the owner signs in: a link, opened by whoever holds the owner's mailbox
-    s, r = thief.call("POST", "/api/giris/iste", {"email": "owner@selftest.example", "name": "", "invite": INVITE})
-    check("someone types the owner's address: answered like any request", s == 200 and r.get("kind") == "owner", (s, r))
+    # --- the password works after approval, from any browser; a new browser is reported to the owner once
+    s, r = laptop.call("POST", "/api/giris/gir", {"email": "AYSE@selftest.example", "password": pw})
+    ses, known = laptop.cookie("fs_session"), laptop.cookie("fs_known")
+    check("a fresh browser signs in with the password: a session (until the browser closes) and the known-browser cookie, both HttpOnly",
+          s == 200 and r == {"status": "ok", "name": "Ayşe Yılmaz"} and ses is not None and ses.has_nonstandard_attr("HttpOnly") and days_ahead(ses) is None
+          and known is not None and known.has_nonstandard_attr("HttpOnly"), (s, r))
+    s, me = laptop.call("GET", "/api/me")
+    check("... /api/me: her name, a password, signed in by password", s == 200 and me["name"] == "Ayşe Yılmaz" and me["password"] is True
+          and me["session"]["via"] == "sifre" and me["session"]["remember"] is False, me)
     box = mails()
-    gir = link_in(box[-1], "gir") if len(box) == 2 else ""
-    check("the owner gets a sign-in link, nobody is asked to approve anything", len(box) == 2 and bool(gir) and box[-1]["to"] == "owner@selftest.example", box[-1:])
+    check("the owner gets one mail: yeni bir cihazdan girdi", len(box) == 2 and "yeni bir cihazdan girdi" in box[-1]["subject"], [m["subject"] for m in box])
+    s, _ = laptop.call("POST", "/api/giris/cik")
+    s2, _ = laptop.call("GET", "/api/me")
+    check("signing out ends the session; the known-browser cookie stays", s == 200 and s2 == 401 and laptop.cookie("fs_known") is not None, (s, s2))
+    s, _ = laptop.call("POST", "/api/giris/gir", {"email": "ayse@selftest.example", "password": pw})
+    check("signing in again from the same browser: no mail", s == 200 and len(mails()) == 2, len(mails()))
+    s, r = stranger.call("POST", "/api/giris/gir", {"email": "ayse@selftest.example", "password": pw}, headers={"Origin": "https://evil.example"})
+    check("signing in from another site's page: refused", s == 403, (s, r))
+
+    # --- the owner signs in: a link by mail, with the invite code; the session opens where the link is opened
+    s, r = boss.call("POST", "/api/giris/sahip", {"email": "owner@selftest.example", "invite": INVITE})
+    box = mails()
+    gir = link_in(box[-1], "gir") if len(box) == 3 else ""
+    check("the owner asks for a link: {status: sent}, and a mail with /gir/", s == 200 and r == {"status": "sent"} and bool(gir) and box[-1]["to"] == "owner@selftest.example", (r, box[-1:]))
+    s, r = thief.call("POST", "/api/giris/sahip", {"email": "ayse@selftest.example", "invite": INVITE})
+    check("... for a guest's address: the same answer, no mail", s == 200 and r == {"status": "sent"} and len(mails()) == 3, (r, len(mails())))
+    s, r = thief.call("POST", "/api/giris/sahip", {"email": "owner@selftest.example", "invite": "YANLISKOD2"})
+    check("... with a wrong invite code: 403", s == 403, (s, r))
+    s, r = thief.call("POST", "/api/giris/iste", {"email": "owner@selftest.example", "name": "Ben", "password": "hirsiz olmak kolay", "invite": INVITE})
+    pend = waiting(boss, "owner@selftest.example") if boss.cookie("fs_session") else {}
+    check("the owner's address in the sign-up form: a code like anyone, no mail", s == 200 and set(r) == {"status", "code"} and len(mails()) == 3, (s, r))
     s, page = boss.call("GET", gir)
-    check("opening the sign-in link signs nobody in yet", s == 200 and "Giriş yap" in str(page) and boss.cookie("fs_session") is None, s)
-    s, page = boss.call("POST", gir, form={})
+    check("opening the sign-in link signs nobody in yet; it offers 'beni hatırla', unticked",
+          s == 200 and "Bu cihazda beni hatırla (30 gün)" in str(page) and "checked" not in str(page) and boss.cookie("fs_session") is None, s)
+    s, page = boss.call("POST", gir, form={"remember": "1"})
     s2, me = boss.call("GET", "/api/me")
-    check("pressing the button signs in the browser that opened the link, as the owner", s == 200 and s2 == 200 and me["owner"] is True and me["email"] == "owner@selftest.example", (s, me))
+    check("pressing the button signs in the browser that opened the link, as the owner, remembered for 30 days",
+          s == 200 and s2 == 200 and me["owner"] is True and me["email"] == "owner@selftest.example" and me["password"] is None
+          and me["session"]["via"] == "baglanti" and abs((days_ahead(boss.cookie("fs_session")) or 0) - 30) < 0.1, (s, me))
+    check("... and nothing waits for the owner from the sign-up form", not waiting(boss, "owner@selftest.example") and not pend, pend)
     s, r = thief.call("GET", "/api/giris/durum")
     check("the browser that typed the owner's address is still outside", r.get("status") in ("pending", "none") and thief.cookie("fs_session") is None, r)
     s, _ = thief.call("GET", "/api/me")
     check("... and stays outside", s == 401, s)
     s, page = thief.call("POST", gir, form={})
     check("the sign-in link works once", s == 404, s)
+    fixture("age-mails", "owner@selftest.example", "2")              # past the minute between two links of the owner
+    s, r = boss.call("POST", "/api/access/owner-link")
+    box = mails()
+    path = link_in(box[-1], "gir") if len(box) == 4 else ""
+    check("owner: a link asked for in the app on the shared copy goes to the owner's mailbox, never into the answer",
+          s == 200 and r == {"mailed": True, "minutes": 30} and bool(path) and box[-1]["to"] == "owner@selftest.example", (s, r, len(box)))
+    phone = Browser()
+    s, page = phone.call("POST", path, form={}) if path else (0, "")
+    check("owner: a one-time link from the app, without 'beni hatırla': a session until the browser closes",
+          bool(path) and s == 200 and phone.call("GET", "/api/me")[1].get("owner") is True and days_ahead(phone.cookie("fs_session")) is None, (r, s))
 
     # --- the owner's list; a second friend is refused, then let in
-    s, r = mehmet.call("POST", "/api/giris/iste", {"email": "mehmet@selftest.example", "name": "Mehmet", "invite": INVITE})
+    s, r = mehmet.call("POST", "/api/giris/iste", {"email": "mehmet@selftest.example", "name": "Mehmet", "password": "sari limon agaci", "invite": INVITE})
     mcode = r.get("code", "")
-    s, r = mehmet.call("POST", "/api/giris/iste", {"email": "mehmet@selftest.example", "name": "Mehmet", "invite": INVITE})
-    check("asking twice in a row sends the owner one mail, not two", len(mails()) == 3, len(mails()))
+    s, r = mehmet.call("POST", "/api/giris/iste", {"email": "mehmet@selftest.example", "name": "Mehmet", "password": "sari limon agaci", "invite": INVITE})
+    check("asking twice in a row sends the owner one mail, not two", len(mails()) == 5, len(mails()))
     mcode2 = r.get("code", "")
     s, acc = boss.call("GET", "/api/access")
-    waiting = [x for x in acc["pending"] if x["email"] == "mehmet@selftest.example"] if s == 200 else []
-    check("owner: sees who waits, with the codes on their screens", s == 200 and {x["code"] for x in waiting} == {mcode, mcode2}, acc.get("pending") if s == 200 else acc)
+    waits = [x for x in acc["pending"] if x["email"] == "mehmet@selftest.example"] if s == 200 else []
+    check("owner: sees who waits, with the codes on their screens, marked new", s == 200 and {x["code"] for x in waits} == {mcode, mcode2}
+          and {x["note"] for x in waits} == {"new"}, acc.get("pending") if s == 200 else acc)
     people = {x["email"]: x for x in acc["people"]} if s == 200 else {}
-    check("owner: sees who is in", people.get("ayse@selftest.example", {}).get("status") == "approved" and people["ayse@selftest.example"]["devices"] == 1, people)
+    check("owner: sees who is in, with a password, and her live devices", people.get("ayse@selftest.example", {}).get("status") == "approved"
+          and people["ayse@selftest.example"]["devices"] == 2 and people["ayse@selftest.example"]["has_password"] is True, people)
     check("owner: the invite link is ready to hand out", acc.get("invite", {}).get("link") == f"{PUBLISHED}/?davet={INVITE}" and acc["signin"] == "approval", acc.get("invite"))
-    newest = max(waiting, key=lambda x: x["id"]) if waiting else {"id": 0}
+    check("owner: the last sign-ins", any(x["result"] == "ok" and x["email"] == "ayse@selftest.example" for x in acc.get("logins", [])), acc.get("logins"))
+    newest = max(waits, key=lambda x: x["id"]) if waits else {"id": 0}
     s, r = boss.call("POST", f"/api/access/requests/{newest['id']}", {"action": "deny"})
     check("owner: refuses a request from the app", s == 200 and r.get("status") == "denied", (s, r))
     s, r = mehmet.call("GET", "/api/giris/durum")
     check("the refused browser is told so", r == {"status": "denied"}, r)
     s, r = boss.call("POST", f"/api/access/requests/{newest['id']}", {"action": "approve"})
     check("an answered request cannot be answered again", s == 409, (s, r))
-    s, r = mehmet.call("POST", "/api/giris/iste", {"email": "mehmet@selftest.example", "name": "Mehmet", "invite": INVITE})
-    s, acc = boss.call("GET", "/api/access")
-    again = max((x for x in acc["pending"] if x["email"] == "mehmet@selftest.example"), key=lambda x: x["id"])
-    s, r = boss.call("POST", f"/api/access/requests/{again['id']}", {"action": "approve"})
+    mehmet.call("POST", "/api/giris/iste", {"email": "mehmet@selftest.example", "name": "Mehmet", "password": "sari limon agaci", "invite": INVITE})
+    again = waiting(boss, "mehmet@selftest.example")
+    boss.call("POST", f"/api/access/requests/{again.get('id', 0)}", {"action": "approve"})
     s, r = mehmet.call("GET", "/api/giris/durum")
-    check("he asks again, the owner approves from the app, he is in", r == {"status": "approved"}, r)
+    check("he asks again, the owner approves from the app, he is in", r == {"status": "approved", "name": "Mehmet"}, r)
     s, r = mehmet.call("GET", "/api/paper")
     check("each guest has their own things", s == 200 and r["accounts"] == [], r)
     s, r = mehmet.call("GET", f"/api/paper/{a1}")
     check("... and not each other's", s == 404, (s, r))
-    laptop = Browser()
-    s, r = laptop.call("POST", "/api/giris/iste", {"email": "Mehmet@SelfTest.example", "name": "", "invite": ""})
-    check("an approved address gets in from another device at once, with no invite code or approval",
-          s == 200 and r == {"status": "approved"} and laptop.call("GET", "/api/me")[0] == 200, (s, r))
-    s, acc = boss.call("GET", "/api/access")
-    check("... and nothing waits for the owner", not [x for x in acc["pending"] if x["email"] == "mehmet@selftest.example"], acc.get("pending"))
 
-    # --- taking access back
-    s, r = boss.call("POST", "/api/access/people", {"email": "ayse@selftest.example", "action": "block"})
+    # --- the trusted path is gone: an address that is in gets in from a new device only with its password
+    other = Browser()
+    s, r = other.call("POST", "/api/giris/iste", {"email": "Mehmet@SelfTest.example", "name": "", "invite": ""})
+    check("an address that is in, typed alone: no way in (the old e-mail-only path)", s in (400, 403) and other.cookie("fs_session") is None, (s, r))
+    s, r = other.call("POST", "/api/giris/iste", {"email": "mehmet@selftest.example", "name": "Mehmet", "password": "yepyeni bir sifre"})
+    check("... a password without the invite code: 403", s == 403, (s, r))
+    s, _ = other.call("GET", "/api/me")
+    check("... and no session came of it", s == 401 and other.cookie("fs_session") is None, s)
+
+    # --- a forgotten password: a new one with the invite code, the owner's approval, every session ends
+    fixture("age-mails", "ayse@selftest.example", "11")              # the 10-minute gap between two mails about her
+    reset, newpw = Browser(), "turuncu bulut gecesi"
+    s, r = reset.call("POST", "/api/giris/iste", {"email": "ayse@selftest.example", "name": "Ayşe Y.", "password": newpw, "invite": INVITE})
+    check("an address that is in asks again: exactly the shape of a new address's answer, and no session",
+          s == 200 and isinstance(r, dict) and set(r) == {"status", "code"} and r["status"] == "pending" and reset.cookie("fs_session") is None
+          and reset.call("GET", "/api/me")[0] == 401, (s, r))
+    box = mails()
+    check("the owner's mail: şifresini yenilemek istiyor, with the stored and the typed name", "Ayşe Yılmaz şifresini yenilemek istiyor" in box[-1]["subject"]
+          and "Kayıtlı ad: Ayşe Yılmaz" in box[-1]["text"] and "Yazılan ad: Ayşe Y." in box[-1]["text"], box[-1]["subject"])
+    req = waiting(boss, "ayse@selftest.example")
+    check("owner: the request is a reset, with the stored name", req.get("note") == "reset" and req.get("stored_name") == "Ayşe Yılmaz", req)
+    s, page = stranger.call("GET", link_in(box[-1], "onay"))
+    check("the owner's page for it: both names, no block button", s == 200 and "Kayıtlı ad" in str(page) and "Yazılan ad" in str(page)
+          and "Reddet ve bu adresi engelle" not in str(page), s)
+    s, r = boss.call("POST", f"/api/access/requests/{req.get('id', 0)}", {"action": "block"})
+    check("owner: blocking from a reset request is refused (409)", s == 409, (s, r))
+    s, r = boss.call("POST", f"/api/access/requests/{req.get('id', 0)}", {"action": "approve"})
+    s2, _ = ayse.call("GET", "/api/me")
+    s3, _ = laptop.call("GET", "/api/me")
+    check("approving it ends every other session of hers at once", s == 200 and (s2, s3) == (401, 401), (s, s2, s3))
+    s, r = reset.call("GET", "/api/giris/durum")
+    check("the browser that asked is let in", r == {"status": "approved", "name": "Ayşe Yılmaz"}, r)
+    fresh = Browser()
+    s, r = fresh.call("POST", "/api/giris/gir", {"email": "ayse@selftest.example", "password": pw})
+    wrong_once.append(Browser.bodies[-1])
+    s2, _ = fresh.call("POST", "/api/giris/gir", {"email": "ayse@selftest.example", "password": newpw})
+    check("the old password → 401, the new one → 200", (s, s2) == (401, 200), (s, s2))
+
+    # --- the owner's tools: clear a password (with or without the sessions), a new device of an address without one
+    mehmet2 = Browser()
+    mehmet2.call("POST", "/api/giris/gir", {"email": "mehmet@selftest.example", "password": "sari limon agaci"})
+    s, r = boss.call("POST", "/api/access/people", {"email": "mehmet@selftest.example", "action": "clear-password"})
+    s2, me = mehmet.call("GET", "/api/me")
+    s3, r3 = Browser().call("POST", "/api/giris/gir", {"email": "mehmet@selftest.example", "password": "sari limon agaci"})
+    wrong_once.append(Browser.bodies[-1])
+    check("owner clears a password: the session goes on, asking for one; the old password → 401",
+          s == 200 and s2 == 200 and me["password"] is False and s3 == 401, (s, s2, me.get("password") if isinstance(me, dict) else me, s3))
+    s, r = boss.call("GET", "/api/access/sessions?email=mehmet@selftest.example")
+    vias = {x["via"] for x in r.get("sessions", [])} if isinstance(r, dict) else set()
+    check("owner: a person's sessions, with how each was opened", s == 200 and {"onay", "sifre"} <= vias, r)
+    m2 = mehmet2.session_id()
+    s, r = boss.call("POST", f"/api/access/sessions/{m2}/end")
+    s2, _ = mehmet2.call("GET", "/api/me")
+    check("owner ends one session: that browser is out", s == 200 and s2 == 401, (s, r, s2))
+    fixture("age-mails", "mehmet@selftest.example", "11")           # the 10-minute gap between two mails about him
+    newdev = Browser()
+    s, r = newdev.call("POST", "/api/giris/iste", {"email": "mehmet@selftest.example", "name": "Memo", "password": "kirmizi kayik gezisi", "invite": INVITE})
+    box = mails()
+    req = waiting(boss, "mehmet@selftest.example")
+    check("an address that is in without a password asks: yeni bir cihazdan girmek istiyor", s == 200 and "yeni bir cihazdan girmek istiyor" in box[-1]["subject"]
+          and req.get("note") == "device", (box[-1]["subject"], req))
+    s, r = boss.call("POST", f"/api/access/requests/{req.get('id', 0)}", {"action": "block"})
+    check("owner: blocking from it is refused (409)", s == 409, (s, r))
+    s, r = boss.call("POST", f"/api/access/requests/{req.get('id', 0)}", {"action": "approve"})
+    s2, me = mehmet.call("GET", "/api/me")
+    check("approving it sets the password and keeps his other sessions", s == 200 and s2 == 200 and me["password"] is True, (s, s2))
+    s, r = newdev.call("GET", "/api/giris/durum")
+    s2, _ = Browser().call("POST", "/api/giris/gir", {"email": "mehmet@selftest.example", "password": "kirmizi kayik gezisi"})
+    check("... and the new password works from anywhere", r.get("status") == "approved" and s2 == 200, (r, s2))
+    s, r = boss.call("POST", "/api/access/people", {"email": "mehmet@selftest.example", "action": "clear-password", "end_sessions": True})
+    s2, _ = mehmet.call("GET", "/api/me")
+    check("owner clears a password and ends the sessions", s == 200 and s2 == 401, (s, s2))
+
+    # --- one answer for every failure
+    yusuf, kemal = Browser(), Browser()
+    yusuf.call("POST", "/api/giris/iste", {"email": "yusuf@selftest.example", "name": "Yusuf", "password": "mor dag yolu uzun", "invite": INVITE})
+    kemal.call("POST", "/api/giris/iste", {"email": "kemal@selftest.example", "name": "Kemal", "password": "beyaz kum tepesi", "invite": INVITE})
+    boss.call("POST", f"/api/access/requests/{waiting(boss, 'kemal@selftest.example').get('id', 0)}", {"action": "approve"})
+    s, r = boss.call("POST", "/api/access/people", {"email": "kemal@selftest.example", "action": "block"})
     check("owner: takes a person's access back", s == 200, (s, r))
-    s, _ = ayse.call("GET", "/api/me")
-    check("her session ends at once", s == 401, s)
-    s, page = ayse.call("GET", "/")
-    check("she is back at the sign-in page", s == 200 and "Erişim iste" in str(page), s)
+    s, r = kemal.call("GET", "/api/giris/durum")
+    check("the blocked person's waiting browser gets nothing", r.get("status") != "approved" and kemal.cookie("fs_session") is None, r)
+    guess = Browser()
+    for email, password in (("nobody@selftest.example", pw), ("owner@selftest.example", pw), ("ayse@selftest.example", "yanlis sifre burada"),
+                            ("yusuf@selftest.example", "mor dag yolu uzun"), ("kemal@selftest.example", "beyaz kum tepesi"),
+                            ("mehmet@selftest.example", "kirmizi kayik gezisi")):
+        s, r = guess.call("POST", "/api/giris/gir", {"email": email, "password": password})
+        wrong_once.append(Browser.bodies[-1] if s == 401 else f"{s} {r}")
+    check("one answer for every failure: unknown, the owner, a wrong password, waiting, blocked, no password (anymore)",
+          len(set(wrong_once)) == 1 and wrong_once[0] == '{"error":"E-posta ya da şifre hatalı."}' and guess.cookie("fs_session") is None, wrong_once)
     before = len(mails())
-    s, r = ayse.call("POST", "/api/giris/iste", {"email": "ayse@selftest.example", "name": "Ayşe", "invite": INVITE})
-    s2, st = ayse.call("GET", "/api/giris/durum")
-    s3, acc = boss.call("GET", "/api/access")
+    s, r = kemal.call("POST", "/api/giris/iste", {"email": "kemal@selftest.example", "name": "Kemal", "password": "beyaz kum tepesi", "invite": INVITE})
+    s2, st = kemal.call("GET", "/api/giris/durum")
     check("a blocked address is answered like anyone else, and waits in silence",
-          s == 200 and st.get("status") == "pending" and len(mails()) == before and not [x for x in acc["pending"] if x["email"] == "ayse@selftest.example"], (r, st))
-    s, r = boss.call("POST", "/api/access/people", {"email": "ayse@selftest.example", "action": "unblock"})
-    s, r = ayse.call("POST", "/api/giris/iste", {"email": "ayse@selftest.example", "name": "Ayşe", "invite": INVITE})
-    s, acc = boss.call("GET", "/api/access")
-    check("unblocked: she may ask again, and waits for approval like the first time",
-          bool([x for x in acc["pending"] if x["email"] == "ayse@selftest.example"]) and ayse.call("GET", "/api/me")[0] == 401, acc.get("pending"))
+          s == 200 and st.get("status") == "pending" and len(mails()) == before and not waiting(boss, "kemal@selftest.example"), (r, st))
+    boss.call("POST", "/api/access/people", {"email": "kemal@selftest.example", "action": "unblock"})
+    kemal.call("POST", "/api/giris/iste", {"email": "kemal@selftest.example", "name": "Kemal", "password": "beyaz kum tepesi", "invite": INVITE})
+    check("unblocked: he may ask again, and waits for approval like the first time",
+          bool(waiting(boss, "kemal@selftest.example")) and kemal.call("GET", "/api/me")[0] == 401, waiting(boss, "kemal@selftest.example"))
 
-    # --- the owner's own link from the app, signing out
-    s, r = boss.call("POST", "/api/access/owner-link")
-    path = r.get("url", "")[len(PUBLISHED):] if isinstance(r, dict) and r.get("url", "").startswith(PUBLISHED + "/gir/") else ""
-    phone = Browser()
-    s, page = phone.call("POST", path, form={}) if path else (0, "")
-    check("owner: makes a one-time sign-in link for another device", bool(path) and s == 200 and phone.call("GET", "/api/me")[1].get("owner") is True, (r, s))
+    # --- lifetimes (the fixture ages every session of the address that is not revoked)
+    zeynep, zr = Browser(), Browser()
+    zeynep.call("POST", "/api/giris/iste", {"email": "zeynep@selftest.example", "name": "Zeynep", "password": "pembe deniz feneri", "invite": INVITE})
+    boss.call("POST", f"/api/access/requests/{waiting(boss, 'zeynep@selftest.example').get('id', 0)}", {"action": "approve"})
+    zeynep.call("GET", "/api/giris/durum")
+    fixture("age", "zeynep@selftest.example", "10800", "10800")
+    s, _ = zeynep.call("GET", "/api/me")
+    check("not remembered, unused for 3 hours: out", s == 401, s)
+    zr.call("POST", "/api/giris/gir", {"email": "zeynep@selftest.example", "password": "pembe deniz feneri", "remember": True})
+    fixture("age", "zeynep@selftest.example", str(3 * 86400), "60")
+    s, _ = zr.call("GET", "/api/me")
+    check("remembered, 3 days old: in", s == 200, s)
+    fixture("age", "zeynep@selftest.example", str(3 * 86400), str(15 * 86400))
+    s, _ = zr.call("GET", "/api/me")
+    check("remembered, unused for 15 days: out", s == 401, s)
+    old = Browser()
+    planted = fixture("plant-unapproved", "zeynep@selftest.example")     # remember NULL: a session made before v2
+    old.jar.set_cookie(http.cookiejar.Cookie(0, "fs_session", planted["token"], None, False, "127.0.0.1", False, False, "/", True, False, None, False, None, None, {}))
+    fixture("age", "zeynep@selftest.example", str(10 * 86400), "0")
+    s, _ = old.call("GET", "/api/me")
+    fixture("age", "zeynep@selftest.example", str(46 * 86400), "0")
+    s2, _ = old.call("GET", "/api/me")
+    check("a session made before v2: 10 days old in, 46 days old out", (s, s2) == (200, 401), (s, s2))
+
+    # --- the profile
+    s, p = reset.call("GET", "/api/me/profile")
+    check("profile: a guest's, with the invite code and this session first", s == 200 and p["kind"] == "guest" and p["invite"] == INVITE
+          and p["sessions"][0]["current"] is True and p["password"]["set"] is True and p["password"]["can_set"] is True, p)
+    s, r = reset.call("POST", "/api/me/name", {"name": "<b>Ayşe</b>"})
+    s2, me = reset.call("GET", "/api/me")
+    check("profile: a name is stored as text, never markup", s == 200 and "<b>" not in r["name"] and me["name"] == r["name"], (r, me.get("name")))
+    s, r = reset.call("POST", "/api/me/password", {"current": "yanlis sifre bu", "password": "lacivert gece mavisi", "end_others": True})
+    s2, _ = reset.call("GET", "/api/me")
+    check("profile: a wrong current password is 400 (not 401), and she stays in", s == 400 and s2 == 200, (s, r, s2))
+    s, r = reset.call("POST", "/api/me/password", {"current": newpw, "password": "12345678"})
+    check("profile: a weak password is refused", s == 400, (s, r))
+    s, r = reset.call("POST", "/api/me/password", {"current": newpw, "password": "lacivert gece mavisi", "end_others": True})
+    s2, _ = fresh.call("GET", "/api/me")
+    s3, _ = reset.call("GET", "/api/me")
+    check("profile: a new password with 'end the others': the other browser is out, this one in", s == 200 and r.get("ended", 0) >= 1 and (s2, s3) == (401, 200), (r, s2, s3))
+    s, r = boss.call("POST", "/api/me/password", {"password": "sahip sifresi olmaz"})
+    check("profile: the owner has no password (403)", s == 403, (s, r))
+    s, r = reset.call("POST", f"/api/me/sessions/{phone.session_id()}/end")
+    check("profile: ending another person's session is 404", s == 404, (s, r))
+    s, r = reset.call("POST", "/api/me/sessions/end-others")
+    check("profile: ending the other sessions", s == 200 and "ended" in r, (s, r))
+
+    # --- a session the old e-mail-only path opened
+    can = Browser()
+    can.call("POST", "/api/giris/iste", {"email": "can@selftest.example", "name": "Can", "password": "gri bulut yagmuru", "invite": INVITE})
+    boss.call("POST", f"/api/access/requests/{waiting(boss, 'can@selftest.example').get('id', 0)}", {"action": "approve"})
+    boss.call("POST", "/api/access/people", {"email": "can@selftest.example", "action": "clear-password", "end_sessions": True})
+    planted = fixture("plant-unapproved", "can@selftest.example")
+    fixture("mark")
+    old = Browser()
+    old.jar.set_cookie(http.cookiejar.Cookie(0, "fs_session", planted["token"], None, False, "127.0.0.1", False, False, "/", True, False, None, False, None, None, {}))
+    s, me = old.call("GET", "/api/me")
+    check("old path: the session works, marked onaysiz", s == 200 and me["session"]["via"] == "onaysiz" and me["password"] is False, me)
+    s, r = old.call("POST", "/api/me/password", {"password": "kirmizi elma bahcesi"})
+    s2, r2 = old.call("POST", "/api/me/sessions/end-others")
+    check("old path: no first password and no ending other sessions until the owner vouches (403)", (s, s2) == (403, 403), (s, r, s2, r2))
+    s, acc = boss.call("GET", "/api/access")
+    check("owner: the session is listed as opened without approval", any(x["session_id"] == planted["session"] for x in acc.get("legacy", [])), acc.get("legacy"))
+    s, r = boss.call("POST", f"/api/access/sessions/{planted['session']}/vouch")
+    s2, r2 = old.call("POST", "/api/me/password", {"password": "kirmizi elma bahcesi"})
+    check("owner vouches ('Tanıdık'): now the password can be set", s == 200 and s2 == 200, (s, r, s2, r2))
+    # fail closed: a session the old copy opens during the deploy (after this copy's schema mark), and one that came
+    # 100 s after its request (the old code mailed the owner first)
+    planted = fixture("plant-unapproved", "can@selftest.example", "0", "0")
+    over = Browser()
+    over.jar.set_cookie(http.cookiejar.Cookie(0, "fs_session", planted["token"], None, False, "127.0.0.1", False, False, "/", True, False, None, False, None, None, {}))
+    s, r = over.call("POST", "/api/me/sessions/end-others")
+    s2, _ = old.call("GET", "/api/me")
+    check("deploy overlap: an unmarked session of the old path ends no other session (403)", s == 403 and s2 == 200, (s, r, s2))
+    planted = fixture("plant-unapproved", "can@selftest.example", "2", "100")
+    fixture("mark")
+    slow = Browser()
+    slow.jar.set_cookie(http.cookiejar.Cookie(0, "fs_session", planted["token"], None, False, "127.0.0.1", False, False, "/", True, False, None, False, None, None, {}))
+    s, me = slow.call("GET", "/api/me")
+    check("old path, slow mail: a session 100 s after its request is marked onaysiz", s == 200 and me["session"]["via"] == "onaysiz", me)
+
+    # --- the real Binance network is the owner's (PR2)
+    s, r = reset.call("POST", "/api/exchange/keys", {"network": "live", "api_key": "a" * 64, "api_secret": "b" * 64, "ack": "canli-v1"})
+    check("binance: a guest cannot connect a live key (403)", s == 403, (s, r))
+    s, r = reset.call("POST", "/api/exchange/order", {"network": "live", "symbol": "BTCUSDT", "side": "buy", "quote_usdt": 10})
+    check("binance: a guest's live buy: 403 or 404 (no key)", s in (403, 404), (s, r))
+    s, r = reset.call("POST", "/api/exchange/bots", {"network": "live", "mode": "daily", "strategy_id": 1, "budget_usdt": 50})
+    check("binance: a guest's live bot: 403 or 404 (no key)", s in (403, 404), (s, r))
+    s, r = boss.call("POST", "/api/exchange/keys", {"network": "live", "api_key": "a" * 64, "api_secret": "b" * 64})
+    check("binance: the owner without the acknowledgement: 400", s == 400, (s, r))
+
+    # --- the quote: the last price known when Yahoo fails (PR3)
+    docker("exec", NAME, "sh", "-c", "rm -f /tmp/finsent_quote_THYAO.json /tmp/finsent_bars_THYAO_IS_*; : > /tmp/finsent_down_yahoo; chmod 666 /tmp/finsent_down_yahoo", quiet=True)
+    s, r = reset.call("GET", "/api/quote/THYAO")
+    check("quote: Yahoo down, /api/quote/THYAO answers 200 with the last price known", s == 200 and isinstance(r, dict) and r.get("stale") is True
+          and r.get("stale_from") in ("live", "cache", "close"), (s, r if not isinstance(r, dict) else {k: r.get(k) for k in ("stale", "stale_from", "as_of")}))
+    docker("exec", NAME, "rm", "-f", "/tmp/finsent_down_yahoo", quiet=True)
+
+    # --- nothing of a hash ever goes out; writes come from the app's own pages
+    check("no answer carries a password hash", not any("$2y$" in b or "$argon2" in b for b in Browser.bodies), "")
+    s, r = Browser().call("POST", "/api/giris/gir", {"email": "ayse@selftest.example", "password": "x"}, headers={"Origin": "https://evil.example"})
+    check("signing in from another site's page: 403", s == 403, (s, r))
+
+    # --- the owner's own link from the app on another device, signing out
     s, r = boss.call("POST", "/api/access/invite")
     check("an invite code fixed in the settings is not changed from the app", s == 400, (s, r))
     s, r = boss.call("POST", "/api/giris/cik")
@@ -557,10 +836,27 @@ def approval_checks() -> None:
     s, r = phone.call("GET", "/api/me")
     check("... of that browser only", s == 200, s)
 
-    # --- guessing the invite code
-    codes = [stranger.call("POST", "/api/giris/iste", {"email": "x@selftest.example", "name": "X", "invite": f"TAHMIN{i:04d}"})[0] for i in range(9)]
+    # --- limits, last: failed sign-ins, then guessing the invite code
+    g = Browser()
+    codes = [g.call("POST", "/api/giris/gir", {"email": "zeynep@selftest.example", "password": f"yanlis sifre {i}"})[0] for i in range(6)]
+    s, r = g.call("POST", "/api/giris/gir", {"email": "zeynep@selftest.example", "password": "pembe deniz feneri"})
+    check("5 wrong passwords: 401 five times, then 429; the right one waits too", codes == [401] * 5 + [429] and s == 429, (codes, s))
+    codes = [g.call("POST", "/api/giris/gir", {"email": "ghost@selftest.example", "password": f"tahmin {i} olsun"})[0] for i in range(6)]
+    check("an unknown address gets the same sequence", codes == [401] * 5 + [429], codes)
+    fixture("age-fails", "zeynep@selftest.example", "20")
+    fixture("plant-fails", "zeynep@selftest.example", "14")         # 19 failures today, none in the last 15 minutes
+    before = len(mails())
+    s, _ = zr.call("POST", "/api/giris/gir", {"email": "zeynep@selftest.example", "password": "yanlis bir daha"})   # a browser she used before
+    s2, _ = zr.call("POST", "/api/giris/gir", {"email": "zeynep@selftest.example", "password": "yanlis bir daha 2"})
+    flood = [m for m in mails()[before:] if "çok sayıda hatalı şifre denemesi" in m["subject"]]
+    check("the 20th failure of the day mails the owner, once", (s, s2) == (401, 401) and len(flood) == 1, (s, s2, len(flood)))
+    s, r = Browser().call("POST", "/api/giris/gir", {"email": "zeynep@selftest.example", "password": "pembe deniz feneri"})
+    check("a fresh browser is refused for the rest of the day", s == 429, (s, r))
+    s, _ = zr.call("POST", "/api/giris/gir", {"email": "zeynep@selftest.example", "password": "pembe deniz feneri"})
+    check("a browser she used before still gets in", s == 200, s)
+    codes = [stranger.call("POST", "/api/giris/iste", {"email": "x@selftest.example", "name": "X", "password": pw, "invite": f"TAHMIN{i:04d}"})[0] for i in range(9)]
     check("wrong codes are refused one by one, then the address is made to wait", codes[:8] == [403] * 8 and codes[8] == 429, codes)
-    s, r = stranger.call("POST", "/api/giris/iste", {"email": "x@selftest.example", "name": "X", "invite": INVITE})
+    s, r = stranger.call("POST", "/api/giris/iste", {"email": "x@selftest.example", "name": "X", "password": pw, "invite": INVITE})
     check("... and while it waits even the right code is not looked at", s == 429, (s, r))
 
 

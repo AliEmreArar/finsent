@@ -5,6 +5,12 @@
     Header always set Cache-Control "no-cache"
 </Files>
 
+# The sign-in page takes passwords: it runs no script but its own files, is framed by nobody, and
+# posts only to this site. index.php sends the same policy when it serves the page for any path.
+<Files "giris.html">
+    Header always set Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+</Files>
+
 # Scripts and styles are checked against the server on every load (a short "not modified" answer
 # when nothing changed). A newly published version so reaches every visitor on their next page
 # load, also through Cloudflare's edge, which otherwise keeps static files for hours.

@@ -7,6 +7,8 @@
 (function () {
   const NET_KEY = 'finsent.binance.network';
   const NETS = { testnet: 'Deneme ağı (testnet)', live: 'Gerçek hesap' };
+  const TABS = { testnet: 'Deneme ağı (önerilen)', live: 'Gerçek hesap' };      // the switch at the top; NETS names the network in sentences
+  const ACK = 'canli-v1';                                                       // the version of the warnings the owner ticked before a live key
   const usd = (v, d = 2) => (v === null || v === undefined || Number.isNaN(Number(v)) ? '–' : `${num(Number(v), d)} USDT`);
   const qtyTxt = (v) => {          // up to 8 decimals for small amounts, without the trailing zeros (1 not 1,0000)
     const t = num(Number(v), Number(v) >= 100 ? 2 : Number(v) >= 1 ? 4 : 8);
@@ -16,18 +18,21 @@
 
   window.pageBinance = async function pageBinance(v) {
     let net = 'testnet';
-    try { net = localStorage.getItem(NET_KEY) === 'live' ? 'live' : 'testnet'; } catch { /* private mode */ }
+    // the live tab is opened again from the last visit only when live trading is open to this visitor and a live key is
+    // connected (checked once the first answer is in); otherwise the page opens on the test network
+    let restoring = false;
+    try { restoring = localStorage.getItem(NET_KEY) === 'live'; } catch { /* private mode */ }
     v.innerHTML = `
       <div class="page-head"><div><h1>Binance hesabım</h1>
-        <div class="sub">Kendi Binance hesabını bağla; elle işlem yap ya da kayıtlı stratejilerin senin yerine işlem yapsın</div></div>
-        <div class="seg" id="bn-net">${Object.entries(NETS).map(([k, t]) => `<button data-v="${k}" class="${k === net ? 'on' : ''}">${t}</button>`).join('')}</div></div>
+        <div class="sub">Kendi Binance hesabını bağla; elle işlem yap ya da kayıtlı stratejilerin senin yerine işlem yapsın. Önce deneme ağında (testnet) dene: orada para gerçek değildir.</div></div>
+        <div class="seg" id="bn-net">${Object.entries(TABS).map(([k, t]) => `<button data-v="${k}" class="${k === net ? 'on' : ''}">${t}</button>`).join('')}</div></div>
       <div id="bn-body"><div class="card"><div class="skeleton" style="height:120px"></div></div></div>`;
-    $$('#bn-net button').forEach((b) => (b.onclick = () => {
-      net = b.dataset.v;
-      try { localStorage.setItem(NET_KEY, net); } catch { /* ignore */ }
-      $$('#bn-net button').forEach((x) => x.classList.toggle('on', x === b));
-      render();
-    }));
+    const setNet = (n, keep = true) => {
+      net = n;
+      if (keep) { try { localStorage.setItem(NET_KEY, net); } catch { /* ignore */ } }
+      $$('#bn-net button').forEach((x) => x.classList.toggle('on', x.dataset.v === net));
+    };
+    $$('#bn-net button').forEach((b) => (b.onclick = () => { restoring = false; setNet(b.dataset.v); render(); }));
     if (!cryptoList) api('/symbols?market=crypto').then((l) => { cryptoList = Array.isArray(l) ? l : []; }).catch(() => { cryptoList = []; });
 
     async function render() {
@@ -41,11 +46,24 @@
           (<code>FINSENT_VAULT_KEY</code>) eklemesi gerekiyor. Eklendiğinde bu sayfa açılır.</p></div>`;
         return;
       }
+      // live trading as the server allows it to this visitor (an older server sends nothing: open as before)
+      const live = o.live || { allowed: true, why: '', fresh_session: true, max_usdt: null };
+      if (restoring) {
+        restoring = false;
+        if (net !== 'live' && live.allowed && o.keys.some((k) => k.network === 'live')) setNet('live', false);
+      }
       const key = o.keys.find((k) => k.network === net);
       const bots = o.bots.filter((b) => b.network === net);
       const orders = o.orders.filter((x) => x.network === net);
+      if (net === 'live' && !live.allowed) { closedLive(body, live, key, bots, orders); return; }
+      if (net === 'live' && !key) {
+        body.innerHTML = `${live.fresh_session === false ? '<div class="note bn-warn">Güvenlik için gerçek hesap anahtarı yalnızca son 30 dakikada açılmış bir oturumdan eklenebilir. Sistem → "Kendi giriş bağlantım"a bas, e-postana gelen bağlantıyla yeniden gir, sonra buraya dön.</div>' : ''}
+          ${liveConnectCard()}`;
+        wireConnect(true);
+        return;
+      }
       body.innerHTML = `
-        ${net === 'live' ? '<div class="note bn-warn">Gerçek hesap: buradaki emirler gerçek parayla Binance\'te gerçekleşir. Önce deneme ağında dene. Yazılanlar yatırım tavsiyesi değildir.</div>' : ''}
+        ${net === 'live' ? `<div class="note bn-warn">Gerçek hesap: buradaki emirler ve botlar gerçek parayla, senin Binance hesabında işlem yapar; botlar sen ekranda değilken de çalışır. Kayıp sana aittir ve geri alınamaz. Önce deneme ağında dene, küçük bir bütçeyle başla. Yatırım tavsiyesi değildir.</div>` : ''}
         ${key ? connected(key) : connectForm(net)}
         ${key ? `<div class="grid g-hero" style="margin-top:16px">
           <div class="card col" id="bn-bal"><div class="card-head"><h2>Bakiyeler</h2><button class="btn sm" id="bn-refresh">Yenile</button></div><div class="skeleton" style="height:120px"></div></div>
@@ -53,11 +71,7 @@
           <div class="card" style="margin-top:16px">${botsCard(bots, o.limits, net, o.engine)}</div>
           <div class="card" style="margin-top:16px"><div class="card-head"><h2>Son emirler</h2><span class="hint">${NETS[net]}</span></div>${ordersTable(orders, bots)}</div>` : ''}`;
       if (!key) { wireConnect(); return; }
-      $('#bn-forget').onclick = async () => {
-        if (!confirm(`${NETS[net]} için kayıtlı anahtar silinsin mi? Bu hesaptaki botlar durur (coinlerin Binance'te kalır).`)) return;
-        try { await api(`/exchange/keys/${net}/delete`, { method: 'POST' }); toast('Anahtar silindi'); } catch (e) { toast(e.message); }
-        render();
-      };
+      $('#bn-forget').onclick = forget;
       $('#bn-refresh').onclick = balances;
       balances();
       wireOrder();
@@ -73,15 +87,60 @@
         <button class="btn sm" id="bn-forget">Bağlantıyı kaldır</button></div>`;
     }
 
+    // Live trading is closed to this visitor (a guest of a shared copy, or closed for everyone). Someone who connected a
+    // live key before the rule changed keeps the ways out: sell the bots' coins, delete the bots, remove the key.
+    function closedLive(body, live, key, bots, orders) {
+      const guest = !isOwner();
+      if (!key && !bots.length) {
+        body.innerHTML = `<div class="card bn-closed"><h2>Gerçek hesap bu kopyada kapalı</h2>
+          <p class="muted">${guest ? 'FinSent\'i davetle kullanıyorsun. Gerçek bir Binance hesabı bağlamak, işlem yapabilen anahtarını uygulamanın sahibinin sunucusuna emanet etmek ve botların gerçek parayla, sen ekranda değilken de işlem yapması demek. Bu yüzden davetlilere yalnızca deneme ağı açık. Stratejilerini, botlarını ve elle emirlerini deneme ağında aynen çalıştırabilirsin; orada para gerçek değildir.'
+            : esc(live.why || 'Gerçek Binance hesabı bu kurulumda kapalı. Deneme ağını (testnet) kullanabilirsin.')}</p>
+          <button class="btn primary" type="button" id="bn-to-test">Deneme ağına geç</button></div>`;
+        $('#bn-to-test').onclick = () => { setNet('testnet'); render(); };
+        return;
+      }
+      body.innerHTML = `<div class="note bn-warn">Bu bağlantı kural değişmeden önce eklendi. Botların artık işlem yapmaz; coinlerini satıp bağlantıyı kaldırabilirsin.</div>
+        ${key ? connected(key) : ''}
+        ${bots.length ? `<div class="card" style="margin-top:16px"><div class="card-head"><h2>Botlar</h2></div><div class="bn-bots">${bots.map((b) => botCard(b, true)).join('')}</div></div>` : ''}
+        <div class="card" style="margin-top:16px"><div class="card-head"><h2>Son emirler</h2><span class="hint">${NETS[net]}</span></div>${ordersTable(orders, bots)}</div>`;
+      if (key) $('#bn-forget').onclick = forget;
+      wireBotActions(bots);
+    }
+
+    async function forget() {
+      if (!confirm(`${NETS[net]} için kayıtlı anahtar silinsin mi? Bu hesaptaki botlar durur (coinlerin Binance'te kalır).`)) return;
+      try { await api(`/exchange/keys/${net}/delete`, { method: 'POST' }); toast('Anahtar silindi'); } catch (e) { toast(e.message); }
+      render();
+    }
+
+    // The owner's live tab before a live key: what connecting one means, three boxes to tick, then the key itself.
+    function liveConnectCard() {
+      const tick = (t) => `<label class="bn-ack"><input type="checkbox" data-ack> ${t}</label>`;
+      return `<div class="card"><h2>Gerçek hesabı bağlamadan önce</h2>
+        <ul class="bn-risk">
+          <li>Botlar ve elle verdiğin emirler gerçek parayla, senin Binance hesabında gerçekleşir. Botlar sen ekranda değilken de işlem yapar.</li>
+          <li>Kayıp tamamen sana aittir ve geri alınamaz. Strateji, yapay zekâ ya da bu uygulamadaki bir hata para kaybettirebilir.</li>
+          <li>Bu bölüm gerçek bir Binance hesabında henüz uçtan uca denenmedi. Önce deneme ağında en az birkaç gün çalıştır.</li>
+          <li>Canlı ve Grok botları hep açık sunucudaki canlı motora bağlıdır. Motor durursa botlar işlem yapmaz ve zarar durdur da çalışmaz.</li>
+          <li>Anahtarın bu sunucuda şifreli durur. Para çekme, aktarım, vadeli ve marjin izni olan anahtar kabul edilmez. Anahtarı Binance'te bu sunucunun IP adresleriyle sınırlaman önerilir.</li>
+        </ul>
+        <ol class="bn-steps"><li>Binance'te <b>Profil → API Yönetimi → API Oluştur</b> (sistem tarafından oluşturulan anahtar).</li>
+          <li>İzinlerden yalnızca <b>Okumayı Etkinleştir</b> ve <b>Spot ve Marjin İşlemini Etkinleştir</b> açık kalsın.</li>
+          <li><b>Para çekmeyi asla açma.</b> Açıksa anahtar reddedilir; hesaplar arası aktarım, vadeli ve marjin izni de reddedilir.</li></ol>
+        <form id="bn-connect" class="bn-form" autocomplete="off">
+          <input class="field" name="api_key" placeholder="API Key" autocomplete="off" spellcheck="false" autocapitalize="none">
+          <input class="field" name="api_secret" type="password" placeholder="Secret Key" autocomplete="new-password" spellcheck="false" autocapitalize="none">
+          <div class="bn-acks bn-wide">${tick('Önce deneme ağında denedim; gerçek hesapta küçük bir bütçeyle başlayacağım.')}
+            ${tick('Anahtarda yalnızca okuma ve spot işlem izni açık.')}
+            ${tick('Gerçek parayla işlem yapılacağını, kararların ve kayıpların bana ait olduğunu biliyorum.')}</div>
+          <button class="btn primary bn-wide" type="submit" disabled>Anladım, gerçek hesabı bağla</button></form></div>`;
+    }
+
+    // the test network's connect form (the live one is liveConnectCard: warnings and three boxes first)
     function connectForm(n) {
-      const steps = n === 'testnet'
-        ? `<ol class="bn-steps"><li><a href="https://testnet.binance.vision/" target="_blank" rel="noopener">testnet.binance.vision</a> adresine GitHub hesabınla gir.</li>
+      const steps = `<ol class="bn-steps"><li><a href="https://testnet.binance.vision/" target="_blank" rel="noopener">testnet.binance.vision</a> adresine GitHub hesabınla gir.</li>
             <li><b>Generate HMAC_SHA256 Key</b> ile bir anahtar oluştur.</li><li><b>API Key</b> ve <b>Secret Key</b> değerlerini aşağıya yapıştır.</li></ol>
-           <p class="muted small">Deneme ağında para gerçek değildir: botlarını ve emirlerini önce burada dene.</p>`
-        : `<ol class="bn-steps"><li>Binance'te <b>Profil → API Yönetimi → API Oluştur</b> (sistem tarafından oluşturulan anahtar).</li>
-            <li>İzinlerden yalnızca <b>Okumayı Etkinleştir</b> ve <b>Spot ve Marjin İşlemini Etkinleştir</b> açık kalsın.</li>
-            <li><b>Para çekmeyi asla açma.</b> Açıksa anahtar reddedilir; hesaplar arası aktarım izni de reddedilir.</li>
-            <li>Önerilen: anahtarı IP adresiyle sınırla (sunucunun çıkış IP adreslerini uygulamanın sahibinden iste).</li></ol>`;
+           <p class="muted small">Deneme ağında para gerçek değildir: botlarını ve emirlerini önce burada dene.</p>`;
       return `<div class="card"><h2>${NETS[n]} bağla</h2>${steps}
         <form id="bn-connect" class="bn-form" autocomplete="off">
           <input class="field" name="api_key" placeholder="API Key" autocomplete="off" spellcheck="false" autocapitalize="none">
@@ -91,18 +150,22 @@
           İstediğin an buradan ya da Binance'ten silebilirsin.</p></div>`;
     }
 
-    function wireConnect() {
+    function wireConnect(ack = false) {
       const f = $('#bn-connect');
+      const btn = f.querySelector('button[type=submit]'), label = btn.textContent;
+      const boxes = $$('[data-ack]', f);
+      const ready = () => { btn.disabled = boxes.some((x) => !x.checked); };
+      boxes.forEach((x) => (x.onchange = ready));
       f.onsubmit = async (e) => {
         e.preventDefault();
-        const btn = f.querySelector('button');
+        if (ack && boxes.some((x) => !x.checked)) return;
         btn.disabled = true; btn.textContent = 'Binance\'e soruluyor…';
         try {
-          const r = await api('/exchange/keys', { method: 'POST', body: JSON.stringify({ network: net, api_key: f.api_key.value.trim(), api_secret: f.api_secret.value.trim() }) });
+          const r = await api('/exchange/keys', { method: 'POST', body: JSON.stringify({ network: net, api_key: f.api_key.value.trim(), api_secret: f.api_secret.value.trim(), ...(ack ? { ack: ACK } : {}) }) });
           f.reset();
           toast(r.ip_restricted === false ? 'Bağlandı. Öneri: anahtarı Binance\'te IP ile sınırla.' : 'Bağlandı');
           render();
-        } catch (err) { toast(err.message); btn.disabled = false; btn.textContent = 'Bağla'; }
+        } catch (err) { toast(err.message); btn.textContent = label; if (ack) ready(); else btn.disabled = false; }
       };
     }
 
@@ -295,18 +358,18 @@
       const live = bots.filter((b) => b.mode && b.mode !== 'daily').length;
       return e.alive
         ? `<div class="bn-engine up small">● Canlı motor çalışıyor · son yoklama ${barTime(e.at)}${e.bots ? ` · ${e.bots} bot izleniyor` : ''}</div>`
-        : `<div class="bn-engine ${live ? 'down' : 'muted'} small">● Canlı motor şu an çalışmıyor: canlı botlar işlem yapmaz${live ? '' : ' (günlük botlar etkilenmez)'}.</div>`;
+        : `<div class="bn-engine ${live ? 'down' : 'muted'} small">● Canlı motor şu an çalışmıyor: canlı botlar işlem yapmaz ve zarar durdur da çalışmaz${live ? '' : ' (günlük botlar etkilenmez)'}.</div>`;
     }
 
     // The stop-loss as the person set it (steps of 0.5, kept with two decimals): 7.5 must not show as 8.
     const decimals = (v) => (Number.isInteger(Number(v)) ? 0 : Number.isInteger(Math.round(Number(v) * 1000) / 100) ? 1 : 2);
 
-    function botCard(b) {
+    function botCard(b, exitOnly = false) {
       const status = { active: ['çalışıyor', 'pos'], paused: ['duraklatıldı', 'acc'] };
       const st = isStopped(b) ? ['zarar durdur', 'neg'] : (status[b.status] || [b.status, '']);
       const mode = b.mode || 'daily', sec = b.interval === '1s';
       const pos = b.positions.map((p) => `${esc(p.symbol.replace(/USDT$/, ''))} ${qtyTxt(p.qty)}`).join(' · ');
-      const limits = [b.stop_loss_pct ? `zarar durdur %${num(b.stop_loss_pct, decimals(b.stop_loss_pct))}` : '', mode !== 'daily' ? `günde en çok ${b.max_trades_day} emir` : ''].filter(Boolean).join(' · ');
+      const limits = [b.stop_loss_pct && mode !== 'daily' ? `zarar durdur %${num(b.stop_loss_pct, decimals(b.stop_loss_pct))}` : '', mode !== 'daily' ? `günde en çok ${b.max_trades_day} emir` : ''].filter(Boolean).join(' · ');
       const ticks = b.ticks || [];
       return `<div class="bn-bot" data-id="${b.id}"><div class="bn-bot-h"><b>${esc(b.name)}</b> <span class="pill ${st[1]}">${st[0]}</span>
           <span class="pill">${MODE_TXT[mode] || esc(mode)}${b.interval ? ` · ${IV[b.interval] || esc(b.interval)}` : ''}</span>
@@ -327,7 +390,7 @@
             return `<tr><td class="num">${barTime(t.bar_at, sec)}</td><td>${t.status === 'failed' && !Object.keys(t.targets || {}).length ? '–' : weightsTxt(t.targets)}</td>
               <td><span class="pill ${s[1]}">${s[0]}</span>${t.orders ? ` ${t.orders} emir` : ''}</td><td class="muted wrap">${esc(why.length > 160 ? `${why.slice(0, 159)}…` : why)}</td></tr>`;
           }).join('')}</table></details>` : ''}
-        <div class="toolbar" style="margin:6px 0 0;gap:6px">${b.status === 'active' ? '<button class="btn sm" data-act="pause">Duraklat</button>' : '<button class="btn sm" data-act="resume">Sürdür</button>'}
+        <div class="toolbar" style="margin:6px 0 0;gap:6px">${exitOnly ? '' : b.status === 'active' ? '<button class="btn sm" data-act="pause">Duraklat</button>' : '<button class="btn sm" data-act="resume">Sürdür</button>'}
           <button class="btn sm" data-act="sell">Hepsini sat ve duraklat</button><button class="btn sm" data-act="delete">Sil</button></div></div>`;
     }
 
@@ -355,15 +418,16 @@
               <span class="muted">(her kararda Grok ayrıca internette ve X'te arama yapar: karar daha yavaş gelir ve daha pahalıdır)</span></label>
             <input class="field" name="budget_usdt" type="number" min="${limits.min_budget}" step="1" placeholder="Bütçe (USDT, en az ${limits.min_budget})">
             <input class="field" name="max_order_usdt" type="number" min="5" step="1" placeholder="Tek emirde en çok (USDT)">
-            <input class="field" name="stop_loss_pct" type="number" min="1" max="90" step="0.5" placeholder="Zarar durdur % (isteğe bağlı)">
-            <input class="field" name="max_trades_day" type="number" min="1" max="1000" step="1" data-m="live ai" placeholder="Günde en çok emir (${limits.max_trades_day ?? 100})">
+            <input class="field" name="stop_loss_pct" type="number" min="1" max="90" step="0.5" data-m="live ai"${n === 'live' ? ' value="10" placeholder="Zarar durdur % (gerekli)"' : ' placeholder="Zarar durdur % (isteğe bağlı)"'}>
+            <input class="field" name="max_trades_day" type="number" min="1" max="1000" step="1" data-m="live ai"${n === 'live' ? ' value="20"' : ''} placeholder="Günde en çok emir (${n === 'live' ? 20 : limits.max_trades_day ?? 100})">
             <div class="note bn-warn bn-wide" data-m="live ai" id="bn-fee"></div>
             ${n === 'live' ? '<label class="small"><input type="checkbox" name="confirm_live"> Gerçek parayla işlem yapacağını ve kararların sana ait olduğunu biliyorum</label>' : ''}
             <button class="btn primary" type="submit">Botu başlat</button></form>
           <p class="muted small" id="bn-new-help"></p></details>`;
     }
 
-    async function wireBots(bots, limits, engine) {
+    // a bot's own buttons: pause or resume, sell everything and pause, delete
+    function wireBotActions(bots) {
       $$('.bn-bot [data-act]').forEach((b) => (b.onclick = async () => {
         const id = b.closest('.bn-bot').dataset.id, act = b.dataset.act;
         const bot = bots.find((x) => String(x.id) === id);
@@ -387,6 +451,10 @@
         } catch (e) { toast(e.message); }
         render();
       }));
+    }
+
+    async function wireBots(bots, limits, engine) {
+      wireBotActions(bots);
       const f = $('#bn-bot-form');
       if (!f) return;
       let mode = 'daily', strategies = null, chips = [];
@@ -441,10 +509,11 @@
         mode = m;
         $$('#bn-mode button').forEach((x) => x.classList.toggle('on', x.dataset.v === m));
         $$('[data-m]', f).forEach((x) => { x.hidden = !x.dataset.m.split(' ').includes(m); });
+        f.stop_loss_pct.required = net === 'live' && m !== 'daily';      // a daily bot's stop-loss is never checked: it has none
         const list = m === 'ai' ? limits.ai_intervals || ['5m', '15m', '30m', '1h', '4h'] : limits.live_intervals || Object.keys(IV);
         const was = f.interval.value;
         f.interval.innerHTML = list.map((i) => `<option value="${i}">${IV[i] || i} mum</option>`).join('');
-        f.interval.value = list.includes(was) ? was : (m === 'ai' ? '15m' : '1m');
+        f.interval.value = list.includes(was) ? was : (m === 'ai' || (net === 'live' && list.includes('15m')) ? '15m' : '1m');      // the live network starts slower
         if (chips.length > maxChips()) chips = chips.slice(0, maxChips());
         fillStrategies();
         drawChips();
@@ -476,12 +545,13 @@
         if (mode !== 'daily' && !chips.length) { toast('En az bir coin ekle'); return; }
         if (mode === 'ai' && f.prompt.value.trim().length < 20) { toast('Stratejini en az birkaç cümleyle yaz'); return; }
         if (!(budget >= limits.min_budget)) { toast(`Bütçe en az ${limits.min_budget} USDT olmalı`); return; }
+        if (net === 'live' && mode !== 'daily' && opt(f.stop_loss_pct) === null) { toast('Gerçek hesapta canlı ve Grok botları için zarar durdur yüzdesi gerekli.'); f.stop_loss_pct.focus(); return; }
         const iv = IV[f.interval.value] || f.interval.value;
         const what = mode === 'daily' ? 'Her gece 03:50\'de stratejin çalışıp emir verecek.'
           : mode === 'live' ? `Stratejin her mum kapanınca (${iv}) çalışacak, hedef değişince emir verecek (her emirde Binance komisyonu ödenir).`
             : `Grok her mum kapanınca (${iv}) senin stratejine göre karar verecek, hedef değişince emir verilecek. Yapay zekânın kararları yanlış olabilir.`;
         if (!confirm(`${net === 'live' ? 'GERÇEK HESAPTA ' : 'Deneme ağında '}${num(budget, 0)} USDT bütçeli bir bot başlayacak. ${what} Onaylıyor musun?`)) return;
-        const body = { network: net, mode, budget_usdt: budget, max_order_usdt: max, stop_loss_pct: opt(f.stop_loss_pct), confirm_live: !!f.confirm_live?.checked };
+        const body = { network: net, mode, budget_usdt: budget, max_order_usdt: max, stop_loss_pct: mode === 'daily' ? null : opt(f.stop_loss_pct), confirm_live: !!f.confirm_live?.checked };
         if (mode !== 'ai') body.strategy_id = Number(f.strategy_id.value);
         if (mode !== 'daily') Object.assign(body, { interval: f.interval.value, symbols: chips, max_trades_day: opt(f.max_trades_day) });
         if (mode === 'ai') Object.assign(body, { prompt: f.prompt.value, news: f.news.checked, name: f.bot_name.value.trim() });

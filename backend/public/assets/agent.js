@@ -431,7 +431,9 @@
   }
   async function checkAlerts() {
     try {
-      const r = await fetch('/api/alerts/check', { method: 'POST' }).then((x) => x.json());
+      // from a hidden tab the check still runs (it raises the desktop notification) but is not counted as use of the
+      // session, so a browser left alone still reaches the idle end of a session that is not remembered
+      const r = await fetch('/api/alerts/check', { method: 'POST', headers: document.hidden ? { 'X-FinSent-Background': '1' } : {} }).then((x) => x.json());
       for (const f of r.fired || []) {
         toast(`🔔 ${f.text} — şu an ${f.current}`);
         try { if (window.Notification && Notification.permission === 'granted') new Notification('FinSent alarmı', { body: `${f.text} (şu an ${f.current})${f.note ? ' · ' + f.note : ''}` }); } catch { /* ignore */ }

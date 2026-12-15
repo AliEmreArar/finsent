@@ -87,7 +87,12 @@ final class ExchangeController
         unset($b);
         $orders = Db::all('SELECT id, network, bot_id, symbol, side, qty, quote_usdt, price, status, note, created_at FROM exchange_orders
                             WHERE owner = ? ORDER BY id DESC LIMIT 50', [$owner]);
-        return ['vault' => Vault::enabled(), 'keys' => $keys, 'bots' => $bots, 'orders' => $orders, 'engine' => self::engine(),
+        $setting = TradeBots::liveSetting();
+        $why = TradeBots::liveRefusal(Auth::isOwner(), $setting);
+        $age = Auth::sessionAge();
+        $live = ['allowed' => $why === '', 'why' => $why !== '' ? $why : null, 'setting' => $setting,
+                 'fresh_session' => $age === null || self::recentEnough(time() - $age, time()), 'max_usdt' => TradeBots::liveMaxUsdt()];
+        return ['vault' => Vault::enabled(), 'keys' => $keys, 'bots' => $bots, 'orders' => $orders, 'engine' => self::engine(), 'live' => $live,
                 'limits' => ['bots' => TradeBots::MAX_BOTS, 'symbols' => TradeBots::MAX_SYMBOLS, 'min_budget' => TradeBots::MIN_BUDGET,
                              'ai_bots' => TradeBots::MAX_AI_BOTS, 'ai_symbols' => TradeBots::MAX_AI_SYMBOLS,
                              'live_intervals' => TradeBots::LIVE_INTERVALS, 'ai_intervals' => TradeBots::AI_INTERVALS,
@@ -147,15 +152,45 @@ final class ExchangeController
                 'bots' => (int) ($h['bots'] ?? 0), 'streams' => (int) ($h['streams'] ?? 0)];
     }
 
-    /** POST /api/exchange/keys {network, api_key, api_secret}: checked with Binance, then kept encrypted. */
+    /** Whether a session opened at $openedAt is fresh enough to connect a live key: at most 30 minutes old (pure; tested). */
+    public static function recentEnough(int $openedAt, int $now): bool
+    {
+        return $now - $openedAt <= 1800;
+    }
+
+    /** The real network's gate for new exposure (a live key, a buy, a new or resumed bot): 403 with the reason. */
+    private static function liveGate(): void
+    {
+        $why = TradeBots::liveRefusal(Auth::isOwner(), TradeBots::liveSetting());
+        if ($why !== '') {
+            throw new HttpError(403, $why);
+        }
+    }
+
+    /**
+     * POST /api/exchange/keys {network, api_key, api_secret, ack}: checked with Binance, then kept encrypted. A live key
+     * passes the real network's gate, the owner's acknowledgement of the warnings (ack "canli-v1") and a fresh session
+     * first, before anything else is looked at.
+     */
     public static function saveKey(): array
     {
         TradeBots::ensureTables();
+        $b = Http::body();
+        $network = self::network($b['network'] ?? '');
+        if ($network === 'live') {
+            self::liveGate();
+            if (($b['ack'] ?? null) !== 'canli-v1') {
+                throw new HttpError(400, 'Gerçek hesabı bağlamadan önce uyarıları okuyup üç kutuyu işaretle.');
+            }
+            // a stolen session must not connect a key that trades real money: at home there is no session to steal
+            $age = Auth::sessionAge();
+            if ($age !== null && !self::recentEnough(time() - $age, time())) {
+                throw new HttpError(403, 'Güvenlik için gerçek hesap anahtarını yalnızca son 30 dakikada açılmış bir oturumdan ekleyebilirsin. Yeniden giriş yapıp tekrar dene.');
+            }
+        }
         if (!Vault::enabled()) {
             throw new HttpError(503, 'Bu kurulumda Binance bağlantısı kapalı: uygulamanın sahibi FINSENT_VAULT_KEY ayarını eklemeli.');
         }
-        $b = Http::body();
-        $network = self::network($b['network'] ?? '');
         $key = trim((string) ($b['api_key'] ?? ''));
         $secret = trim((string) ($b['api_secret'] ?? ''));
         if (!Binance::keyShape($key) || !Binance::keyShape($secret)) {
@@ -172,7 +207,9 @@ final class ExchangeController
                     throw new HttpError(400, $why);
                 }
                 $perm = array_intersect_key($perm, array_flip(['ipRestrict', 'enableReading', 'enableSpotAndMarginTrading', 'enableWithdrawals',
-                    'enableInternalTransfer', 'enableMargin', 'enableFutures', 'permitsUniversalTransfer']));
+                    'enableInternalTransfer', 'enableMargin', 'enableFutures', 'permitsUniversalTransfer', 'enableVanillaOptions',
+                    'enablePortfolioMarginTrading']));
+                $perm += ['ack' => 'canli-v1', 'ack_at' => date('c')];      // the owner read the warnings and ticked the three boxes
             } elseif (empty($acct['canTrade'])) {
                 throw new HttpError(400, 'Bu deneme anahtarıyla işlem yapılamıyor (canTrade kapalı).');
             }
@@ -274,10 +311,17 @@ final class ExchangeController
         if ($base === null || $side === null) {
             throw new HttpError(400, 'Bir USDT paritesi (ör. BTCUSDT) ve yön (al/sat) gerekli.');
         }
+        $liveBuy = $row['network'] === 'live' && $side === 'buy';      // a sale is always open: whoever is exposed can get out
+        if ($liveBuy) {
+            self::liveGate();
+        }
         $all = $side === 'sell' && !empty($b['all']);
         $quote = is_numeric($b['quote_usdt'] ?? null) ? floor((float) $b['quote_usdt'] * 100) / 100 : 0.0;
         if (!$all && ($quote <= 0 || $quote > 1_000_000)) {
             throw new HttpError(400, 'USDT olarak bir tutar gir.');
+        }
+        if ($liveBuy && $quote > TradeBots::liveMaxUsdt()) {
+            throw new HttpError(400, TradeBots::liveCapText());
         }
         try {
             $client = TradeBots::client($row);
@@ -339,11 +383,14 @@ final class ExchangeController
         $b = Http::body();
         $owner = Auth::owner();
         $row = self::keyRow(self::network($b['network'] ?? ''));
+        if ($row['network'] === 'live') {
+            self::liveGate();
+        }
         $mode = (string) ($b['mode'] ?? 'daily');
         $strategy = $mode === 'ai' ? null
             : Db::one('SELECT id, name, config FROM strategies WHERE id = ? AND owner = ?', [(int) ($b['strategy_id'] ?? 0), $owner]);
         $counts = Db::one("SELECT COUNT(*) AS n, COALESCE(SUM(`mode` = 'ai'), 0) AS ai FROM trade_bots WHERE owner = ? AND status IN ('active','paused')", [$owner]);
-        $in = self::botInput($b, $strategy, (int) $counts['n'], (int) $counts['ai']);
+        $in = self::botInput($b, $strategy, (int) $counts['n'], (int) $counts['ai'], (string) $row['network']);
         if ($row['network'] === 'live' && empty($b['confirm_live'])) {
             throw new HttpError(400, 'Gerçek hesapta bot açmak için onay kutusunu işaretle.');
         }
@@ -372,10 +419,12 @@ final class ExchangeController
      * @param array<string,mixed> $b the request body
      * @param array<string,mixed>|null $strategy the visitor's saved strategy {id, name, config} (null for an AI bot, or when not found)
      * @param int $bots the visitor's active and paused bots; $aiBots of them AI bots
+     * @param string $network the key's network: on the real one ('live') live and AI bots need a stop-loss, and the
+     *               budget is capped (TradeBots::liveMaxUsdt)
      * @return array{mode:string, interval:?string, symbols:list<string>, prompt:?string, news:bool, name:string, budget:float,
      *               max_order:float, stop_loss_pct:?float, max_trades_day:int}
      */
-    public static function botInput(array $b, ?array $strategy, int $bots, int $aiBots): array
+    public static function botInput(array $b, ?array $strategy, int $bots, int $aiBots, string $network = 'testnet'): array
     {
         $mode = (string) ($b['mode'] ?? 'daily');
         if (!in_array($mode, TradeBots::MODES, true)) {
@@ -441,12 +490,18 @@ final class ExchangeController
         if ($max < 5 || $max > $budget) {
             throw new HttpError(400, 'Tek emir sınırı 5 USDT ile bütçe arasında olmalı.');
         }
+        if ($network === 'live' && $budget > TradeBots::liveMaxUsdt()) {
+            throw new HttpError(400, TradeBots::liveCapText());
+        }
         $stop = null;
-        if (($b['stop_loss_pct'] ?? null) !== null && $b['stop_loss_pct'] !== '') {
+        if ($mode !== 'daily' && ($b['stop_loss_pct'] ?? null) !== null && $b['stop_loss_pct'] !== '') {     // a daily bot's would never be checked
             $stop = is_numeric($b['stop_loss_pct']) ? round((float) $b['stop_loss_pct'], 2) : -1.0;
             if ($stop < 1 || $stop > 90) {
                 throw new HttpError(400, 'Zarar durdur yüzdesi 1 ile 90 arasında olmalı (boş bırakılabilir).');
             }
+        }
+        if ($network === 'live' && $mode !== 'daily' && $stop === null) {
+            throw new HttpError(400, 'Gerçek hesapta canlı ve Grok botları için zarar durdur yüzdesi gerekli.');
         }
         $trades = TradeBots::DEFAULT_MAX_TRADES;
         if (($b['max_trades_day'] ?? null) !== null && $b['max_trades_day'] !== '') {
@@ -514,6 +569,9 @@ final class ExchangeController
                 Db::exec("UPDATE trade_bots SET status = 'paused' WHERE id = ?", [(int) $bot['id']]);
                 return ['status' => 'paused'];
             case 'resume':
+                if ($bot['network'] === 'live') {
+                    self::liveGate();
+                }
                 // A bot stopped by its stop-loss and left with nothing but cash starts again from what it has: its budget
                 // becomes that cash, so the stop-loss is measured from here and does not fire again at once. The last
                 // weights are forgotten (live and AI bots): the next bar's weights are traded whatever they are.

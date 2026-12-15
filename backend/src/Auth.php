@@ -32,6 +32,8 @@ final class Auth
 
     /** @var array{email: string, owner: bool}|null */
     private static ?array $user = null;
+    /** The approval mode's session behind this request (SignIn::sessionUser), or null at home and with Cloudflare Access. */
+    private static ?array $session = null;
 
     /** none (at home) | approval | access */
     public static function mode(): string
@@ -50,6 +52,8 @@ final class Auth
     /** Settles who this request is from, or refuses it. */
     public static function boot(): void
     {
+        self::$user = null;
+        self::$session = null;
         if (!self::required()) {
             // Development: FINSENT_ACT_AS=someone@example.com shows the home copy as that guest would
             // see it. It only ever takes powers away (at home the visitor is the owner anyway), and a
@@ -61,11 +65,13 @@ final class Auth
             return;
         }
         if (self::mode() === 'approval') {
-            $u = SignIn::sessionUser($_COOKIE[SignIn::SESSION_COOKIE] ?? null);
+            // a page asking on its own from a hidden tab (the alerts check) does not count as use: the idle end still comes
+            $u = SignIn::sessionUser($_COOKIE[SignIn::SESSION_COOKIE] ?? null, ($_SERVER['HTTP_X_FINSENT_BACKGROUND'] ?? '') !== '1');
             if ($u === null) {
                 throw new HttpError(401, 'Giriş gerekli.');
             }
             self::$user = ['email' => $u['email'], 'owner' => in_array($u['email'], self::ownerEmails(), true)];
+            self::$session = $u;
             return;
         }
         $issuer = AccessToken::issuer((string) Config::get('FINSENT_ACCESS_TEAM', ''));
@@ -162,10 +168,44 @@ final class Auth
         }
     }
 
+    /**
+     * This request's session: {id, remember (null: made before v2), via, created_at, ends_at}. Null at home and with
+     * Cloudflare Access, where there are no sessions.
+     * @return array{id: int, remember: ?bool, via: ?string, created_at: string, ends_at: string}|null
+     */
+    public static function session(): ?array
+    {
+        self::user();
+        $s = self::$session;
+        return $s === null ? null : ['id' => $s['session'], 'remember' => $s['remember'], 'via' => $s['via'], 'created_at' => $s['created_at'], 'ends_at' => $s['ends_at']];
+    }
+
+    /** How many seconds ago this request's session was opened, by the database's clock; null without a session. */
+    public static function sessionAge(): ?int
+    {
+        self::user();
+        return self::$session['age'] ?? null;
+    }
+
+    /** A guest's name (access_people.name); null for the owner, at home and with Cloudflare Access. */
+    public static function name(): ?string
+    {
+        $u = self::user();
+        return $u['owner'] ? null : (self::$session['name'] ?? null);
+    }
+
+    /** Whether a guest has a password; null for the owner (who has none), at home and with Cloudflare Access. */
+    public static function hasPassword(): ?bool
+    {
+        $u = self::user();
+        return $u['owner'] || self::$session === null ? null : (bool) self::$session['has_password'];
+    }
+
     /** For tests: act as this visitor. */
     public static function actAs(string $email, bool $owner): void
     {
         self::$user = ['email' => $email, 'owner' => $owner];
+        self::$session = null;
     }
 
     /** @return list<string> */

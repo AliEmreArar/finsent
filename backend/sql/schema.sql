@@ -704,22 +704,26 @@ CREATE TABLE IF NOT EXISTS feedback (
     KEY idx_feedback_status (status, created_at)
 ) ENGINE=InnoDB;
 
--- Sign-in by the owner's approval (FinSent\SignIn): who was let in, the devices that wait, the
--- sessions of the ones that are in. Tokens are stored as SHA-256 hashes only.
+-- Sign-in with an e-mail address and a password, behind the owner's approval (FinSent\SignIn): who
+-- was let in, the devices that wait, the sign-in attempts, the sessions of the ones that are in.
+-- Tokens are stored as SHA-256 hashes only, passwords as password_hash() only.
 CREATE TABLE IF NOT EXISTS access_people (
-    email      VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
-    name       VARCHAR(80) NULL,
-    status     VARCHAR(10) NOT NULL DEFAULT 'pending',     -- pending | approved | blocked
-    created_at TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    decided_at TIMESTAMP   NULL
+    email       VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
+    name        VARCHAR(80)  NULL,
+    status      VARCHAR(10)  NOT NULL DEFAULT 'pending',    -- pending | approved | blocked
+    created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    decided_at  TIMESTAMP    NULL,
+    pass_hash   VARCHAR(255) NULL,                          -- password_hash(); NULL = no password yet
+    pass_set_at TIMESTAMP    NULL
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS access_requests (
     id          BIGINT AUTO_INCREMENT PRIMARY KEY,
     email       VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
     name        VARCHAR(80)  NULL,
-    kind        VARCHAR(8)   NOT NULL DEFAULT 'guest',     -- guest: the owner lets this device in | owner: a sign-in link for the owner
-    status      VARCHAR(10)  NOT NULL DEFAULT 'pending',   -- pending | approved | used | denied | expired | ignored (blocked address) | refused (wrong invite code)
+    kind        VARCHAR(8)   NOT NULL DEFAULT 'guest',     -- guest: sign-up or new password, the owner lets this device in | owner: a sign-in link for the owner | login: a sign-in attempt
+    status      VARCHAR(10)  NOT NULL DEFAULT 'pending',   -- pending | approved | used | denied | expired | ignored (blocked or owner address) | refused (wrong invite code)
+                                                           -- login rows: failed | ok | flood (the owner was mailed) | cleared (a failure before the owner's approval)
     code        CHAR(6)      NOT NULL,                     -- shown on the waiting screen and to the owner
     device_hash CHAR(64)     NULL,                         -- the waiting browser's token
     link_hash   CHAR(64)     NULL,                         -- the link in the owner's mail; cleared once used
@@ -729,6 +733,8 @@ CREATE TABLE IF NOT EXISTS access_requests (
     created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     decided_at  TIMESTAMP    NULL,
     expires_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    pass_hash   VARCHAR(255) NULL,                         -- the password typed with the request, hashed; moved to access_people on approval, then NULL
+    remember    TINYINT(1)   NOT NULL DEFAULT 0,           -- "Beni hatırla" when asking
     UNIQUE KEY uq_access_device (device_hash),
     KEY idx_access_req_status (status, created_at),
     KEY idx_access_req_email (email, created_at)
@@ -741,8 +747,12 @@ CREATE TABLE IF NOT EXISTS access_sessions (
     device     VARCHAR(120) NULL,
     created_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_seen  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    expires_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,   -- absolute end, set once, never extended
     revoked_at TIMESTAMP    NULL,
+    remember   TINYINT(1)   NULL,                          -- 1 remembered (30 days), 0 not (12 hours), NULL made before v2 (45 days)
+    via        VARCHAR(10)  NULL,                          -- sifre | onay | baglanti | onaysiz (old e-mail-only path, not vouched for) | NULL (before v2)
+    known_hash CHAR(64)     NULL,                          -- sha256 of the browser's fs_known cookie: no mail to the owner for a browser used before
+    ip         VARCHAR(45)  NULL,                          -- where the session was opened from
     UNIQUE KEY uq_access_session (token_hash),
     KEY idx_access_session_email (email)
 ) ENGINE=InnoDB;

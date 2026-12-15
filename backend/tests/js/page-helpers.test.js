@@ -87,6 +87,13 @@ test('a quote from a session that is over is not called 15 minutes late', () => 
   assert.equal(quoteLag('Yahoo Finance', 'bist', NaN), 'seans kapalı');                     // a time that cannot be read is not called fresh
 });
 
+test('a price the server kept because the source did not answer is only the last known one', () => {
+  assert.equal(quoteLag('Yahoo Finance (gecikmeli)', 'bist', 5, true), 'son bilinen');
+  assert.equal(quoteLag('Binance', 'crypto', 0.2, true), 'son bilinen');
+  assert.equal(quoteLag('FinSent sunucusu (15 dk\'da bir)', 'bist', 600, true), 'son bilinen');
+  assert.equal(quoteLag('Yahoo Finance (gecikmeli)', 'bist', 5, false), '15 dk gecikmeli');           // stale false: as before
+});
+
 test('an instrument has one number of decimals wherever it is printed', () => {
   assert.equal(instDec('USDTRY', 50.9624), 4);
   assert.equal(instDec('EURTRY', 55.1637), 4);

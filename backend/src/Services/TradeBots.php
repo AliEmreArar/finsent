@@ -169,6 +169,7 @@ final class TradeBots
             KEY idx_bot_ticks_bot (bot_id, id)
         ) ENGINE=InnoDB");
         self::ensureColumns();
+        self::pauseForbiddenLive();
         self::$ensured = true;
         @touch($mark);
     }
@@ -210,6 +211,77 @@ final class TradeBots
         return array_filter(self::BOT_COLUMNS, fn($col) => !in_array($col, $have, true), ARRAY_FILTER_USE_KEY);
     }
 
+    // ------------------------------------------------------------------ the real network (Binance's live one): who may use it
+    /** FINSENT_BINANCE_LIVE: owner (the default, also for anything unknown) | all | off. */
+    public static function liveSetting(): string
+    {
+        $s = strtolower(trim((string) Config::get('FINSENT_BINANCE_LIVE', 'owner')));
+        return in_array($s, ['owner', 'all', 'off'], true) ? $s : 'owner';
+    }
+
+    /**
+     * Why this visitor may not open new exposure on the real network (connect a key, buy, start or resume a bot), or ''
+     * (pure; tested). Selling, pausing, deleting and reading the account stay open: whoever is exposed can get out.
+     */
+    public static function liveRefusal(bool $isOwner, string $setting): string
+    {
+        $s = in_array($setting, ['owner', 'all', 'off'], true) ? $setting : 'owner';
+        if ($s === 'off') {
+            return 'Gerçek Binance hesabı bu kurulumda kapalı. Deneme ağını (testnet) kullanabilirsin.';
+        }
+        if ($s === 'owner' && !$isOwner) {
+            return 'Gerçek Binance hesabı bu paylaşılan kopyada yalnızca uygulamanın sahibine açık. Aynı botları ve emirleri deneme ağında (testnet) sahte parayla çalıştırabilirsin.';
+        }
+        return '';
+    }
+
+    /** The bots the engine may run under this setting, as SQL on the bot ($b) and key ($k) aliases (pure; tested). */
+    public static function liveFilterSql(string $setting, string $b = 'b', string $k = 'k'): string
+    {
+        foreach ([$b, $k] as $alias) {
+            if (!preg_match('/^[a-z]{1,3}$/', $alias)) {
+                throw new \InvalidArgumentException('a table alias is one to three small letters');
+            }
+        }
+        return match (in_array($setting, ['owner', 'all', 'off'], true) ? $setting : 'owner') {
+            'all' => '',
+            'off' => " AND $k.network <> 'live'",
+            default => " AND ($k.network <> 'live' OR $b.owner = '')",
+        };
+    }
+
+    /** FINSENT_BINANCE_LIVE_MAX_USDT: the most a live bot's budget or a live order may be (default 100 USDT). */
+    public static function liveMaxUsdt(): float
+    {
+        $v = Config::get('FINSENT_BINANCE_LIVE_MAX_USDT');
+        return is_numeric($v) && (float) $v > 0 ? (float) $v : 100.0;
+    }
+
+    /** "Gerçek hesapta ... en çok 100 USDT ...": the cap's words, for a bot's budget and for an order. */
+    public static function liveCapText(): string
+    {
+        return 'Gerçek hesapta bu kurulumda en çok ' . rtrim(rtrim(number_format(self::liveMaxUsdt(), 2, '.', ''), '0'), '.')
+            . ' USDT ile işlem yapılabilir (FINSENT_BINANCE_LIVE_MAX_USDT).';
+    }
+
+    /**
+     * Once per schema mark (a deploy, a code change): the live bots this setting no longer allows are paused, so that
+     * no write is needed on every plan request. The engine's queries filter them too (liveFilterSql).
+     */
+    private static function pauseForbiddenLive(): void
+    {
+        $s = self::liveSetting();
+        if ($s === 'all') {
+            return;
+        }
+        $n = Db::exec("UPDATE trade_bots b JOIN exchange_keys k ON k.id = b.key_id SET b.status = 'paused', b.last_status = ?
+                        WHERE k.network = 'live' AND b.status = 'active'" . ($s === 'owner' ? " AND b.owner <> ''" : ''),
+            [$s === 'owner' ? 'Gerçek hesap davetlilere kapatıldı' : 'Gerçek hesap bu kurulumda kapatıldı']);
+        if ($n > 0) {
+            error_log("[finsent] binance: $n live bots paused (FINSENT_BINANCE_LIVE=$s)");
+        }
+    }
+
     // ------------------------------------------------------------------ keys
     public static function context(string $owner, string $network, string $field): string
     {
@@ -241,6 +313,9 @@ final class TradeBots
         }
         if (!empty($p['enableInternalTransfer']) || !empty($p['permitsUniversalTransfer'])) {
             return 'Bu anahtar hesaplar arası para aktarabiliyor. Güvenlik için kabul edilmiyor: yalnızca "Spot ve Marjin İşlemi" izni olan bir anahtar oluştur.';
+        }
+        if (!empty($p['enableFutures']) || !empty($p['enableMargin']) || !empty($p['enableVanillaOptions']) || !empty($p['enablePortfolioMarginTrading'])) {
+            return 'Bu anahtarda vadeli işlem, marjin ya da opsiyon izni açık. Bu uygulama yalnızca spot işlem yapar: Binance\'te yalnızca "Okumayı Etkinleştir" ve "Spot ve Marjin İşlemini Etkinleştir" açık olan yeni bir anahtar oluştur.';
         }
         if (empty($p['enableSpotAndMarginTrading'])) {
             return 'Bu anahtarın spot işlem izni kapalı: Binance\'te anahtarın "Spot ve Marjin İşlemini Etkinleştir" kutusunu işaretle.';
@@ -373,7 +448,8 @@ final class TradeBots
         $day = self::signalDay();
         $from = (new \DateTimeImmutable($day))->modify('-365 days')->format('Y-m-d');
         $bots = Db::all("SELECT b.id, b.symbols, s.code, s.config FROM trade_bots b JOIN strategies s ON s.id = b.strategy_id AND s.owner = b.owner
-                          WHERE b.status = 'active' AND b.`mode` = 'daily' AND (b.last_as_of IS NULL OR b.last_as_of < ?) ORDER BY b.id", [$day]);
+                           JOIN exchange_keys k ON k.id = b.key_id AND k.owner = b.owner
+                          WHERE b.status = 'active' AND b.`mode` = 'daily' AND (b.last_as_of IS NULL OR b.last_as_of < ?)" . self::liveFilterSql(self::liveSetting()) . ' ORDER BY b.id', [$day]);
         $jobs = [];
         foreach ($bots as $b) {
             $cfg = json_decode((string) $b['config'], true) ?: [];
@@ -436,6 +512,9 @@ final class TradeBots
                          WHERE b.id = ? AND b.status = 'active' AND b.`mode` = 'daily'", [$botId]);
         if (!$bot || $bot['key_owner'] !== $bot['owner']) {
             return ['status' => 'skipped'];
+        }
+        if ($bot['network'] === 'live' && self::liveRefusal($bot['owner'] === '', self::liveSetting()) !== '') {
+            return ['status' => 'skipped'];                 // the real network is closed to this bot's owner (a plan older than the change)
         }
         $symbols = array_values(array_filter(explode(',', (string) $bot['symbols'])));
         if (empty($r['ok'])) {
@@ -605,7 +684,7 @@ final class TradeBots
                                 b.last_targets, b.last_bar_at, b.stop_loss_pct, b.last_status, k.network, s.code, s.config
                            FROM trade_bots b JOIN exchange_keys k ON k.id = b.key_id AND k.owner = b.owner
                            LEFT JOIN strategies s ON s.id = b.strategy_id AND s.owner = b.owner
-                          WHERE b.status = 'active' AND b.`mode` IN ('live', 'ai') ORDER BY b.id LIMIT 500");
+                          WHERE b.status = 'active' AND b.`mode` IN ('live', 'ai')" . self::liveFilterSql(self::liveSetting()) . ' ORDER BY b.id LIMIT 500');
         $ids = array_map(fn($b) => (int) $b['id'], $rows);
         $pos = [];
         if ($ids) {
@@ -701,6 +780,11 @@ final class TradeBots
         }
         $pct = $bot['stop_loss_pct'] !== null ? (float) $bot['stop_loss_pct'] : null;
         $stop = !empty($r['stop']) && $pct !== null;
+        if (!$stop && $bot['network'] === 'live' && self::liveRefusal($bot['owner'] === '', self::liveSetting()) !== '') {
+            // the real network is closed to this bot's owner: nothing is bought or rebalanced; a stop-loss sale, once
+            // this copy's own prices confirm it (liveTrade), is still an exit and goes through
+            return ['status' => 'skipped', 'orders' => 0, 'error' => 'live trading is closed for this bot'];
+        }
         if ($stop) {
             // A stop result sells everything or nothing. It skips the "unchanged" check and the day's count below, so
             // whatever weights came with it must never be traded under its cover.
@@ -919,6 +1003,10 @@ final class TradeBots
         if ($bot['network'] === 'live') {                   // the permissions are asked again each time: they can be changed on Binance's side
             $why = self::refuseKey($client->restrictions());
             if ($why !== '') {
+                if (isset($bot['key_id'])) {                // every bot of that key stops, instead of failing on every bar
+                    Db::exec("UPDATE trade_bots SET status = 'paused', last_status = CONCAT('Anahtarın izinleri değişti: ', ?) WHERE key_id = ? AND status = 'active'",
+                        [mb_substr($why, 0, 360), (int) $bot['key_id']]);
+                }
                 throw new BinanceError($why, 0, 0);
             }
         }

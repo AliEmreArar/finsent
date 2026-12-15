@@ -16,126 +16,149 @@
 <script src="/assets/brand-mark.js"></script>
 <style>
   body { display: grid; place-items: center; min-height: 100vh; margin: 0; padding: 16px; }
+  @media (max-height: 700px) { body { place-items: start center; } }
   .door { width: min(420px, 100%); }
   /* the mark at its large size, above the name: the one place it is drawn with all its faces and folds */
   .door-brand { display: grid; justify-items: center; gap: 10px; margin-bottom: 26px; }
   .door-brand .brand-mark { filter: drop-shadow(0 10px 26px rgba(191, 138, 46, .24)); }
   .door-name { font-size: 34px; font-weight: 700; letter-spacing: -.02em; line-height: 1.1; }
   @media (max-height: 760px) { .door-brand { margin-bottom: 18px; } .door-brand .brand-mark { width: 96px; height: 96px; } .door-name { font-size: 28px; } }
-  .door h1 { font-size: 20px; margin-bottom: 6px; }
-  .door form { display: grid; gap: 10px; margin-top: 16px; }
-  .door label { font-size: 12px; color: var(--muted); display: grid; gap: 5px; }
+  @media (max-height: 640px) { .door-brand { margin-bottom: 12px; gap: 6px; } .door-brand .brand-mark { width: 64px; height: 64px; } .door-name { font-size: 24px; } }
+  .door h1 { font-size: 20px; margin: 0 0 6px; }
+  .door .sub { margin: 0; font-size: 13px; line-height: 1.55; }
+  .door form { display: grid; gap: 12px; margin-top: 16px; }
+  .door .fld { display: grid; gap: 5px; }
+  .door .fld > label { font-size: 12px; color: var(--muted); }
+  .door .fld > label.remember { font-size: 14px; color: var(--text); }
+  .door .fld .note { margin: 0; line-height: 1.45; }
   .door .field { width: 100%; }
   .door .btn { justify-content: center; }
-  .door [hidden] { display: none; }
+  .door [hidden] { display: none !important; }
+  .door .links { display: grid; justify-items: start; gap: 10px; margin-top: 14px; }
+  .door .linkbtn { font-size: 13px; min-height: 28px; text-align: left; }
+  .door .known { font-size: 13px; color: var(--text-2); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .door .known b { color: var(--up); font-weight: 600; }
+  .door .forgot { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--panel-2); font-size: 13px; color: var(--text-2); line-height: 1.55; display: grid; gap: 10px; }
+  .door .forgot p { margin: 0; }
+  .door .line-ok { color: var(--up); font-size: 13px; margin: 0 0 12px; }
+  .door .line-warn { color: var(--accent-text); font-size: 13px; margin: 12px 0 0; line-height: 1.5; }
   .code { font-size: 34px; font-weight: 650; letter-spacing: .06em; font-variant-numeric: tabular-nums; margin: 14px 0 6px; }
   .wait { display: flex; align-items: center; gap: 10px; color: var(--text-2); margin-top: 14px; font-size: 13px; }
   .spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line-2); border-top-color: var(--accent); animation: turn 1s linear infinite; flex: none; }
   @keyframes turn { to { transform: rotate(360deg); } }
   .err { color: var(--down); font-size: 13px; min-height: 18px; }
+  .err .hint { display: block; color: var(--text-2); margin-top: 4px; }
+  .door .note.waitnote { margin-top: 10px; font-size: 13px; color: var(--text-2); line-height: 1.55; }
   .foot { margin-top: 14px; font-size: 12px; color: var(--muted); text-align: center; }
+  .foot .linkbtn { font-size: 13px; text-align: center; }
 </style>
 </head>
 <body>
 <main class="door">
   <!-- The drawing below is what assets/brand-mark.js draws at this size with no data (the resting line). With the
-       script it is drawn again with its entrance: the ribbon runs out of the stem once. Nobody is signed in here,
-       so the mark is fed no prices. -->
+       script (giris.js) it is drawn again with its entrance: the ribbon runs out of the stem once. Nobody is signed in
+       here, so the mark is fed no prices. The page has no inline script: its Content-Security-Policy allows scripts
+       from this site only. The forms are posted (never a GET that would put the password in the address and the server's
+       log) and their buttons stay disabled until giris.js has taken them over: without it nothing is sent. -->
   <a class="door-brand" href="/"><span class="brand-slot" data-brand="120"><svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="bm1t" gradientUnits="userSpaceOnUse" x1="49" y1="4.5" x2="15" y2="21.5"><stop stop-color="#e7bf6f"/><stop offset="1" stop-color="#d8a850"/></linearGradient><linearGradient id="bm1s" gradientUnits="userSpaceOnUse" x1="15" y1="21.5" x2="15" y2="59.5"><stop stop-color="#7b5617"/><stop offset="1" stop-color="#5c3f0e"/></linearGradient><linearGradient id="bm1f" gradientUnits="userSpaceOnUse" x1="25" y1="21.5" x2="25" y2="59.5"><stop stop-color="#cb983c"/><stop offset="1" stop-color="#ad7b25"/></linearGradient></defs><polygon fill="url(#bm1t)" stroke="url(#bm1t)" stroke-width=".3" stroke-linejoin="round" points="20,24 54,7 44,2 10,19"/><polygon fill="url(#bm1s)" stroke="url(#bm1s)" stroke-width=".3" stroke-linejoin="round" points="20,62 20,24 10,19 10,57"/><polygon fill="#e3bc6d" stroke="#e3bc6d" stroke-width=".3" stroke-linejoin="round" points="51,27.5 54,26 47,22.5 44,24"/><polygon fill="#f1d595" stroke="#f1d595" stroke-width=".3" stroke-linejoin="round" points="43.26,36.57 51,27.5 44,24 36.26,33.07"/><polygon fill="#af863c" stroke="#af863c" stroke-width=".3" stroke-linejoin="round" points="36.63,37.48 43.26,36.57 36.26,33.07 29.63,33.98"/><polygon fill="#f0d392" stroke="#f0d392" stroke-width=".3" stroke-linejoin="round" points="30,45 36.63,37.48 29.63,33.98 23,41.5"/><polygon fill="#bf8a2e" stroke="#bf8a2e" stroke-width=".3" stroke-linejoin="round" points="30,45 36.63,37.48 43.26,36.57 51,27.5 54,26 54,29.4 51,30.9 43.26,39.97 36.63,40.88 30,48.4"/><polygon fill="url(#bm1f)" stroke="url(#bm1f)" stroke-width=".3" stroke-linejoin="round" points="20,62 30,57 30,29 54,17 54,7 20,24"/><g fill="none" stroke="#f1d595" stroke-width="0.7" stroke-linejoin="round" stroke-linecap="round"><polyline points="20.2,24.1 53.8,7.3"/><polyline stroke="#d3a147" points="20.2,24.3 20.2,61.7"/><polyline class="brand-line" points="30,45 36.63,37.48 43.26,36.57 51,27.5 54,26"/></g></svg></span><span class="door-name">FinSent</span></a>
-  <script>
-    try { document.querySelectorAll('[data-brand]').forEach(function (el) { window.BrandMark.mount(el, { size: Number(el.dataset.brand), title: '', intro: true }); }); } catch (e) { /* the drawing in the page stays */ }
-  </script>
   <div class="card">
-    <section id="ask">
-      <h1>Giriş</h1>
-      <p class="sub">Bu uygulama yalnızca davet edilen kişilere açık. Adını ve e-postanı yaz; isteğin uygulamanın sahibine gider, onaylayınca girebilirsin. Daha önce onaylandıysan başka bir telefondan ya da bilgisayardan da beklemeden girersin.</p>
-      <form id="form" novalidate>
-        <label>Adın <input class="field" id="name" maxlength="60" autocomplete="name" required></label>
-        <label>E-posta <input class="field" id="email" type="email" maxlength="190" autocomplete="email" inputmode="email" required></label>
-        <label id="invite-row">Davet kodu <input class="field" id="invite" maxlength="24" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
-        <div class="err" id="err" role="alert"></div>
-        <button class="btn primary" type="submit" id="send">Erişim iste</button>
+    <p class="line-ok" id="out-line" role="status" hidden>Çıkış yaptın.</p>
+    <div class="tabs" role="tablist" id="tabs" aria-label="Giriş">
+      <button type="button" role="tab" id="tab-giris" aria-controls="giris" aria-selected="true">Giriş yap</button>
+      <button type="button" role="tab" id="tab-kayit" aria-controls="kayit" aria-selected="false">Davetle kayıt ol</button>
+    </div>
+
+    <section id="giris" role="tabpanel" aria-labelledby="tab-giris">
+      <h1>Giriş yap</h1>
+      <p class="sub">FinSent yalnızca davet edilen kişilere açık. Kayıt olurken yazdığın e-posta ve şifreyle gir.</p>
+      <form id="f-giris" method="post" novalidate>
+        <div class="fld"><label for="g-email">E-posta</label>
+          <input class="field" id="g-email" name="email" type="email" inputmode="email" maxlength="190" autocomplete="username" autocapitalize="none" spellcheck="false"></div>
+        <div class="fld"><label for="g-pw">Şifre</label>
+          <span class="pw-wrap"><input class="field" id="g-pw" name="password" type="password" maxlength="256" autocomplete="current-password" autocapitalize="none" spellcheck="false"><button class="pw-show" type="button" aria-controls="g-pw" aria-pressed="false">Göster</button></span></div>
+        <div class="fld"><label class="remember"><input type="checkbox" id="g-remember" aria-describedby="g-remember-note"> Beni hatırla</label>
+          <p class="note" id="g-remember-note">Bu cihazda 30 gün açık kalır. Ortak kullanılan bir cihazdaysan işaretleme.</p></div>
+        <div class="err" id="g-err" role="alert"></div>
+        <button class="btn primary" type="submit" id="g-send" disabled>Giriş yap</button>
       </form>
+      <div class="links">
+        <button class="linkbtn" type="button" id="forgot" aria-expanded="false" aria-controls="forgot-box">Şifremi unuttum</button>
+        <button class="linkbtn" type="button" data-tab="kayit">Hesabın yok mu? Davetle kayıt ol</button>
+      </div>
+      <div class="forgot" id="forgot-box" hidden>
+        <p>Şifreni unuttuysan "Davetle kayıt ol" sekmesinde aynı e-postayla yeni bir şifre belirle. Uygulamanın sahibi onaylayınca yeni şifrenle girersin; eski şifren geçersiz olur. Davet kodunu bilmiyorsan, uygulamanın açık olduğu bir cihazda Profil sayfasına bak ya da uygulamanın sahibine sor.</p>
+        <div><button class="btn" type="button" id="forgot-go">Yeni şifre belirle</button></div>
+      </div>
+    </section>
+
+    <section id="kayit" role="tabpanel" aria-labelledby="tab-kayit" hidden>
+      <h1>Davetle kayıt ol</h1>
+      <p class="sub">Bir kez kayıt olursun: isteğin uygulamanın sahibine gider, onaylayınca bu cihazda içeri girersin. Sonra her telefondan ve bilgisayardan e-posta ve şifrenle girersin. Şifreni unuttuysan da buradan yeni şifre belirlersin.</p>
+      <p class="line-warn" id="k-expired" role="status" hidden>İsteğin 7 gün içinde onaylanmadığı için düştü. Yeniden gönderebilirsin.</p>
+      <form id="f-kayit" method="post" novalidate>
+        <div class="fld"><label for="k-name">Adın</label>
+          <input class="field" id="k-name" name="name" maxlength="60" autocomplete="name" aria-describedby="k-name-note">
+          <p class="note" id="k-name-note">Uygulamada bu adla görünürsün; sonra Profil'den değiştirebilirsin.</p></div>
+        <div class="fld"><label for="k-email">E-posta</label>
+          <input class="field" id="k-email" name="email" type="email" inputmode="email" maxlength="190" autocomplete="username" autocapitalize="none" spellcheck="false" aria-describedby="k-email-note">
+          <p class="note" id="k-email-note">Giriş yaparken bunu yazacaksın.</p></div>
+        <div class="fld"><label for="k-pw">Şifre</label>
+          <span class="pw-wrap"><input class="field" id="k-pw" name="password" type="password" maxlength="256" autocomplete="new-password" autocapitalize="none" spellcheck="false" aria-describedby="k-pw-note"><button class="pw-show" type="button" aria-controls="k-pw" aria-pressed="false">Göster</button></span>
+          <p class="note" id="k-pw-note">En az 8 karakter. Birkaç kelimeyi yan yana yazmak kolay hatırlanır, zor tahmin edilir.</p></div>
+        <div class="fld known" id="k-invite-known" hidden><span><b>✓</b> Davet kodun bağlantıdan alındı.</span>
+          <button class="linkbtn" type="button" data-invite-change="k-invite">Değiştir</button></div>
+        <div class="fld" id="k-invite-row"><label for="k-invite">Davet kodu</label>
+          <input class="field" id="k-invite" name="invite" maxlength="24" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="k-invite-note">
+          <p class="note" id="k-invite-note">Sana gönderilen davet bağlantısının sonundaki kod (…?davet= sonrası). Bilmiyorsan uygulamanın sahibine sor.</p></div>
+        <div class="fld"><label class="remember"><input type="checkbox" id="k-remember" aria-describedby="k-remember-note"> Beni hatırla</label>
+          <p class="note" id="k-remember-note">Bu cihazda 30 gün açık kalır. Ortak kullanılan bir cihazdaysan işaretleme.</p></div>
+        <div class="err" id="k-err" role="alert"></div>
+        <button class="btn primary" type="submit" id="k-send" disabled>Kayıt isteği gönder</button>
+      </form>
+      <div class="links"><button class="linkbtn" type="button" data-tab="giris">Zaten hesabın var mı? Giriş yap</button></div>
     </section>
 
     <section id="waiting" hidden>
-      <h1>İsteğin iletildi</h1>
-      <p class="sub" id="wait-text">Onaylanınca bu sayfa kendiliğinden açılır. Sekmeyi kapatabilirsin; aynı cihazdan bağlantıyı yeniden açman yeterli.</p>
-      <div id="code-box">
-        <div class="code" id="code"></div>
-        <p class="note">Doğrulama kodun. Uygulamanın sahibi sorarsa söyle: isteğin senden geldiğini böyle anlar.</p>
-      </div>
-      <div class="wait"><span class="spin"></span><span id="wait-state">Onay bekleniyor…</span></div>
+      <h1>İsteğin uygulamanın sahibine iletildi</h1>
+      <div class="code" id="code"></div>
+      <p class="note waitnote">Doğrulama kodun. Uygulamanın sahibi sorarsa bu kodu söyle; isteğin senden geldiğini böyle anlar.</p>
+      <p class="note waitnote">Onaylanınca bu sayfa kendiliğinden açılır. Sekmeyi kapatırsan, onaydan sonra bu cihazda siteyi yeniden açman yeterli. Onaydan sonra öbür cihazlarından e-posta ve şifrenle girersin.</p>
+      <div class="wait"><span class="spin"></span><span>Onay bekleniyor…</span></div>
+      <div class="links"><button class="linkbtn" type="button" id="wait-back">Başa dön (isteğin bekler)</button></div>
     </section>
 
     <section id="denied" hidden>
       <h1>İsteğin onaylanmadı</h1>
       <p class="sub">Bir yanlışlık olduğunu düşünüyorsan uygulamanın sahibine yaz, sonra yeniden iste.</p>
-      <button class="btn" type="button" id="again">Yeniden iste</button>
+      <div class="links"><button class="btn" type="button" id="again">Yeniden iste</button>
+        <button class="linkbtn" type="button" data-tab="giris">Şifrenle giriş yap</button></div>
+    </section>
+
+    <section id="sahip" hidden>
+      <h1>Sahip girişi</h1>
+      <p class="sub">Uygulamanın sahibi şifreyle değil, e-postasına gelen tek kullanımlık bağlantıyla girer.</p>
+      <form id="f-sahip" method="post" novalidate>
+        <div class="fld"><label for="s-email">E-posta</label>
+          <input class="field" id="s-email" name="email" type="email" inputmode="email" maxlength="190" autocomplete="email" autocapitalize="none" spellcheck="false"></div>
+        <div class="fld known" id="s-invite-known" hidden><span><b>✓</b> Davet kodun bağlantıdan alındı.</span>
+          <button class="linkbtn" type="button" data-invite-change="s-invite">Değiştir</button></div>
+        <div class="fld" id="s-invite-row"><label for="s-invite">Davet kodu</label>
+          <input class="field" id="s-invite" name="invite" maxlength="24" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></div>
+        <div class="err" id="s-err" role="alert"></div>
+        <button class="btn primary" type="submit" id="s-send" disabled>Giriş bağlantısı gönder</button>
+      </form>
+      <div class="links"><button class="linkbtn" type="button" data-tab="giris">Geri dön</button></div>
+    </section>
+
+    <section id="sahip-sent" hidden>
+      <h1>Sahip girişi</h1>
+      <p class="sub">Bu adres uygulamanın sahibine aitse giriş bağlantısı birkaç dakika içinde e-postasına gelir. Bağlantı 30 dakika geçerli ve bir kez kullanılır; hangi tarayıcıda açarsan orada giriş yapılır.</p>
+      <div class="links"><button class="btn" type="button" data-tab="giris">Geri dön</button></div>
     </section>
   </div>
+  <p class="foot" id="to-sahip-row"><button class="linkbtn" type="button" id="to-sahip">Uygulamanın sahibi misin? Giriş bağlantısı iste</button></p>
   <p class="foot">Yatırım tavsiyesi değildir. Veriler kişisel kullanım içindir.</p>
 </main>
-<script>
-'use strict';
-(() => {
-  const $ = (id) => document.getElementById(id);
-  const show = (id) => ['ask', 'waiting', 'denied'].forEach((s) => { $(s).hidden = s !== id; });
-  const call = async (path, body) => {
-    const res = await fetch(`/api/giris/${path}`, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Bir hata oluştu. Biraz sonra yeniden dene.');
-    return data;
-  };
-
-  // the invite code travels in the link the owner sent: ?davet=…
-  const fromLink = new URLSearchParams(location.search).get('davet') || '';
-  let invite = fromLink;
-  try { if (fromLink) localStorage.setItem('finsent.davet', fromLink); else invite = localStorage.getItem('finsent.davet') || ''; } catch { /* private mode */ }
-  $('invite').value = invite;
-  $('invite-row').hidden = !!invite;
-
-  let timer = null;
-  function waiting(r) {
-    const owner = r.kind === 'owner';
-    $('code').textContent = r.code || '';
-    $('code-box').hidden = owner;
-    $('wait-text').textContent = owner
-      ? 'Giriş bağlantın e-postana gönderildi. Bağlantıyı hangi tarayıcıda açarsan orada giriş yapılır; bu sekmeyi kapatabilirsin.'
-      : 'Onaylanınca bu sayfa kendiliğinden açılır. Sekmeyi kapatabilirsin; aynı cihazdan bağlantıyı yeniden açman yeterli.';
-    $('wait-state').textContent = owner ? 'E-postanı kontrol et…' : 'Onay bekleniyor…';
-    show('waiting');
-    clearInterval(timer);
-    timer = setInterval(poll, 4000);
-  }
-  async function poll() {
-    let r;
-    try { r = await call('durum'); } catch { return; }
-    if (r.status === 'approved') { clearInterval(timer); location.replace('/'); return; }
-    if (r.status === 'pending') { if ($('waiting').hidden) waiting(r); return; }
-    clearInterval(timer);
-    show(r.status === 'denied' ? 'denied' : 'ask');
-  }
-
-  $('form').onsubmit = async (e) => {
-    e.preventDefault();
-    $('err').textContent = '';
-    const body = { name: $('name').value.trim(), email: $('email').value.trim(), invite: $('invite').value.trim() };
-    if (!body.email) { $('err').textContent = 'E-posta adresini yaz.'; return; }
-    $('send').disabled = true;
-    try {
-      const r = await call('iste', body);
-      if (r.status === 'approved') { location.replace('/'); return; }   // an address already let in
-      waiting(r);
-    } catch (err) {
-      $('err').textContent = err.message;
-      $('invite-row').hidden = false;          // a wrong or missing code: let them type it
-    }
-    $('send').disabled = false;
-  };
-  $('again').onclick = () => show('ask');
-  poll();
-})();
-</script>
+<script src="/assets/giris.js" defer></script>
 </body>
 </html>

@@ -204,7 +204,7 @@
   // ---- end pure ----
 
   // ------------------------------------------------------------------ texts (every user-visible sentence of the page)
-  const T_HONEST = "<b>Gün sonu verisi.</b> Rakamlar Borsa İstanbul'un her işlem günü akşam (yaklaşık 20:00'de) yayımladığı VİOP günlük bülteninden gelir; seans içinde değişmez, canlı fiyat değildir. FinSent bülteni iş günleri 20:25'te alır.";
+  const T_HONEST = "<b>Gün sonu verisi.</b> Rakamlar Borsa İstanbul'un her işlem günü akşam (yaklaşık 20:00'de) yayımladığı VİOP günlük bülteninden gelir; seans içinde değişmez, canlı fiyat değildir. FinSent bülteni iş günleri 20:25'te alır. Vadeli işlemler ve opsiyonlar kaldıraçlıdır; vadelide ve opsiyon satışında zarar yatırılan teminatı aşabilir.";
   const T_STALE = (asOf) => `Son bülten ${fdate(asOf)} tarihli. Arada tatil yoksa sonraki bültenler henüz alınamadı.`;
   const T_NOTREADY = "VİOP verisi henüz yüklenmedi. Borsa İstanbul'un akşam bülteni alınınca (iş günleri 20:25'ten sonra) dolacak.";
   const T_NOSPOT = 'Bu sözleşme için uygulamada aynı güne ait güvenilir spot fiyat yok';
@@ -537,10 +537,9 @@
     const futures = d.futures || [];
     const nflex = futures.filter((f) => f.flex).length;
     const hist = viopRows(d.history);
-    const stale = viopStale(d.as_of, todayIso());
     const chainFlex = ((d.options && d.options.expiries) || []).some((e) => (e.strikes || []).some((s) => s.call?.flex || s.put?.flex));
     $('#vp-body').innerHTML = `
-      ${d.current === false ? `<div class="fresh-stale reveal">Bu dayanakta ${fdate(d.last_day)} seansından sonra sözleşme yok.</div>` : stale ? `<div class="fresh-stale reveal">${T_STALE(d.as_of)}</div>` : ''}
+      ${d.current === false ? `<div class="fresh-stale reveal">Bu dayanakta ${fdate(d.last_day)} seansından sonra sözleşme yok.</div><div class="gfc-honest reveal">${T_HONEST}</div>` : honest(d.as_of)}
       ${assetStats(a)}
       <div class="card reveal" style="margin-top:16px;animation-delay:.05s"><div class="card-head"><h2>Geçmiş</h2><span class="hint">yakın vade · gün sonu</span></div>
         ${hist.length < 2 ? empty('Geçmiş henüz birikmedi.') : `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
@@ -568,7 +567,7 @@
     const read = viopOiRead(a.near_chg, a.fut_oi_change);
     const oi = none(a.fut_oi_change) ? '' : `<span class="${dirCls(a.fut_oi_change)}">${arrow(a.fut_oi_change)} ${a.fut_oi_change > 0 ? '+' : ''}${num(a.fut_oi_change, 0)}</span> sözleşme`;
     const months = viopPair(a);
-    return `<div class="stats reveal">
+    return `<div class="stats reveal" style="margin-top:16px">
       ${stat(viopNearLabel(a), price(a, a.near_settle), `${chgOr(a.near_chg)} · ${a.near_days ? `${num(a.near_days, 0)} gün kaldı` : T_EXPIRY_DAY}`)}
       ${!none(a.basis) ? stat('Spota göre fark', pct(a.basis), `${!none(a.carry) ? `yıllık ${pct(a.carry, 1, false)}` : 'yıllık: vadeye 10 günden az'} · spot ${price(a, a.spot)} (${VIOP_SPOT_SRC[a.spot_src] || ''})`)
         : stat('Vadeler arası fark', !none(a.cal_carry) ? `yıllık ${pct(a.cal_carry, 1, false)}` : '–', months)}
