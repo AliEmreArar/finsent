@@ -65,7 +65,21 @@ final class FundController
     /** The newest report month loaded (the month funds.report_status speaks about); null before any report is. */
     private static function newestPeriod(): ?string
     {
-        return Db::one('SELECT MAX(period) AS p FROM funds')['p'] ?? null;
+        return self::newest(array_column(Db::all('SELECT DISTINCT period FROM funds WHERE period IS NOT NULL'), 'period'));
+    }
+
+    /**
+     * The newest of the loaded report months that can be one: none after this month in Istanbul. A report dated
+     * later is a misprint that got through (one fund's November file printed "KASIM-2027"); taken for the newest
+     * month it would make every other fund's report look out of date. Such a fund still shows its own report.
+     *
+     * @param list<mixed> $periods
+     */
+    public static function newest(array $periods, ?\DateTimeImmutable $now = null): ?string
+    {
+        $limit = ($now ?? new \DateTimeImmutable('now'))->setTimezone(new \DateTimeZone('Europe/Istanbul'))->format('Y-m');
+        $months = array_filter($periods, fn($p) => is_string($p) && preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $p) && $p <= $limit);
+        return $months ? max($months) : null;
     }
 
     /**

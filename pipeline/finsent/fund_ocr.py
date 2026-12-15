@@ -116,10 +116,10 @@ def ocr_text(pdf: bytes, max_pages: int = MAX_PAGES) -> str:
     pages: list[str] = []
     with pdfplumber.open(io.BytesIO(pdf)) as doc:
         for page in doc.pages[:max_pages]:
-            picture = max(page.images, key=lambda im: im["width"] * im["height"], default=None)
-            # A page picture is read at one and a half times its own resolution: at its own, digits in narrow
-            # columns come out cut or doubled ("3,066, 6,000.00"). A page of drawn outlines is rendered fine.
-            dpi = min(300, max(200, round(108 * picture["srcsize"][0] / picture["width"]))) if picture and picture.get("srcsize") else 300
+            # A page is read at 300 dpi, whatever the resolution of its picture: at less (a picture's own resolution, or
+            # one and a half times a 144-dpi one), digits in narrow columns come out cut or doubled ("3,066, 6,000.00",
+            # "80.6 6 600000"). An A4 page at 300 dpi stays within the engine's 4000-pixel side.
+            dpi = 300
             image = page.to_image(resolution=dpi).original.convert("RGB")
             result, _ = read(np.array(image), use_cls=False)
             boxes = [(min(p[0] for p in box), min(p[1] for p in box), max(p[0] for p in box), max(p[1] for p in box), str(text))

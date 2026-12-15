@@ -1220,6 +1220,21 @@ def test_picture_files_are_read_in_a_batch_of_their_own(tmp_path, monkeypatch):
     assert funds.reparse(s) == {"parsed": 1, "failed": 1}
     with funds.connect(s, readonly=True) as conn:
         assert "no ticker in it" in conn.execute("SELECT reason FROM failed WHERE idx = 1").fetchone()[0]
+    # the reading's settings changed: a picture file is read again on request (a text file never), and a reading that fails keeps the old text
+    monkeypatch.setattr(fund_ocr, "ocr_text", lambda pdf: PICTURE.replace("(TS6)", "(TS6) again"))
+    assert funds.ocr_scans(s, workers=1)["read"] == 0 and funds.ocr_scans(s, workers=1, again=[1, 2])["read"] == 1
+
+    def ocr_body():
+        with funds.connect(s, readonly=True) as conn:
+            return funds.zlib.decompress(conn.execute("SELECT body FROM extracted_fine WHERE idx = 1").fetchone()[0]).decode()
+
+    assert "(TS6) again" in ocr_body()
+
+    def broken(pdf):
+        raise RuntimeError("the engine stopped")
+
+    monkeypatch.setattr(fund_ocr, "ocr_text", broken)
+    assert (funds.ocr_scans(s, workers=1, again=[1])["failed"], ocr_body().count("(TS6) again")) == (1, 1)
 
 
 def test_lots_are_restated_where_the_share_count_changed_since():
@@ -1323,6 +1338,74 @@ def test_a_weekly_filing_titled_with_a_month_is_dated_by_its_own_prices(tmp_path
         assert conn.execute("SELECT period, period_end, period_kind FROM report").fetchall() == [("2026-10", "2026-10-23", "week")]
 
 
+def test_a_months_report_is_of_its_listed_month_and_none_is_of_a_day_after_it_was_filed(tmp_path, monkeypatch):
+    # a November 2026 report filed on 7 December 2026 printed "KASIM-2027"; its prices were the closes of 30 November 2026
+    future = CUSTODIAN.replace("Ekim-2026", "Ekim-2027")
+    assert funds.parse_report(future)["period"] == "2027-10"                                 # nothing to hold the print against: as printed
+    with pytest.raises(ValueError, match="no period"):
+        funds.parse_report(future, published="2026-11-05")                                   # a month still to come when it was filed is no month
+    right = funds.parse_report(CUSTODIAN, period="2026-10", published="2026-11-05")
+    assert funds.parse_report(future, period="2026-10", published="2026-11-05") == right       # a month's filing: the listing's month
+    assert (right["period"], right["period_end"], right["period_kind"]) == ("2026-10", "2026-10-31", "month") and "candidates" not in right
+    assert funds.parse_report(CUSTODIAN, published="2026-10-31")["period"] == "2026-10"     # filed on its last day: possible
+    late = funds.parse_report(CUSTODIAN, period="2026-09", published="2026-10-31")
+    assert (late["period"], late["candidates"]) == ("2026-10", ["2026-10-31", "2026-09-30"])    # ... and the print stands, the listing's month a candidate
+    # another month that had passed, or other dates, in any layout: the print stands, the listing's month beside it for the prices to settle
+    tickers = {"AAAAA", "BBBBB", "CCC", "DDDD"}
+    for text, code in ((CUSTODIAN.replace("Ekim-2026", "Eylül-2026"), None), (CUSTODIAN.replace("Ekim-2026", "01/09/2026 - 30/09/2026"), None),
+                       (THIRD.replace("26/10/2026-30/10/2026", "01/09/2026-30/09/2026"), "GBH"), (PICTURE.replace("01/10/2026-31/10/2026", "01/09/2026-30/09/2026"), "TS6")):
+        q = funds.parse_report(text, code=code, period="2026-10", published="2026-11-05", tickers=tickers)
+        assert (q["period"], q["period_end"], q["period_kind"], q["candidates"]) == ("2026-09", "2026-09-30", "month", ["2026-09-30", "2026-10-31"]), code
+    # a day after the filing, in any layout: the listing's month, nothing to settle
+    for text, code in ((CUSTODIAN.replace("Ekim-2026", "01/10/2027 - 31/10/2027"), None), (THIRD.replace("26/10/2026-30/10/2026", "01/10/2027-31/10/2027"), "GBH"),
+                       (PICTURE.replace("01/10/2026-31/10/2026", "01/10/2027-31/10/2027"), "TS6")):
+        q = funds.parse_report(text, code=code, period="2026-10", published="2026-11-05", tickers=tickers)
+        assert (q["period"], q["period_end"], q["period_kind"]) == ("2026-10", "2026-10-31", "month") and "candidates" not in q, code
+    # a weekly filing: a titled month still to come is no candidate, as before
+    weekly = funds.parse_report(future, week_end="2026-10-23", published="2026-11-03")
+    assert (weekly["period_end"], weekly["period_kind"], weekly["candidates"]) == ("2026-10-23", "week", ["2026-10-23", "2026-10-31"])
+
+    # the report's own prices: the listed month's closes, or the printed month's (another month's report attached to this filing)
+    held, other = {"AAAAA": 100.0, "BBBBB": 5.0, "CCC": 40.0}, {"AAAAA": 104.0, "BBBBB": 5.3, "CCC": 38.5}
+
+    def closes(**days):
+        return funds.Closes(pd.DataFrame(list(days.values()), index=pd.to_datetime([d[1:].replace("_", "-") for d in days])))
+
+    september = CUSTODIAN.replace("Ekim-2026", "Eylül-2026")
+    misprint = funds.parse_report(september, period="2026-10", published="2026-11-05")
+    assert funds.settle_day(misprint, closes(d2026_09_30=other, d2026_10_30=held))["period"] == "2026-10"
+    assert funds.settle_day(misprint, closes(d2026_09_30=held, d2026_10_30=other))["period"] == "2026-09"
+    assert funds.settle_day(misprint, closes(d2026_09_30={"ZZZZZ": 1.0}, d2026_10_30={"ZZZZZ": 1.0})) == misprint      # no priced line: nothing settled
+    # stored reports: a month's filing is that month's, or unread; no report is of a day after it was filed
+    s = settings(tmp_path)
+    texts = {b"misprint": future, b"forward": CUSTODIAN.replace("TST-", "TS1-").replace("Ekim-2026", "18/10/2027 - 22/10/2027"),
+             b"september": september.replace("TST-", "TS3-"),
+             b"listed": september.replace("TST-", "TS4-").replace("AAAAA", "HHHHH").replace("BBBBB", "IIIII").replace("CCC TL", "JJJ TL"),
+             b"unpriced": september.replace("TST-", "TS5-").replace("AAAAA", "EEEEE").replace("BBBBB", "FFFFF").replace("CCC TL", "GGG TL")}
+    monkeypatch.setattr(funds, "pdf_text", lambda pdf, fine=False: texts[pdf])
+    # TS4's shares carry the closes of the listing's month, TS3's those of the printed one, TS5's none at all
+    monkeypatch.setattr(funds, "market_closes", lambda settings: closes(d2026_09_30=held, d2026_10_30={**other, "HHHHH": 100.0, "IIIII": 5.0, "JJJ": 40.0}))
+    with funds.connect(s) as conn:
+        funds.record_listing(conn, [{**listing(1, "TST", "ÖRNEK HİSSE SENEDİ FONU", 10, "05.11.2026 10:00:00"), "ruleType": "10. Ay"},
+                                    {**listing(2, "TS1", "ÖRNEK HİSSE SENEDİ SERBEST FON", 43, "05.11.2026 10:00:00"), "ruleType": "43. Hafta"},
+                                    {**listing(3, "TS3", "ÖRNEK HİSSE SENEDİ FONU", 10, "05.11.2026 10:00:00"), "ruleType": "10. Ay"},
+                                    {**listing(4, "TS4", "ÖRNEK HİSSE SENEDİ FONU", 10, "05.11.2026 10:00:00"), "ruleType": "10. Ay"},
+                                    {**listing(5, "TS5", "ÖRNEK HİSSE SENEDİ FONU", 10, "05.11.2026 10:00:00"), "ruleType": "10. Ay"}])
+    out = funds.fetch_reports(s, [(1, "TST"), (2, "TS1"), (3, "TS3"), (4, "TS4"), (5, "TS5")],
+                              kap=FakeKap({1: b"misprint", 2: b"forward", 3: b"september", 4: b"listed", 5: b"unpriced"}))
+    assert (out["stored"], out["failed"]) == (2, 3)
+    with funds.connect(s, readonly=True) as conn:
+        # the misprinted year: the listing's month; the print of another month whose prices are the listing month's closes: that month
+        assert conn.execute("SELECT code, period, period_end FROM report ORDER BY code").fetchall() == [("TS4", "2026-10", "2026-10-31"), ("TST", "2026-10", "2026-10-31")]
+        reasons = dict(conn.execute("SELECT idx, reason FROM failed"))
+    assert "dated 2027-10-22, after it was filed on 2026-11-05" in reasons[2]
+    # its prices are the printed day's: another month's report attached to this filing
+    assert "prints 2026-09-30 and its prices do not say it is of 2026-10, the month the listing files it under" in reasons[3]
+    # no priced line to tell: the print may be right and the listing wrong (one fund filed its November report under October), or the
+    # other way round; neither month is taken on trust
+    assert "prints 2026-09-30 and its prices do not say it is of 2026-10" in reasons[5]
+
+
 def test_the_newest_month_is_the_latest_one_with_a_listing(tmp_path):
     # a weekly file with the prices of the next month's first days makes a report of that month: one fund's, not the market's newest month
     s = settings(tmp_path)
@@ -1367,11 +1450,41 @@ def test_the_custodian_layout_read_from_pictures():
             funds.parse_report(seen.replace(a, b), tickers=known)
     with pytest.raises(ValueError, match="no ticker in it"):
         funds.parse_report(seen, tickers={"AAAAA", "BBBBB"})
+    # a share line the reading gave no ticker ("AL TIN" for a gold certificate's "ALTIN"): counted in the group's total, but no proof that the
+    # line is a share at all, so the file stays unread (a text print lists fund units and certificates here, and they are left out)
+    for a, b in (("BBBBB TL İKİNCİ GYO", "BB BBB TL İKİNCİ GYO"), ("BBBBB TL İKİNCİ GYO", "BBBBB.F TL İKİNCİ GYO")):
+        assert a in seen
+        with pytest.raises(ValueError, match="share line opens with 'BB.*': no ticker in it"):
+            funds.parse_report(seen.replace(a, b), tickers=known)
+        assert {h["symbol"] for h in funds.parse_report(CUSTODIAN.replace(a, b))["holdings"]} == {"AAAAA", "CCC", "XYZ"}      # a text print: left out
+    # a lost minus on a line's share of the portfolio: the line's value has it ("-5.391.930,00 -4,85 4,01 -4,10" for "-4,85 -4,01 -4,10")
+    lost = seen.replace("-100.000,00 -2,00 -1,00 -1,00", "-100.000,00 -2,00 1,00 -1,00")
+    assert lost != seen
+    aaaaa = next(h for h in funds.parse_report(lost, tickers=known)["holdings"] if h["symbol"] == "AAAAA")
+    assert (aaaaa["nominal"], aaaaa["value"], aaaaa["pct_portfolio"], aaaaa["pct_total"]) == (9_000.0, 900_000.0, 9.0, 9.0)
+    # a misread share of the portfolio or of the fund's value: the lines' shares no longer make up the group's total line
+    for a, b, what in (("2.000.000,00 40,00 20,00 20,00\nTST", "2.000.000,00 40,00 26,00 20,00\nTST", "portfolio add up to 55.00%"),
+                       ("2.000.000,00 40,00 20,00 20,00\nTST", "2.000.000,00 40,00 20,00 28,00\nTST", "fund's value add up to 57.00%")):
+        assert a in seen, a
+        with pytest.raises(ValueError, match=what):
+            funds.parse_report(seen.replace(a, b), tickers=known)
+    assert funds.parse_report(CUSTODIAN.replace("40,00 20,00 20,00\nTST", "40,00 26,00 28,00\nTST"))["holdings"]      # a text print: as printed
     # a period return the two unit prices do not give: one of the three was misread, none of the two unverified ones is kept
     odd = funds.parse_report(seen.replace("Artis Oranl (TL) -9,09", "Artis Oranl (TL) -9,89"), tickers=known)
     assert (odd["price"], odd["prev_price"], odd["r_period"]) == (2.5, None, None)
     # a text file never takes this road: its labels carry their colons
     assert funds.parse_report(CUSTODIAN)["founder"] == "ÖRNEK PORTFÖY YÖNETİMİ A.Ş."
+    # a print that draws no rulings inside the first block: the reading gives it as one line, its seven labels first, then their values
+    block = seen[seen.index("A-)Fonun Adı"):seen.index("II-FONUN PERFORMANSINA")]
+    one = ("A-)Fonun Adi B-)Kurucunun Unvani C-)Yoneticinin Unvanl D-)Toplam Deger/Net Varlik Degeri E-) Katilma Payi Sayisl F-)Fonun Kurulus Tarihi "
+           "G-)Fonun Suresi TST-ÖRNEK PORTFÖY BİRİNCİ HİSSE SENEDİ FONU (HİSSE SENEDİ YOĞUN FON) ÖRNEK PORTFÖY YÖNETİMİ A.Ş. ÖRNEK PORTFÖY YÖNETİMİ A.Ş. "
+           "10.000.000.00 4.000.000,000 08 Nisan 2025 Süresizdir.\n")
+    merged = seen.replace(block, one)
+    q = funds.parse_report(merged, tickers=known)
+    assert merged != seen and (q["nav"], q["units"], q["price"], q["name"]) == (1e7, 4e6, 2.5, p["name"]) and q["holdings"] == p["holdings"]
+    for a, b in (("4.000.000,000 08", "4.000.800,000 08"), ("10.000.000.00 4", "10.800.000.00 4"), ("10.000.000.00 4.000.000,000", "4.000.000,000 10.000.000.00")):
+        with pytest.raises(ValueError, match="units and unit price"):          # the two figures are taken only as a pair that agrees with the price
+            funds.parse_report(merged.replace(a, b), tickers=known)
 
 
 def test_what_is_listed_with_the_shares_but_is_no_share_is_left_out():
@@ -1388,3 +1501,180 @@ def test_what_is_listed_with_the_shares_but_is_no_share_is_left_out():
     kept = funds.only_shares(hold)
     assert list(zip(kept["kind"], kept["symbol"])) == [("tr", "AAAAA"), ("tr", "DOCOX"), ("tr", "BBBBB"), ("foreign", "GLDXX")]
     assert funds.only_shares(hold.iloc[0:0]).empty and len(funds.only_shares(hold.drop(columns=["isin"]))) == 7
+
+
+# --------------------------------------------------------------------------- prints the November 2026 reports brought (each one seen in stored files)
+def test_a_stamp_over_the_first_heading_and_the_fifth_layout_with_the_templates_labels():
+    # a company stamps "Kurum İçi Sınırsız Kullanım / Kişisel Veri Değil" at the height of the first heading: the two come out letter by letter
+    stamped = CUSTODIAN.replace("I-FONU TANITICI BİLGİLER", "I-FONU TANITKICurI uBmİL İGçi İSLınEıRrsız Kullanım / Kişisel Veri Değil")
+    assert stamped != CUSTODIAN and funds.parse_report(stamped) == funds.parse_report(CUSTODIAN)
+    # another company prints the fifth layout with the first block's labels of the custodian's template and "KATILMA PAYI" in the prices' labels
+    monthly = FIFTH_WEEKLY[:FIFTH_WEEKLY.index("A - HİSSE SENETLERİ")] + "4 - TOPLAM DEĞERİ TABLOSU\nTutar Oran (%)\nA. FON PORTFÖY DEĞERİ 82.000.000,00 102,500000\n"
+    for old, new in (("26 Ekim - 01 Kasım 2026 HAFTALIK RAPORU", "Ekim - 2026 AYLIK RAPORU"), ("D - FON TUTARI : 10.000.000.000,000\n", ""),
+                     ("E - FON TOPLAM DEĞERİ : 80.000.000,000", "D - TOPLAM DEĞER/NET VARLIK DEĞERİ : 80.000.000,00"),
+                     ("F - TEDAVÜLDEKİ PAY SAYISI", "E - KATILMA PAYI SAYISI"), ("G - FONUN KURULUŞ TARİHİ", "F - FONUN KURULUŞ TARİHİ"),
+                     ("H - FONUN SÜRESİ", "G - FONUN SÜRESİ"), ("A - HAFTANIN SONU PAY FİYATI", "A - AY SONU KATILMA PAYI FİYATI"),
+                     ("B - ÖNCEKİ HAFTANIN PAY FİYATI", "B - ÖNCEKİ AY KATILMA PAYI FİYATI"), ("C - HAFTALIK PAY FİYATI", "C - AYLIK KATILMA PAYI FİYATI"),
+                     ("E - YILLIK PAY FİYATI", "E - YILLIK KATILMA PAYI FİYATI"), ("F - HAFTALIK ORTALAMA", "F - AYLIK ORTALAMA"),
+                     ("İMKB'de İşlem Gören Hisse Senetleri : 97,177923", "Vadeli Mevduat : 97,177923"), ("G - HAFTALIK ORTALAMA TEDAVÜL ORANI", "G - AYLIK ORTALAMA PORTFÖY DEVİR HIZI")):
+        assert old in monthly, old
+        monthly = monthly.replace(old, new)
+    t = funds.parse_report(monthly)
+    assert (t["code"], t["layout"], t["period"], t["period_end"], t["period_kind"], t["inception"]) == ("ZZH", "fifth", "2026-10", "2026-10-31", "month", "27.01.2022")
+    assert (t["nav"], t["units"], t["price"], t["prev_price"], t["r_period"], t["r_1y"], t["portfolio_value"]) == (8e7, 4e6, 20.0, 20.5, -2.439024, -30.014327, 8.2e7)
+    assert t["assets"] == {"Vadeli Mevduat": 97.177923, "Ters Repo": 0.426304} and t["holdings"] == []
+
+
+def test_figures_a_print_sets_a_character_apart_are_put_back_together():
+    from finsent import fund_reports
+
+    # one print of the second layout lays blanks over its unit value and the head of the total after it: both come out a character at a time
+    un = fund_reports._unspaced
+    assert un("0.00 0.00 4 2 . 1 0 1 ,263,000.00 5.98%".split()) == ["0.00", "0.00", "42.10", "1,263,000.00", "5.98%"]
+    assert un("4 1 . 2 5 2 3 ,512,500.00".split()) == ["41.25", "23,512,500.00"]
+    assert un("2 1 0 . 5 0 1 0,520,000.00".split()) == ["210.50", "10,520,000.00"]       # "0,520,000.00" alone reads as 520,000.00
+    assert un("# # # # # # # 1 1 ,250,000.00".split()) == ["#######", "11,250,000.00"]    # a unit value too wide for its column
+    assert un("8 7 . 2 0 - 1 2,644,000.00".split()) == ["87.20", "-12,644,000.00"]
+    for kept in ("1 . 4 5 362,500.00 1.22%", "0 . 0 0 0.00 0.00%", "1 5.43 1,543,000.00", "0 3 8 1 . 2 0 412,560,000.00"):
+        assert un(kept.split()) == kept.split(), kept
+    spaced = (SECOND.replace("0.00 0.00 1 5.43 1,543,000.00", "0.00 0.00 1 5 . 4 3 1 ,543,000.00")
+              .replace("0.00 0.00 6 0.90 9,135,000.00", "0.00 0.00 6 0 . 9 0 9 ,135,000.00"))
+    assert spaced != SECOND and funds.parse_report(spaced)["holdings"] == funds.parse_report(SECOND)["holdings"]
+    # a nominal run into the purchase price before the date ("64.001,436.00"): a price does not open with a 0
+    foreign = SECOND.replace("TOPLAM 250,000.00 10,678,000.00", "USD GOOGL US EQUITY 0 US02079K3059 0.00 0 300.00 261.46 23.10.2026 0.00 0.00 281.43 "
+                             "4,000,000.00 21.60% 20.00% 19.90\nTOPLAM 250,300.00 14,678,000.00")
+    glued = foreign.replace("300.00 261.46 23.10.2026", "300.00261.46 23.10.2026")
+    assert glued != foreign and funds.parse_report(glued)["holdings"] == funds.parse_report(foreign)["holdings"]
+    # a total glued to the percentages after it, more than one of them: each two-decimal one is cut off in turn
+    assert fund_reports._unglue("4.900.000,0098,0049,00", ",") == ("4.900.000,00", "98,00", "49,00")
+    assert fund_reports._unglue("289.232.210,37100,00", ",") == ("289.232.210,37", "100,00") and fund_reports._unglue("1.000,00", ",") == ("1.000,00",)
+    stuck = CUSTODIAN.replace("GRUP TOPLAMI 459.000,00 4.900.000,00 98,00 49,00 49,00", "GRUP TOPLAMI 459.000,00 4.900.000,0098,0049,00 49,00")
+    assert stuck != CUSTODIAN and funds.parse_report(stuck)["holdings"] == funds.parse_report(CUSTODIAN)["holdings"]
+
+
+def test_separators_a_picture_reading_mixed_up_and_the_resolution_it_reads_at(monkeypatch):
+    import io
+
+    from PIL import Image
+
+    from finsent import fund_ocr, fund_reports
+
+    # the reading gives an English-format figure with a point for a comma ("2.203,300.00", "324.000.000"): amounts have two decimals, lots three
+    tickers = {"AAAAA", "BBBBB", "CCC", "DDDD"}
+    misread = PICTURE.replace("1,000,000.000 12,000,000.00", "1.000.000.000 12.000,000.00")
+    assert misread != PICTURE and funds.parse_report(misread, code="TS6", tickers=tickers)["holdings"] == funds.parse_report(PICTURE, code="TS6", tickers=tickers)["holdings"]
+    fix = fund_reports._picture_english
+    assert (fix("2.203,300.00"), fix("324.000.000"), fix("-1.000,000.00")) == ("2,203,300.00", "324,000.000", "-1,000,000.00")
+    for kept in ("324,000.000", "0.00", "1.36", "102.4457767", "12,000, 0,000.00", "TRAAAAAA91O5", "27/11/26"):
+        assert fix(kept) == kept, kept
+    # a page is read at 300 dpi whatever its picture's own resolution: at one and a half times a 144-dpi picture digits came out cut or doubled
+    pdf = io.BytesIO()
+    Image.new("RGB", (288, 144), "white").save(pdf, format="PDF", resolution=144)          # a page of 2 x 1 inches, its picture at 144 dpi
+    shapes = []
+    monkeypatch.setattr(fund_ocr, "engine", lambda: lambda image, use_cls: (shapes.append(image.shape) or [], None))
+    assert fund_ocr.ocr_text(pdf.getvalue()) == "" and shapes == [(300, 600, 3)]
+
+
+def test_symbols_printed_apart_from_their_numbers_in_the_custodians_layout():
+    known = {"AAAAA", "BBBBB", "CCC"}
+
+    def held(text, **kw):
+        return {(h["kind"], h["symbol"]): (h["nominal"], h["value"]) for h in funds.parse_report(text, **kw)["holdings"]}
+
+    base = held(CUSTODIAN)
+    # the ticker on a line of its own between the currency and the issuer, the numbers below them opening with the lots
+    row = "BBBBB TL İKİNCİ GYO TREBBBBB0027 400.000,00 5,250000 02/10/26 80100511 5,000000 2.000.000,00 40,00 20,00 20,00"
+    apart = CUSTODIAN.replace(row, "TL İKİNCİ\nBBBBB\nGYO TREBBBBB0027\n400.000,00 5,250000 02/10/26 80100511 5,000000 2.000.000,00 40,00 20,00 20,00")
+    assert apart != CUSTODIAN and held(apart, tickers=known) == base
+    with pytest.raises(ValueError, match="1 share lines could not be matched"):
+        funds.parse_report(apart)                                  # only a ticker the caller knows: a wrapped name leaves words like "GYO" alone
+    with pytest.raises(ValueError, match="1 share lines could not be matched"):
+        funds.parse_report(apart.replace("BBBBB\nGYO", "BBBBB\nCCC\nGYO"), tickers=known)          # two of them: which one is not clear
+    # a foreign fund's cell under its numbers ("USD iShares 102,00 ..." / "IGV - İSHARES ..."), and one whose name runs past the first words
+    foreign = "XYZ US EQUITY USD EXAMPLE US0000000013 100,00 10,000000 07/11/25 12,000000 60.000,00 100,00 0,60 0,60\nINC"
+    cells = ("XYZ EUR 50,00 10,000000 07/11/25 12,000000 30.000,00 50,00 0,30 0,30\nXYZ EXAMPLE ENERGY AG DE0000000013\n"
+             "USD iShares 50,00 10,000000 07/11/25 12,000000 30.000,00 50,00 0,30 0,30\nQQQ - İSHARES EXAMPLE TECH-\nUS0000000021\nSOFTWARE ETF")
+    below = CUSTODIAN.replace(foreign, cells)
+    assert below != CUSTODIAN
+    p = {h["symbol"]: h for h in funds.parse_report(below)["holdings"] if h["kind"] == "foreign"}
+    assert {k: (h["nominal"], h["value"], h["isin"]) for k, h in p.items()} == {"XYZ": (50.0, 30_000.0, "DE0000000013"), "QQQ": (50.0, 30_000.0, "US0000000021")}
+    wide = below.replace("USD iShares 50,00", "QQQ - EXAMPLE FTSE EUROPE ETF USD EXAMPLE GROUP US0000000021 50,00").replace("QQQ - İSHARES EXAMPLE TECH-\nUS0000000021\n", "")
+    assert {h["symbol"] for h in funds.parse_report(wide)["holdings"] if h["kind"] == "foreign"} == {"XYZ", "QQQ"}
+    # without the cell the line has no symbol: the issuer line above it (it carries the ISIN) belongs to the row above, and is not taken
+    with pytest.raises(ValueError, match="1 share lines could not be matched"):
+        funds.parse_report(below.replace("QQQ - İSHARES EXAMPLE TECH-\n", ""))
+
+
+def test_a_table_with_no_share_group_and_foreign_shares_of_the_fourth_layout():
+    # a picture table that opens with another group: the asset list's "Hisse Senedi" is fund units, and the totals prove nothing was lost
+    tickers = {"AAAAA", "BBBBB", "CCC", "DDDD"}
+    groups = PICTURE[:PICTURE.index("A.Pay ")] + (
+        "C.Kira Sertifikalari\nKIRA ORNEK VARLIK KIRALAMA A.S. 12/05/27 TRDORNK00011 TL 30.0000 0 20,000,000.000 1.0000000 05/06/26 0.0000 0 0.00 1.000000 20,000,000.00 100.00 40.00 40.00\n"
+        "C.Grup Toplam 20,000,000.000 0.00 20,000,000.00 100.00 40.00 40.00\nG.Diger Varliklar\nBYF\n"
+        "ORNEK PORTFOY YONETIMI A.S. --/--/-- TRYZZZZZ0012 TL 0.0000 0 20,000.000 1,200.0000000 08/05/26 0.0000 0 0.00 1,500.000000 30,000,000.00 100.00 60.00 60.00\n"
+        "BYF Toplam 20,000.000 0.00 30,000,000.00 60.00 60.00 60.00\nG.Grup Toplam 20,000.000 0.00 30,000,000.00 100.00 60.00 60.00\n"
+        "Fon Portfoy Degeri 0.00 50,000,000.00\nIV-FON TOPLAM DEGER TABLOSU\n")
+    g = funds.parse_report(groups, code="TS6", tickers=tickers)
+    assert (g["holdings"], g["share_table"], g["nav"], g["assets"]["Hisse Senedi"]) == ([], False, 5e7, 88.25)
+    for a, b in (("Fon Portfoy Degeri 0.00 50,000,000.00", "Fon Portfoy Degeri 0.00 50,000,000.05"),          # the groups do not make up the portfolio
+                 ("Fon Portfoy Degeri 0.00 50,000,000.00\n", ""),                                                  # nothing to prove it with
+                 ("G.Diger Varliklar", "D.Grup Toplam 0.000 0.00 0.00 0.00 0.00 0.00\nG.Diger Varliklar")):      # foreign instruments: shares among them
+        with pytest.raises(ValueError, match="no share line could be read"):
+            funds.parse_report(groups.replace(a, b), code="TS6", tickers=tickers)
+    # the fourth layout lists a foreign share by its own market's symbol: "MU", "V US", "AAPL.O", "MOGa.N"; each share group adds up to its total
+    fourth = FOURTH.replace("B) YATIRIM FONU KATILMA PAYLARI :", "TOPLAM 540,000.00 5,562,200.00 13.25\nĞ) YABANCI HİSSE :\nSENETLERİ\n"
+                            "MU US0000000013 EXAMPLE TECHNOLOGY INC 1,000.00 5,000,000.00 11.97\nV US US0000000021 Example Inc 100.00 1,000,000.00 2.39\n"
+                            "AAPL.O US0000000039 EXAMPLE US 85.00 1,500,000.00 3.59\nMOGa.N US0000000047 Example Inc 55.00 900,000.00 2.15\n"
+                            "TOPLAM 1,240.00 8,400,000.00 20.10\nB) YATIRIM FONU KATILMA PAYLARI :")
+    f = funds.parse_report(fourth, code="YHI")
+    assert {(h["kind"], h["symbol"]): h["value"] for h in f["holdings"]} == {
+        ("tr", "AAAAA"): 2_118_000.0, ("tr", "BBBBB"): 2_095_200.0, ("tr", "CCC"): 1_349_000.0,
+        ("foreign", "MU"): 5e6, ("foreign", "V"): 1e6, ("foreign", "AAPL.O"): 1.5e6, ("foreign", "MOGA.N"): 9e5}
+    for line in ("V US US0000000021 Example Inc 100.00 1,000,000.00 2.39\n", "BBBBB TREBBBBB0017 İkinci GMYO 240,000.00 2,095,200.00 4.99\n"):
+        with pytest.raises(ValueError, match="share lines read add up"):
+            funds.parse_report(fourth.replace(line, ""), code="YHI")
+    with pytest.raises(ValueError, match="share lines read add up"):        # a BIST group takes no foreign symbol
+        funds.parse_report(fourth.replace("CCC TRECCCCC0014", "MU TRECCCCC0014"), code="YHI")
+
+
+def test_a_picture_report_with_foreign_shares_is_read_only_where_its_table_shows_no_group_d():
+    # foreign shares are listed in group D ("D.Yab.Ser.Piy.Araçları"), beside foreign bonds and funds and under no total of their own, and
+    # this reading takes only group A apart: a report whose asset classes show foreign shares would lose them without a word
+    tickers = {"AAAAA", "BBBBB", "CCC", "DDDD"}
+    for cls in ("---Hisse Senedi.YABANCI 3.91%", "---HisseSenedi.YABANCl 3.91%"):       # as the reading gives it, a letter mixed up
+        abroad = PICTURE.replace("--T.Repo 7.84%", f"--T.Repo 7.84%\n{cls}")
+        with pytest.raises(ValueError, match=r"holds foreign shares \(Hisse ?Senedi.YABANC. 3.91%\), listed in its group D"):
+            funds.parse_report(abroad, code="TS6", tickers=tickers)          # the reading stopped after group A: what group D holds is not in it
+    assert funds.parse_report(PICTURE.replace("--T.Repo 7.84%", "--T.Repo 7.84%\n---Sgmk.YABANCI 3.91%"), code="TS6", tickers=tickers)["holdings"]
+    # a table read to its end whose groups make up the portfolio's value, none of them group D: no foreign share was held at the period's end
+    # (the class is the period's average; here foreign exchange-traded funds in group G)
+    table = PICTURE[:PICTURE.index("A.Pay ")].replace("--T.Repo 7.84%", "--T.Repo 7.84%\n---Hisse Senedi.YABANCI 31.31%") + (
+        "C.Kira Sertifikalari\nKIRA ORNEK VARLIK KIRALAMA A.S. 12/05/27 TRDORNK00011 TL 30.0000 0 20,000,000.000 1.0000000 05/06/26 0.0000 0 0.00 1.000000 20,000,000.00 100.00 40.00 40.00\n"
+        "C.Grup Toplam 20,000,000.000 0.00 20,000,000.00 100.00 40.00 40.00\nG.Diger Varliklar\nYBYF\n"
+        "SLV.US ISHARES --/--/-- US46428Q1094 USD 0.0000 0 15,000.000 79.9457756 29/06/26 0.0000 0 0.00 39.435000 30,000,000.00 100.00 60.00 60.00\n"
+        "YBYF Toplam 15,000.000 0.00 30,000,000.00 60.00 60.00 60.00\nG.Grup Toplam 15,000.000 0.00 30,000,000.00 100.00 60.00 60.00\n"
+        "Fon Portfoy Degeri 0.00 50,000,000.00\nIV-FON TOPLAM DEGER TABLOSU\n")
+    t = funds.parse_report(table, code="TS6", tickers=tickers)
+    assert (t["holdings"], t["share_table"], t["assets"]["Hisse Senedi.YABANCI"]) == ([], False, 31.31)
+    for a, b in (("G.Diger Varliklar", "D.Yab.Ser.Piy.Araclari\nD.Grup Toplam 0.000 0.00 0.00 0.00 0.00 0.00\nG.Diger Varliklar"),     # a group D
+                 ("Fon Portfoy Degeri 0.00 50,000,000.00\n", ""),                                                  # the reading stopped before the end
+                 ("C.Grup Toplam 20,000,000.000 0.00 20,000,000.00", "C.Grup Toplam 20,000,000.000 0.00 20,000,000.10")):     # a total misread
+        with pytest.raises(ValueError, match="holds foreign shares"):
+            funds.parse_report(table.replace(a, b), code="TS6", tickers=tickers)
+
+
+def test_a_table_printed_wider_than_its_pages_is_put_back_together():
+    # the table's lines stop after the repo columns; their last columns follow at the end of the file, a line of figures for each
+    left = ("A) HİSSE\nTRYBİRİNCİ SANAYİ 0 AAAAA 0.00 0 100,000.00 19.55 12.10.2026 0.00 0.00\nVE TİCARET A.Ş\n"
+            "TRY İKİNCİ GYO A.Ş. 0 BBBBB 0.00 0 150,000.00 66.83 21.10.2026 0.00 0.00\nGRUP TOPLAMI 250,000.00\nB) DEVLET TAHVİLİ\n"
+            "TRY HAZİNE 0 TRT010128 0.00 0 100,000.00 95.00 21.10.2026 0.00 0.00\nGRUP TOPLAMI 100,000.00\nFON PORTFÖY DEĞERİ : 20,100,000.00\n"
+            "4- FON TOPLAM DEĞERİ TABLOSU\nFON TOPLAM DEĞERİ 20,000,000.00\n5- AY İÇİNDE YAPILAN GİDERLER\nTOPLAM: 42,000.00\n")
+    right = ("TOPL\nAM\nGÜNLÜK BR GRUP GÖR\nDEĞER TOPLAM DEĞER (%) TOPLAM E (%))\n15.43 1,543,000.00 8.30% 7.70% 7.72\n60.90 9,135,000.00 49.20% 45.60% 45.68\n"
+             "10,678,000.00 53.40% 53.40\n8.00 800,000.00 4.00% 4.00% 4.00\n800,000.00 4.00% 4.00\n")
+    strips = SECOND[:SECOND.index("A) HİSSE")] + left + right
+    assert funds.parse_report(strips)["holdings"] == funds.parse_report(SECOND)["holdings"]
+    with pytest.raises(ValueError, match="no share line could be read"):          # the halves do not pair up: left as it is, unread as before
+        funds.parse_report(strips.replace("8.00 800,000.00 4.00% 4.00% 4.00\n", ""))
+    with pytest.raises(ValueError, match="does not agree with itself"):           # paired, a lira share line must agree with itself
+        funds.parse_report(strips.replace("15.43 1,543,000.00 8.30% 7.70% 7.72\n60.90 9,135,000.00 49.20% 45.60% 45.68",
+                                          "60.90 9,135,000.00 49.20% 45.60% 45.68\n15.43 1,543,000.00 8.30% 7.70% 7.72"))

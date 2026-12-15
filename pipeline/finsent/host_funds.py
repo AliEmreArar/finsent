@@ -185,8 +185,8 @@ def reports(settings: Settings, now: datetime) -> dict:
     host.release_lock("feed")
     # 4. the serving database: the months this store holds, fund by fund
     try:
-        load = funds.load_months(settings, _since())
-        out |= {k: load[k] for k in ("months", "replaced", "fund_holdings", "funds", "statuses", "wrote") if k in load}
+        load = funds.load_months(settings, _since(), today=now.date())
+        out |= {k: load[k] for k in ("months", "replaced", "removed", "withdrawn", "fund_holdings", "funds", "statuses", "wrote") if k in load}
         if load.get("kept"):
             out |= {"ok": False, "kept": load["kept"]}
         if load.get("wrote"):

@@ -279,6 +279,102 @@ def test_a_fund_without_a_report_gets_the_newest_months_status(tmp_path, db):
     assert funds.load_months(here)["statuses"] == 0 and not wrote(db)
 
 
+def test_a_report_month_after_this_one_is_taken_out_of_the_serving_tables(tmp_path, db):
+    # an earlier parser stored AB1's November 2026 report as 2027-11 (its file printed "KASIM-2027") and a load wrote that month
+    here = two_machines(tmp_path, db)
+
+    def misdate(month, end):
+        conn = funds.connect(here)
+        conn.execute("UPDATE report SET period = ?, period_end = ? WHERE code = 'AB1'", (month, end))
+        for t in ("holding", "asset"):
+            conn.execute(f"UPDATE {t} SET period = ? WHERE code = 'AB1'", (month,))
+        conn.commit()
+        conn.close()
+
+    misdate("2027-11", "2027-11-30")
+    assert funds.load_months(here, today=date(2027, 12, 1))["replaced"] == {"2027-11": 1}      # what such a load wrote
+    assert db.rows("SELECT period FROM funds WHERE code = 'AB1'") == [("2027-11",)]
+    by_month = "SELECT period, COUNT(*) FROM {} GROUP BY period ORDER BY period"
+    before = {t: db.rows(by_month.format(t)) for t in ("fund_monthly", "fund_holdings", "fund_assets")}
+    assert before["fund_monthly"] == [("2026-10", 2), ("2026-11", 1), ("2027-11", 1)]
+    # a load while the store still holds the month: it is never written, and the serving tables lose it
+    db.statements.clear()
+    out = funds.load_months(here, today=date(2026, 12, 8))
+    assert out["months"] == ["2026-11"] and out["wrote"]
+    assert out["removed"] == {"months": ["2027-11"], "fund_holdings": 4, "fund_assets": 3, "fund_monthly": 1, "funds": ["AB1"]}
+    assert all(p < "2027" for t in before for p, _ in db.rows(by_month.format(t)))
+    assert db.rows("SELECT period, nav, report_status, founder_key, r1m FROM funds WHERE code = 'AB1'") == [(None, None, "read", "ornek", 1.5)]
+    # the file read again: its own month is written like any other
+    misdate("2026-11", "2026-11-30")
+    out = funds.load_months(here, today=date(2026, 12, 8))
+    assert "removed" not in out and out["replaced"] == {"2026-11": 1}
+    assert db.rows("SELECT period, period_end, nav, report_status FROM funds WHERE code = 'AB1'") == [("2026-11", "2026-11-30", 11000000.0, "read")]
+    assert {t: db.rows(by_month.format(t)) for t in before} == {"fund_monthly": [("2026-10", 2), ("2026-11", 2)], "fund_holdings": [("2026-10", 8), ("2026-11", 8)],
+                                                                 "fund_assets": [("2026-10", 6), ("2026-11", 6)]}
+    db.statements.clear()
+    assert not funds.load_months(here, today=date(2026, 12, 8))["wrote"] and not wrote(db)
+    assert funds.this_month(date(2026, 12, 31)) == "2026-12" and len(funds.this_month()) == 7
+
+
+def test_a_month_whose_file_reads_no_more_is_taken_out_of_the_serving_tables(tmp_path, db):
+    # a parser that holds a file to more (a picture report whose foreign shares it cannot read) leaves unread what an earlier one read
+    here = two_machines(tmp_path, db)
+    for idx, code in ((6, "AB4"), (7, "AB5"), (8, "AB6")):     # a month of five funds: losing one, the store still holds the month
+        report(here, idx, code)
+    listed(here, [(6, "AB4"), (7, "AB5"), (8, "AB6")])
+    funds.load_months(here)
+    assert db.rows("SELECT period, report_status FROM funds WHERE code = 'AB1'") == [("2026-11", "read")]
+
+    def unread(idx, code, file=True):
+        conn = funds.connect(here)
+        for t in ("holding", "asset", "report"):
+            conn.execute(f"DELETE FROM {t} WHERE code = ? AND period = '2026-11'", (code,))
+        conn.execute("INSERT OR REPLACE INTO failed (idx, reason, at) VALUES (?, ?, 't')", (idx, f"{code}: ValueError('the report holds foreign shares')"))
+        if file:
+            conn.execute("INSERT OR REPLACE INTO raw (idx, file_name, pdf, fetched_at) VALUES (?, 'r.pdf', x'00', 't')", (idx,))
+        else:
+            conn.execute("DELETE FROM raw WHERE idx = ?", (idx,))
+        conn.commit()
+        conn.close()
+
+    # no file of it in this store (not fetched here): the serving rows are not this store's to judge, they stay
+    unread(4, "AB1", file=False)
+    db.statements.clear()
+    out = funds.load_months(here)
+    assert "withdrawn" not in out and not out["wrote"] and not wrote(db)
+    # the file is here and reads no more: its month is taken out, the fund says why it has no portfolio, its October stays
+    unread(4, "AB1")
+    october = db.rows("SELECT * FROM fund_monthly WHERE period = '2026-10' ORDER BY 1")
+    out = funds.load_months(here)
+    assert out["withdrawn"] == {"2026-11": ["AB1"]} and out["wrote"] and "kept" not in out
+    for t in ("fund_monthly", "fund_holdings", "fund_assets"):
+        assert db.rows(f"SELECT COUNT(*) FROM {t} WHERE code = 'AB1' AND period = '2026-11'") == [(0,)], t
+    assert db.rows("SELECT period, period_end, nav, equity_pct, manager, inception, report_status, founder_key, r1m FROM funds WHERE code = 'AB1'") \
+        == [(None, None, None, None, None, None, "unread", "ornek", 1.5)]
+    assert db.rows("SELECT * FROM fund_monthly WHERE period = '2026-10' ORDER BY 1") == october
+    assert db.rows("SELECT code FROM fund_monthly WHERE period = '2026-11' ORDER BY 1") == [("AB2",), ("AB4",), ("AB5",), ("AB6",)]
+    db.statements.clear()
+    assert not funds.load_months(here)["wrote"] and not wrote(db)
+    # a month the store holds too little of is not its to write, nor to take funds out of
+    for idx, code in ((3, "AB2"), (6, "AB4")):
+        unread(idx, code)
+    out = funds.load_months(here)
+    assert "the local store 2" in out["kept"]["2026-11"] and "withdrawn" not in out and not out["wrote"]
+    assert db.rows("SELECT code FROM fund_monthly WHERE period = '2026-11' ORDER BY 1") == [("AB2",), ("AB4",), ("AB5",), ("AB6",)]
+
+
+def test_the_command_line_load_owes_a_data_version_when_it_wrote(monkeypatch):
+    from finsent import cli
+
+    marks, wrote_now = [], {"wrote": True}
+    monkeypatch.setattr(funds, "load_months", lambda settings, since: dict(wrote_now))
+    monkeypatch.setattr(host, "mark_pending", lambda settings, reason: marks.append(reason))
+    cli.main(["funds-load", "--months"])
+    wrote_now["wrote"] = False
+    cli.main(["funds-load", "--months"])
+    assert marks == ["funds-load"]
+
+
 # --------------------------------------------------------------------------- fetching, custody, the job
 def test_fetching_stops_when_its_time_is_up_and_says_why_it_stopped(tmp_path, monkeypatch):
     s = store_at(tmp_path, "host")

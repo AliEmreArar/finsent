@@ -274,6 +274,7 @@ def main(argv: list[str] | None = None) -> None:
     fo = sub.add_parser("funds-ocr", help="read the stored reports that are pictures of pages with OCR (needs rapidocr-onnxruntime); then run funds-reparse --unread")
     fo.add_argument("--workers", type=int, default=3, help="processes side by side")
     fo.add_argument("--limit", type=int, help="at most this many files in this run")
+    fo.add_argument("--again", type=int, nargs="+", metavar="IDX", help="read these files again although they have an OCR text (after the OCR settings changed)")
     sub.add_parser("funds-custody", help="fetch the period-end custody snapshot of the held stocks that have none")
     fl = sub.add_parser("funds-load", help="(re)load the fund tables of the serving DB from the local store")
     fl.add_argument("--force", action="store_true", help="also when the local store would leave a table clearly smaller than it is (refused by default)")
@@ -326,7 +327,7 @@ def main(argv: list[str] | None = None) -> None:
         elif args.cmd == "funds-recheck":
             out = funds.recheck(settings)
         elif args.cmd == "funds-ocr":
-            out = funds.ocr_scans(settings, workers=args.workers, limit=args.limit)
+            out = funds.ocr_scans(settings, workers=args.workers, limit=args.limit, again=args.again)
         elif args.cmd == "funds-custody":
             out = funds.fill_custody(settings)
         elif args.cmd == "funds-load":
@@ -336,6 +337,9 @@ def main(argv: list[str] | None = None) -> None:
                     out["returns"] = funds.load_returns(settings)
                 if args.months:
                     out["months"] = funds.load_months(settings, args.since or funds.HOST_FROM)
+                if any(part.get("wrote") for part in out.values()):      # as the host's jobs do: the next data version shows it
+                    from . import host
+                    host.mark_pending(settings, "funds-load")
             else:
                 out = funds.load_serving_db(settings, force=args.force)
         else:

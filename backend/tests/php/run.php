@@ -211,6 +211,20 @@ check('fund reports: which month still counts as a current portfolio', function 
     eq([$F::freshFrom(null), $F::freshFrom('2026-13'), $F::freshFrom("2026-10' OR 1=1")], [null, null, null]);   // only a month ever reaches the SQL
 });
 
+check('fund reports: a report month after this one is never the newest month', function () {
+    $F = \FinSent\Controllers\FundController::class;
+    $at = fn(string $d) => new \DateTimeImmutable($d);
+    // one fund's November report stored as "2027-11" (its file printed KASIM-2027): November 2026 stays the newest month ...
+    eq($F::newest(['2026-10', '2026-11', '2027-11', null], $at('2026-12-15T10:00:00+03:00')), '2026-11');
+    // ... so once November's filing window is over the funds with a November report are the current ones, not that fund alone
+    eq($F::freshFrom($F::newest(['2026-11', '2027-11'], $at('2026-12-20T10:00:00+03:00')), $at('2026-12-20')), '2026-11');
+    eq($F::freshFrom('2027-11', $at('2026-12-20')), '2027-10');                               // what the misdated month made of it
+    // the month is Istanbul's: 30 November 22:30 UTC is already December there
+    eq($F::newest(['2026-11', '2026-12'], $at('2026-11-30T22:30:00+00:00')), '2026-12');
+    eq($F::newest(['2026-11', '2026-12'], $at('2026-11-30T20:30:00+00:00')), '2026-11');
+    eq([$F::newest([], $at('2026-12-15')), $F::newest(['2027-01', "2026-10' OR 1=1", '2026-13'], $at('2026-12-15'))], [null, null]);
+});
+
 check('fund holdings: lots of an earlier report are restated in the shares of a later one', function () {
     $F = \FinSent\Controllers\FundController::class;
     // a 1,800% bonus issue between the two reports: 100 lots then are 1,900 lots now, so 1,900 now is "the same"

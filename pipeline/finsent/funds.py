@@ -542,7 +542,15 @@ def read_stored(conn: sqlite3.Connection, idx: int, code: str | None, tickers: s
         parsed = parse_report(text, **hints)
         if code and parsed["code"] != code:
             raise ValueError(f"report is for {parsed['code']}, the listing said {code}")
-        return settle_day(parsed, closes)
+        parsed = settle_day(parsed, closes)
+        # a month's report is of that month: where the print names another day that had passed when it was filed
+        # (``parse_report`` takes the listing's month for a day still to come), only the report's own prices can say it
+        # is of the listing's month; else it is another month's report, or one filed under the wrong month, and unread
+        if hints["period"] and parsed["period"] != hints["period"]:
+            raise ValueError(f"the report prints {parsed['period_end']} and its prices do not say it is of {hints['period']}, the month the listing files it under")
+        if hints["published"] and parsed["period_end"] > hints["published"]:        # no report is of days after it was filed
+            raise ValueError(f"the report is dated {parsed['period_end']}, after it was filed on {hints['published']}")
+        return parsed
 
     text = report_text(conn, idx)
     try:
@@ -585,10 +593,13 @@ def _ocr(job: tuple[int, bytes]) -> tuple[int, str, str | None]:
         return idx, "", repr(e)
 
 
-def ocr_scans(settings: Settings, workers: int = 3, limit: int | None = None) -> dict:
+def ocr_scans(settings: Settings, workers: int = 3, limit: int | None = None, again: list[int] | None = None) -> dict:
     """Read the stored files that are pictures of pages with OCR and keep the text as their fine
     reading (``read_stored`` then parses it like any other). A batch of its own: a file takes from
-    half a minute to a few. Without the OCR library nothing is done and the files stay unread."""
+    half a minute to a few. Without the OCR library nothing is done and the files stay unread.
+
+    ``again``: files read before whose OCR text is made anew (the reading's settings changed since);
+    only files with no text of their own, and an old text stays where the new reading fails."""
     from concurrent.futures import ProcessPoolExecutor
 
     from . import fund_ocr
@@ -597,9 +608,9 @@ def ocr_scans(settings: Settings, workers: int = 3, limit: int | None = None) ->
         return {"skipped": "the OCR library is not installed (pip install rapidocr-onnxruntime)"}
     connect(settings).close()
     with connect(settings, readonly=True) as conn:
-        small = [r[0] for r in conn.execute("""SELECT e.idx FROM extracted e WHERE length(e.body) < 400
-                                                  AND e.idx NOT IN (SELECT idx FROM extracted_fine) ORDER BY e.idx DESC""")]
-        todo = [i for i in small if len(report_text(conn, i).strip()) < SCAN_CHARS][:limit]
+        fresh = "" if again else "AND e.idx NOT IN (SELECT idx FROM extracted_fine)"
+        small = [r[0] for r in conn.execute(f"SELECT e.idx FROM extracted e WHERE length(e.body) < 400 {fresh} ORDER BY e.idx DESC")]
+        todo = [i for i in small if (not again or i in again) and len(report_text(conn, i).strip()) < SCAN_CHARS][:limit]
     done = failed = 0
     t0 = time.time()
 
@@ -613,6 +624,8 @@ def ocr_scans(settings: Settings, workers: int = 3, limit: int | None = None) ->
             if err:
                 failed += 1
                 log.warning("fund report %s: OCR failed: %s", idx, err)
+                if again:
+                    continue                            # the text read before stays
             conn = connect(settings)
             try:                                        # an unreadable file is stored as empty text: not tried again
                 conn.execute("INSERT OR REPLACE INTO extracted_fine (idx, body) VALUES (?,?)", (idx, zlib.compress(text.encode("utf-8"), 6)))
@@ -1522,19 +1535,78 @@ def fund_rows_to_write(mine: list[tuple], have: dict[str, tuple], months: set[st
     return codes, statuses
 
 
-def load_months(settings: Settings, since: str = HOST_FROM) -> dict:
+# the columns of a fund's row that belong to the month of its newest report (its company, status and returns stay)
+DATED_COLS = [c for c in REPORT_COLS if c not in ("founder", "founder_key", "manager", "inception", "report_status")]
+
+
+def this_month(today: date | None = None) -> str:
+    """The month it is in Istanbul (the app's clock), "YYYY-MM": no report can be of a later one."""
+    from zoneinfo import ZoneInfo
+
+    day = today or datetime.now(ZoneInfo("Europe/Istanbul")).date()
+    return f"{day.year}-{day.month:02d}"
+
+
+def drop_future_months(conn, current: str) -> dict:
+    """Take every report month after ``current`` out of the serving tables: its rows in
+    ``fund_monthly``, ``fund_holdings`` and ``fund_assets``, and the report columns of a fund
+    whose newest report it was (``DATED_COLS``; the fund's newest real report is written again by
+    the load). Such a month is a misdated report an earlier parser let through (one fund's
+    November 2026 file printed "KASIM-2027"); no store holds it once its file is read again, and
+    an additive load, which writes only what the store holds, would never take it away. Nothing is
+    committed here. Returns what was found: {} when nothing."""
+    tables = ("fund_holdings", "fund_assets", "fund_monthly")
+    found = {t: _fetch(conn, f"SELECT period, COUNT(*) FROM {t} WHERE period > %s GROUP BY period", [current]) for t in tables}
+    funds_there = [row[0] for row in _fetch(conn, "SELECT code FROM funds WHERE period > %s ORDER BY code", [current])]
+    if not funds_there and not any(found.values()):
+        return {}
+    with conn.cursor() as cur:
+        for t in tables:
+            cur.execute(f"DELETE FROM {t} WHERE period > %s", [current])
+        cur.execute(f"UPDATE funds SET {', '.join(f'{c} = NULL' for c in DATED_COLS)} WHERE period > %s", [current])
+    return {"months": sorted({row[0] for rows in found.values() for row in rows}), **{t: int(sum(row[1] for row in rows)) for t, rows in found.items()},
+            "funds": funds_there}
+
+
+def drop_unread(conn, units: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Take out of the serving tables the (fund, month) units, ``{month: funds}``, whose file the
+    local store holds and leaves unread, and of which it holds no other report: what an earlier,
+    laxer parser took from such a file (a report read from pictures without the foreign shares of
+    its group D) is not shown on as the fund's portfolio. A fund whose newest report that month's
+    was keeps only the columns that do not come from a report (its company from its name, its
+    returns) and says ``unread``, as a full rebuild from the same store leaves it; its earlier
+    months stay. Nothing is committed here. Returns what was taken out."""
+    out: dict[str, list[str]] = {}
+    with conn.cursor() as cur:
+        for month, codes in sorted(units.items()):
+            for i in range(0, len(codes), CODES_PER_STATEMENT):
+                chunk = codes[i:i + CODES_PER_STATEMENT]
+                for t in ("fund_holdings", "fund_assets", "fund_monthly"):
+                    cur.execute(f"DELETE FROM {t} WHERE period = %s AND code IN ({_in(len(chunk))})", [month, *chunk])
+                cur.execute(f"UPDATE funds SET {', '.join(f'{c} = NULL' for c in (*DATED_COLS, 'manager', 'inception'))}, report_status = 'unread' "
+                            f"WHERE period = %s AND code IN ({_in(len(chunk))})", [month, *chunk])
+            out[month] = sorted(codes)
+    return out
+
+
+def load_months(settings: Settings, since: str = HOST_FROM, today: date | None = None) -> dict:
     """The report months from ``since`` on that the local store holds, into the serving tables:
     each (fund, month) replaced as one unit, a month to a transaction, opened after everything was
     computed and compared. Months before ``since``, funds the store has no report of and the
     returns columns are not touched; a unit that reads the same as the serving rows is not written
-    again. What the store may not replace is left and named under ``kept`` (``months_to_write``)."""
+    again. What the store may not replace is left and named under ``kept`` (``months_to_write``).
+    A month after this one (``today``'s, in Istanbul) is never written, and the serving tables lose
+    any they hold (``drop_future_months``: under ``removed``). A fund's month whose file this store
+    holds and now leaves unread, with no report of it, loses its serving rows too (``drop_unread``:
+    under ``withdrawn``), unless the month is one this store may not write."""
     from . import mysql_sink
 
     data = look_through(settings)
     frames = serving_frames(data)
     newest = (data.get("status") or {}).get("period")           # the month the statuses speak about: the newest one with a listing
+    current = this_month(today)
     monthly = frames["fund_monthly"]
-    monthly = monthly[monthly["period"].fillna("") >= since]
+    monthly = monthly[(monthly["period"].fillna("") >= since) & (monthly["period"].fillna("") <= current)]
     months = sorted(set(monthly["period"]))
     out: dict = {"months": months, "fund_monthly": 0, "fund_holdings": 0, "fund_assets": 0, "funds": 0, "statuses": 0, "wrote": False}
     if not months:
@@ -1542,14 +1614,27 @@ def load_months(settings: Settings, since: str = HOST_FROM) -> dict:
     tables = {"fund_monthly": MONTHLY_COLS, "fund_holdings": HOLDING_COLS, "fund_assets": TABLE_COLS["fund_assets"]}
     part = {"fund_monthly": monthly, **{t: frames[t][frames[t]["period"].isin(months)] for t in ("fund_holdings", "fund_assets")}}
     mine = month_units(*(_rows(part[t], cols) for t, cols in tables.items()))
+    with connect(settings, readonly=True) as store:     # the funds whose file of a month came and reads no more (or never did)
+        unread = {month: sorted(code for code, why in (report_status(store, month) or {}).items() if why == "unread") for month in months}
     fund_cols = ["code", "name", *REPORT_COLS]
     look = frames["funds"]
     with mysql_sink.connect(settings) as conn:
+        removed = drop_future_months(conn, current)    # committed with the reads below: what follows sees the tables without it
+        if removed:
+            out["removed"] = removed
+            log.warning("fund report months after %s taken out of the serving tables: %s", current, removed)
         there = [_fetch(conn, f"SELECT {', '.join(cols)} FROM {t} WHERE period IN ({_in(len(months))})", months) for t, cols in tables.items()]
         have_funds = {row[0]: row for row in _fetch(conn, f"SELECT {', '.join(fund_cols)} FROM funds")}
         conn.commit()                              # the reads end here; each month below is a transaction of its own
         have = month_units(*there)
         write, kept, counts = months_to_write(mine, have)
+        withdrawn = {month: [code for code in unread[month] if (code, month) in have and (code, month) not in mine]
+                     for month in months if month not in kept}
+        withdrawn = {month: codes for month, codes in withdrawn.items() if codes}
+        if withdrawn:
+            out["withdrawn"] = drop_unread(conn, withdrawn)
+            conn.commit()
+            log.warning("fund months whose files read no more taken out of the serving tables: %s", out["withdrawn"])
         codes, statuses = fund_rows_to_write(_rows(look, fund_cols), have_funds, set(months) - set(kept), set(kept), newest, since)
         rows = look[look["code"].isin(set(codes))][fund_cols].copy()
         rows["name"] = [have_funds[c][1] if c in have_funds else n for c, n in zip(rows["code"], rows["name"])]     # the name is the returns table's
@@ -1572,7 +1657,7 @@ def load_months(settings: Settings, since: str = HOST_FROM) -> dict:
             names = pd.DataFrame({"code": codes, "name": [have_funds[c][1] for c in codes], "report_status": status}, dtype="object")
             out["statuses"] += mysql_sink.upsert(conn, "funds", names, ["code", "name", "report_status"])
     out |= {"replaced": {m: len(c) for m, c in write.items()}, **counts}
-    out["wrote"] = bool(out["fund_monthly"] or out["funds"] or out["statuses"])
+    out["wrote"] = bool(out["fund_monthly"] or out["funds"] or out["statuses"] or out.get("removed") or out.get("withdrawn"))
     if kept:
         out["kept"] = kept
         log.warning("fund months left as they are: %s", kept)

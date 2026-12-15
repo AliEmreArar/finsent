@@ -229,7 +229,9 @@ def _hint_period(period: str | None, why: str) -> dict:
 
 def _title_period(title: str, hints: dict, why: str) -> dict:
     """The reporting period from a report's (folded) title: its two dates when it prints them, else
-    its month and year, else the listing's month.
+    its month and year, else the listing's month. A month that had not ended by the day the report
+    was filed is a misprint ("KASIM-2027" on a November 2026 report filed in December 2026) and
+    counts as no month.
 
     A report KAP lists as a weekly one may print no dates: a month only ("Ağustos-2026"), a month
     the print has garbled ("A-2026"), or a week number. Its prices then are those of the listed
@@ -251,13 +253,15 @@ def _title_period(title: str, hints: dict, why: str) -> dict:
         return _range_period(date(year - (first > last), first, int(m.group(1))), date(year, last, int(m.group(3))))
     weekly = "HAFTA" in title
     friday = date.fromisoformat(hints["week_end"]) if hints.get("week_end") else None
+    filed = date.fromisoformat(hints["published"][:10]) if hints.get("published") else None
     m = re.search(rf"\b({_MONTH_RE})\b[ .-]*(20\d{{2}})\b", title)
     month = _month_period(int(m.group(2)), _MONTH[m.group(1)]) if m else None
+    if month and filed and date.fromisoformat(month["period_end"]) > filed:
+        month = None                                    # a month still to come when the file was filed: its year (or month) is a misprint
     if friday is None:
         if month:                                       # "... EKİM 2026 HAFTALIK ...": a weekly report the listing has no week for
             return {**month, **({"period_kind": "week"} if weekly else {})}
         return _hint_period(None if weekly else hints.get("period"), why)
-    filed = date.fromisoformat(hints["published"][:10]) if hints.get("published") else None
     month_end = date.fromisoformat(month["period_end"]) if month else None
     titled = month_end is not None and (filed is None or month_end < filed)
     days = [friday] + ([month_end] if titled else [])
@@ -376,30 +380,53 @@ def parse_report(text: str, code: str | None = None, period: str | None = None, 
     folded = [fold(ln) for ln in lines]
     hints = {"code": code, "period": period, "week_end": week_end, "tickers": tickers, "isins": isins, "published": published}
     top = folded[:4]
+    done = lambda out: _checked(_dated(out, hints))  # noqa: E731
     if "YATIRIM FONLARI PORTFOY DAGILIM RAPORU" in top:
-        return _checked(_third_layout(code, lines, folded))
+        return done(_third_layout(code, lines, folded))
     if any(_FOURTH_TITLE.search(ln) for ln in folded[:6]):                 # after a company line and a fund name that may wrap
-        return _checked(_fourth_layout(hints, lines, folded))
+        return done(_fourth_layout(hints, lines, folded))
     # The report starts with the block that introduces the fund. A few files open with another
     # page (transaction lists), so the block is looked for instead of assumed.
     for k, ln in enumerate(folded[:-1]):
-        if not re.match(r"^(?:I|1)\s*-\s*FONU\s?TANITICI\s?BILGILER", ln):
+        # one company stamps its pages "Kurum İçi Sınırsız Kullanım / Kişisel Veri Değil" at the height of
+        # this heading, and the two come out letter by letter ("I-FONU TANITKICurI uBmİL İGçi ..."): the label after it tells the layout
+        if not re.match(r"^(?:I|1)\s*-\s*FONU\s?TANIT", ln):
             continue
         label = folded[k + 1]
         if re.match(r"^A-\)\s*FONUN ADI", label) and k >= 2:
             if not any(":" in ln for ln in lines[k:k + 9]):     # not one colon after the labels: the page was read from a picture
-                return _checked(_custodian_picture(hints, lines[k - 2:]))
-            return _checked(_custodian_layout(hints, lines[k - 2:], folded[k - 2:], folded[k - 3] if k >= 3 else ""))
+                return done(_custodian_picture(hints, lines[k - 2:]))
+            return done(_custodian_layout(hints, lines[k - 2:], folded[k - 2:], folded[k - 3] if k >= 3 else ""))
         if re.match(r"^A\.\s*FONUN ADI", label):
             if any("YATIRIM FONLARI PORTFOY DAGILIM RAPORU" in t for t in folded[max(0, k - 3):k]):
-                return _checked(_third_layout(code, lines[max(0, k - 2):], folded[max(0, k - 2):]))
-            return _checked(_second_layout(hints, folded[k - 1] if k else "", lines[k:], folded[k:]))
+                return done(_third_layout(code, lines[max(0, k - 2):], folded[max(0, k - 2):]))
+            return done(_second_layout(hints, folded[k - 1] if k else "", lines[k:], folded[k:]))
         if re.match(r"^A - FONUN ADI", label):
-            return _checked(_fifth_layout(hints, " ".join(folded[max(0, k - 2):k]), lines[k:], folded[k:]))
+            return done(_fifth_layout(hints, " ".join(folded[max(0, k - 2):k]), lines[k:], folded[k:]))
         if re.match(r"^A-\s?FONUN\s?ADI", label):
-            return _checked(_picture_layout(hints, lines[max(0, k - 4):k], lines[k:]))
+            return done(_picture_layout(hints, lines[max(0, k - 4):k], lines[k:]))
         break
     raise ValueError(f"not a known report layout; first line: {lines[0][:40]!r}")
+
+
+def _dated(out: dict, hints: dict) -> dict:
+    """A report KAP lists as a month's report should be of that month; the print and the listing
+    can disagree. A printed day after the filing cannot be right (a year one off: "KASIM-2027" on a
+    November 2026 report filed in December 2026), and the listing's month is taken. A printed day
+    that had passed when the file was filed may be right: filers do list a report under another
+    month (one fund filed the same November report under no month, then November, then October).
+    The print then stands, with the listing's month a ``candidate`` beside it for the report's own
+    prices to settle (``funds.settle_day``); unless they pick the listing's month, the file is
+    another month's report or a filing under the wrong month, nothing says which, and
+    ``funds.read_stored`` leaves it unread."""
+    listed = hints.get("period")
+    if not listed or hints.get("week_end") or out.get("period") == listed:
+        return out
+    month = _hint_period(listed, f"the listing's month is no month: {listed!r}")
+    printed, filed = out.get("period_end"), (hints.get("published") or "")[:10]
+    if printed and (not filed or printed <= filed):
+        return {**out, "candidates": [printed, month["period_end"]]}
+    return {**out, **month}
 
 
 def _checked(out: dict) -> dict:
@@ -470,14 +497,15 @@ def _custodian_row(tokens: list[str], num, dec: str) -> dict | None:
 def _unglue(token: str, dec: str) -> tuple[str, ...]:
     """Columns printed without a gap between them: the purchase price and its date
     ("368,09210528/09/26"), the nominal and the price ("1.055,00107,238218"), the unit value and
-    the total ("60,900000145.855,50"), the total and the percentage after it ("289.232.210,37100,00")."""
+    the total ("60,900000145.855,50"), the total and the percentages after it ("289.232.210,37100,00",
+    "273.980.794,38100,0086,57": a percentage has two decimals, so each one is cut off in turn)."""
     d, n = re.escape(dec), r"-?\d[\d.,]*"
-    for pattern in (rf"^({n}{d}\d{{6}})(\d{{2}}/\d{{2}}/\d{{2,4}})$", rf"^({n}{d}\d{{2}})(\d[\d.,]*{d}\d{{6}})$", rf"^({n}{d}\d{{6}})({n}{d}\d{{2}})$",
-                    rf"^({n}{d}\d{{2}})(\d{{1,3}}{d}\d{{2}})$"):
+    for pattern in (rf"^({n}{d}\d{{6}})(\d{{2}}/\d{{2}}/\d{{2,4}})$", rf"^({n}{d}\d{{2}})(\d[\d.,]*{d}\d{{6}})$", rf"^({n}{d}\d{{6}})({n}{d}\d{{2}})$"):
         m = re.match(pattern, token)
         if m:
             return m.groups()
-    return (token,)
+    m = re.match(rf"^({n}{d}\d{{2}})(\d{{1,3}}{d}\d{{2}})$", token)
+    return (*_unglue(m.group(1), dec), m.group(2)) if m else (token,)
 
 
 def _custodian_layout(hints: dict, lines: list[str], folded_lines: list[str], above: str = "") -> dict:
@@ -554,14 +582,23 @@ def _custodian_layout(hints: dict, lines: list[str], folded_lines: list[str], ab
         m = re.match(r"^([A-Z][A-Z0-9]{2,5})" if group == "tr" else r"^([A-Z0-9][A-Z0-9/.]{0,8}(?: [A-Z]{2})?)(?: |$)", text)
         return m.group(1) if m else None
 
+    def fund_code(text: str) -> str | None:
+        """The code a foreign fund's cell opens with, before its name: "VGK - VANGUARD FTSE EUROPE ETF"."""
+        m = re.match(r"^([A-Z][A-Z0-9]{1,5}) - \S", text) if group == "foreign" else None
+        return m.group(1) if m else None
+
     short = False                                       # inside a section of short sales or borrowed shares
     waiting, above = None, ""                           # a symbol printed with its currency above its numbers; the line before this one
+    alone = None                                        # "" after a line that opens with a row's currency, then the ticker if one follows on a line of its own
+    shares = (0.0, 0.0, True, 0)                        # a picture's group: its lines' shares of the portfolio and of the fund's value (all printed?), its lines
     out["share_table"] = False
-    for ln, ln_f in zip(lines, folded_lines):
+    below = None                                        # the line a row above took its symbol from
+    for k, (ln, ln_f) in enumerate(zip(lines, folded_lines)):
         if ln_f in ("HISSE TURK", "HISSE YABANCI"):
             out["share_table"] = out["share_table"] or not short
             # shares sold short and shares borrowed for it are listed in sections of their own: not holdings, left out
             group, last, subtotal, lots, waiting, above = (None if short else "tr" if ln_f.endswith("TURK") else "foreign"), None, 0.0, 0.0, None, ""
+            alone, shares = None, (0.0, 0.0, True, 0)   # the lines' shares of the portfolio and of the fund's value, whether each printed the latter, how many
             continue
         if group is None:
             if re.match(r"^(?:FON PORTFOY DEGERI\s+-?[\d.,]+|IV\s*-\s*FON TOPLAM DEGERI)", ln_f):
@@ -575,6 +612,11 @@ def _custodian_layout(hints: dict, lines: list[str], folded_lines: list[str], ab
                 for what, read in (("share (nominal)", lots), ("share", subtotal)):
                     if not any(abs(read - v) <= 0.01 * rows + 0.01 for v in stated):
                         raise ValueError(f"the {what} lines read add up to {read:,.2f}, the report's total line gives {', '.join(f'{v:,.2f}' for v in stated[:2])}")
+                # and so must the shares of the portfolio and of the fund's value ("<lots> <value> 100,00 <FPD %> <FTD %>"), each line's to its rounding
+                if len(stated) == 5:
+                    for what, read, printed in (("portfolio", shares[0], stated[3]), ("fund's value", shares[1] if shares[2] else None, stated[4])):
+                        if read is not None and abs(read - printed) > 0.005 * shares[3] + 0.01:
+                            raise ValueError(f"the share lines' shares of the {what} add up to {read:.2f}%, the report's total line gives {printed:.2f}%")
             elif not any(abs(subtotal - v) <= max(1.0, 0.005 * abs(v)) for v in stated):     # a gap can cut the nominal before it in two
                 _add_up(subtotal, stated[1] if len(stated) >= 2 else None, "share")
             group, last = None, None
@@ -592,29 +634,49 @@ def _custodian_layout(hints: dict, lines: list[str], folded_lines: list[str], ab
             at = next((i for i, t in enumerate(tokens[:4]) if t in _CURRENCY), None)
             if at and symbol_like(" ".join(tokens[:at])):
                 waiting = " ".join(tokens[:at])
-            above = ln
+            if at == 0:
+                alone = ""
+            elif alone is not None and group == "tr" and len(tokens) == 1 and tokens[0] in (hints.get("tickers") or ()):
+                alone = None if alone else tokens[0]    # a known ticker only (a wrapped name may leave "GYO" alone); a second one: not clear which
+            above = ln if k != below else ""
             continue
         if picture and row["value"] < 0 < row["nominal"] and _lots_agree(-row["nominal"], row["unit"], row["value"]):
             row["nominal"] = -row["nominal"]            # the minus of a lot being sold, lost in the reading: the line's own value has it
+        if picture:                                     # a share of the portfolio or of the fund's value has its line's sign (both wholes are positive): a lost minus too
+            for key in ("pct_portfolio", "pct_total"):
+                if row[key] is not None and row[key] * row["value"] < 0:
+                    row[key] = -row[key]
         rows, subtotal, lots, last = rows + 1, subtotal + row["value"], lots + row["nominal"], None
+        shares = (shares[0] + (row["pct_portfolio"] or 0.0), shares[1] + (row["pct_total"] or 0.0), shares[2] and row["pct_total"] is not None, shares[3] + 1)
         if group == "tr" and not _lots_agree(row["nominal"], row["unit"], row["value"]) and not _lost_digits(row["value"] / row["nominal"], row["unit"]):
             raise ValueError(f"a share line does not agree with itself: {ln[:60]!r}")
         # the currency follows the symbol; the last one counts ("NOK US USD NOKIA OYJ": the first is a ticker)
         cur = next((i for i in range(min(5, row["name_end"]) - 1, -1, -1) if tokens[i] in _CURRENCY), None)
+        named = fund_code(ln) if cur is None else None  # "VGK - VANGUARD FTSE EUROPE ETF USD VANGUARD GROUP ...": the name runs past the first words
+        if named:
+            cur = next((i for i in range(row["name_end"]) if tokens[i] in _CURRENCY), None)
         if cur:
-            printed, label = " ".join(tokens[:cur]), tokens[cur + 1:row["name_end"]]
-        elif cur == 0 and (up := leading_symbol(above)):   # "FORTUM FH" / "EUR FORTUM OYJ ... 18,286.00 ...": the symbol slipped a line up
-            printed, label = up, tokens[1:row["name_end"]]
+            printed, label = named or " ".join(tokens[:cur]), tokens[cur + 1:row["name_end"]]
+        elif cur == 0 and not _ISIN.search(above) and (up := leading_symbol(above)):   # "FORTUM FH" / "EUR FORTUM OYJ ... 18,286.00 ...": the symbol slipped a line up
+            printed, label = up, tokens[1:row["name_end"]]                          # (a line with an ISIN is the issuer of the row above)
+        elif cur == 0 and k + 1 < len(lines) and (code := fund_code(lines[k + 1])) and _custodian_row(lines[k + 1].split(), num, dec) is None:
+            printed, label, below = code, tokens[1:row["name_end"]], k + 1          # "USD iShares 102,00 ..." / "IGV - İSHARES EXPANDED TECH-": the fund's cell below its numbers
         elif waiting:                                   # "OYLUM TL O" ... "1.500.000,00 ...": symbol and currency a few lines up
             printed, label = waiting, tokens[:row["name_end"]]
         elif cur is None and row["name_end"] >= 1 and above.split()[:1] and above.split()[0] in _CURRENCY and symbol_like(tokens[0]):
             printed, label = tokens[0], tokens[1:row["name_end"]]             # "TL PETKİM" / "PETKM PETROKİM 12.415,00 ...": only the currency did
+        elif row["name_end"] == 0 and alone:           # "TL HEKTAŞ" / "HEKTS" / "TİCARET TRAHEKTS91E4" / "1,93 3,388515 ...": the ticker came out on a line of its own
+            printed, label = alone, []
         else:
             orphans += bool(row["value"])               # a line worth nothing (a lapsed right) is no loss
             continue
-        waiting, above = None, ""
+        waiting, above, alone = None, "", None
         symbol = _stock(printed) if group == "tr" else _foreign_symbol(printed)
         if not symbol:
+            # a text print lists fund units ("ZPLIB.F") and certificates ("ALTIN.S1") here: counted in the group's total, no
+            # holding. Read from a picture, every line must be a share with a ticker: a misread one ("AL TIN") is no proof
+            if picture:
+                raise ValueError(f"a share line opens with {printed[:16]!r}: no ticker in it")
             continue
         isin = next((t for t in label if _ISIN.fullmatch(t)), "")
         total = row["pct_total"] if row["pct_total"] is not None else (row["value"] / out["nav"] * 100.0 if out["nav"] else row["pct_portfolio"])
@@ -658,6 +720,35 @@ def _picture_number(token: str) -> str:
     return f"{m.group(1)}{re.sub(r'[.,]', '', whole)},{m.group(3)}{m.group(4) or ''}"
 
 
+_FIRST_LABELS = "".join(_seen(lab) for lab in _PRINTED_LABELS[:7])      # "A-)Fonun Adı" to "G-)Fonun Süresi" as a picture reading gives them
+
+
+def _first_block_apart(lines: list[str]) -> list[str]:
+    """The first block of the layout read from a picture where it came out as one line. Some
+    prints draw no rulings between its lines, so the block is one row of the page's table and the
+    reading gives its labels first, A-) to G-), then their values in the same order: "A-)Fonun Adı
+    B-)Kurucunun Ünvanı ... G-)Fonun Süresi TST ÖRNEK FONU ÖRNEK PORTFÖY YÖNETİMİ A.Ş. ÖRNEK
+    PORTFÖY YÖNETİMİ A.Ş. 10.000.000,00 4.000.000,000 08 Nisan 2025 Süresizdir.". The fund's total
+    value and its units are the amount and the three-decimal count that follow each other there;
+    they are put back on lines of their own. Where the name ends and the company begins the line
+    does not say: the name is then the title's (the layout prints the two alike), and the company
+    is not taken from a picture anyway."""
+    for i, ln in enumerate(lines):
+        if not _seen(ln).startswith(_FIRST_LABELS):
+            continue
+        taken, pos = len(_FIRST_LABELS), 0
+        while taken and pos < len(ln):
+            taken -= not ln[pos].isspace()
+            pos += 1
+        values = ln[pos:].split()
+        at = next((j for j in range(len(values) - 1)
+                   if re.fullmatch(r"-?\d[\d.,]*[.,]\d{2}", values[j]) and re.fullmatch(r"\d[\d.,]*[.,]\d{3}", values[j + 1])), None)
+        if at is None:
+            return lines
+        return [*lines[:i], f"{_PRINTED_LABELS[3]} {values[at]}", f"{_PRINTED_LABELS[4]} {values[at + 1]}", *lines[i + 1:]]
+    return lines
+
+
 def _custodian_picture(hints: dict, lines: list[str]) -> dict:
     """The custodian's layout read from pictures of its pages. The reading drops the colon after
     every label, misreads a letter here and there ("Sayısl", "0-)Yatırım Fonu") and may give a
@@ -668,6 +759,7 @@ def _custodian_picture(hints: dict, lines: list[str]) -> dict:
     to the group's total in value and in lots to the kuruş (the reader does this for ``picture``),
     and every BIST share must be a ticker the caller knows. The period's return is kept only when
     the two unit prices give it."""
+    lines = _first_block_apart(lines)
     table = next((i for i, ln in enumerate(lines) if re.match(r"^I{2,3}-FONPORTFOYDEGERITABIOSU", _seen(ln))), len(lines))
     labels = [(_seen(lab), lab) for lab in _PRINTED_LABELS]
     assets = {_seen(a): a for a in _PRINTED_ASSETS}
@@ -721,11 +813,16 @@ def _english_row(tokens: list[str], bare: bool = False) -> dict | None:
     the last one printed without its sign) or two (group, total). A percentage that rounds to
     0.00 is left blank by some prints: a small lot then ends with one percentage, or (``bare``:
     accepted only where the caller knows it is inside a share group) with the value alone. A
-    percentage that is not printed is returned as None."""
+    percentage that is not printed is returned as None.
+
+    A nominal run into the purchase price before the date is cut on the way ("64.001,436.00
+    12.02.2026": the nominal has two decimals, a price does not open with a 0). An amount whose
+    first digits the print set apart is ``_unspaced``'s to put back, before this."""
     glued = re.compile(r"^(-?[\d,]*\.?\d+)(\d{2}[./]\d{2}[./]\d{4})$")       # "11.1830/10/2026": the price ran into the date
+    nominal_price = re.compile(r"^(-?\d{1,3}(?:,\d{3})*\.\d{2})([1-9]\d{0,2}(?:,\d{3})*\.\d+)$")
     split: list[str] = []
-    for t in tokens:
-        m = glued.match(t)
+    for k, t in enumerate(tokens):
+        m = glued.match(t) or (nominal_price.match(t) if k + 1 < len(tokens) and _DATE.fullmatch(tokens[k + 1]) else None)
         split.extend(m.groups() if m else (t,))
     tokens = split
     n = len(tokens)
@@ -750,6 +847,28 @@ def _english_row(tokens: list[str], bare: bool = False) -> dict | None:
     else:
         return None
     return {"start": start, "nominal": en_number(tokens[start]), "value": value, "pct_portfolio": portfolio, "pct_total": total}
+
+
+def _unspaced(tokens: list[str]) -> list[str]:
+    """One print of the second layout (English number format) lays a run of blanks over its unit value
+    column and the head of the total value after it, so both come out a character at a time:
+    "5 9 . 4 5 1 ,783,500.00" is 59.45 and 1,783,500.00, "# # # # # # # 1 1 ,737,192.98" a unit
+    value too wide for its column and 11,737,192.98. The unit value has two decimals: the digits
+    after them open the total."""
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        j = i
+        while j < len(tokens) and re.fullmatch(r"[\d.,#-]", tokens[j]):
+            j += 1
+        m = re.fullmatch(r"(-?\d[\d,]*\.\d{2}|#+)(-?\d{1,3})", "".join(tokens[i:j])) if j - i >= 2 and j < len(tokens) else None
+        if m and re.fullmatch(r"-?\d{1,3}(?:,\d{3})*\.\d{2}", m.group(2) + tokens[j]):
+            out += [m.group(1), m.group(2) + tokens[j]]
+            i = j + 1
+        else:
+            out += tokens[i:max(j, i + 1)]
+            i = max(j, i + 1)
+    return out
 
 
 def _compact_row(tokens: list[str]) -> dict | None:
@@ -781,6 +900,50 @@ def _is_turkish(amount: str | None) -> bool:
 
 
 # --------------------------------------------------------------------------- 2. the second layout
+def _two_strips(lines: list[str], folded_lines: list[str], num) -> tuple[list[str], list[str]]:
+    """One print of this layout is wider than its pages: the portfolio table's lines stop after the
+    repo columns ("... 19.11.2026 0.00 0.00") and its last columns (unit value, total value, the
+    percentages) follow at the end of the file under "GÜNLÜK BR DEĞER ...", as lines of figures
+    alone: one for each line of the table and for each group total, in the same order. Such a table
+    is put back together line by line. It is left as it is unless the two halves pair up exactly;
+    a share line in lira must then agree with itself (its lots times its unit value is its value)."""
+    first = next((i for i, ln in enumerate(folded_lines) if re.match(r"^3\s*-\s*FON PORTFOY DEGERI TABLOSU", ln)), None)
+    last = next((i for i, ln in enumerate(folded_lines) if re.match(r"^4\s*-\s*FON TOPLAM DEGERI TABLOSU", ln)), None)
+    head = next((i for i, ln in enumerate(folded_lines) if ln.startswith("GUNLUK BR")), None)
+    if first is None or last is None or head is None or not first < last < head:
+        return lines, folded_lines
+    figures = [j for j in range(head + 1, len(lines)) if all(re.fullmatch(r"-?[\d.,]*\d%?", t) for t in lines[j].split())]
+    left: list[tuple[int, str | None]] = []             # a line of the table and its section; a group total has none
+    section = ""
+    for i in range(first + 1, last):
+        sec = re.match(r"^[A-Z]\)\s*(.+)$", folded_lines[i])
+        if sec:
+            section = sec.group(1)
+        elif re.match(r"^(?:GRUP )?TOPLAM[I:]?(?: |$)", folded_lines[i]):
+            left.append((i, None))
+        elif lines[i].startswith(_CURRENCY) and _DATE.search(lines[i]):
+            left.append((i, section))
+    if not left or len(left) != len(figures) or any("%" in lines[i] for i, _ in left):
+        return lines, folded_lines
+    joined = list(lines)
+    for (i, section), j in zip(left, figures):
+        right = lines[j].split()
+        if (section is None) != (len(right) == 3):      # a total: its value and two percentages; a line: its unit value first
+            return lines, folded_lines
+        if section and "HISSE" in section and "YABANCI" not in section and lines[i].startswith(("TL", "TRY")):
+            tokens = lines[i].split()
+            d = next((k for k, t in enumerate(tokens) if _DATE.fullmatch(t)), 0)
+            nominal, unit, value = (num(tokens[d - 2]) if d >= 2 else None), num(right[0]), num(right[1])
+            if nominal is None or unit is None or value is None:
+                return lines, folded_lines
+            if not _lots_agree(nominal, unit, value):
+                raise ValueError(f"a share line does not agree with itself: {lines[i][:40]!r} and {lines[j]!r}")
+        joined[i] = f"{lines[i]} {lines[j]}"
+    drop = set(figures)
+    joined = [ln for k, ln in enumerate(joined) if k not in drop]
+    return joined, [fold(ln) for ln in joined]
+
+
 def _second_layout(hints: dict, title: str, lines: list[str], folded_lines: list[str]) -> dict:
     """``lines`` start at "1- FONU TANITICI BİLGİLER"; ``title`` is the (folded) line before it."""
     raw, folded = "\n".join(lines), "\n".join(folded_lines)
@@ -829,6 +992,7 @@ def _second_layout(hints: dict, title: str, lines: list[str], folded_lines: list
                 assets[mm.group(1).strip()] = v
     out["assets"] = assets
 
+    lines, folded_lines = _two_strips(lines, folded_lines, num)
     held: dict[tuple[str, str], dict] = {}
     group, rows, subtotal = None, 0, 0.0
     out["share_table"] = False                          # a share section with a total line: one that holds something
@@ -846,9 +1010,7 @@ def _second_layout(hints: dict, title: str, lines: list[str], folded_lines: list
             _add_up(subtotal, stated[1] if len(stated) >= 2 else None, "share")
             group = None
             continue
-        tokens = ln.split()
-        if turkish:
-            tokens = _to_english(tokens)
+        tokens = _to_english(ln.split()) if turkish else _unspaced(ln.split())
         cur = next((c for c in _CURRENCY if tokens and tokens[0].startswith(c)), None)       # "TRY AKBANK" and "TRYAKBANK"
         row = _english_row(tokens) if cur else None
         if row is None:
@@ -964,7 +1126,10 @@ def _third_layout(code: str | None, lines: list[str], folded_lines: list[str]) -
 # --------------------------------------------------------------------------- 4. the fourth layout
 # "26.10.2026 - 30.10.2026PORTFÖY DAĞILIM RAPORUDUR." for a week or a month, "AĞUSTOS 2026 AYLIK RAPORUDUR." for a month
 _FOURTH_TITLE = re.compile(rf"^(?:\d{{2}}[./]\d{{2}}[./]\d{{4}}\s*-\s*\d{{2}}[./]\d{{2}}[./]\d{{4}}\s*PORTFOY DAGILIM|(?:{_MONTH_RE}) 20\d{{2}} AYLIK) RAPORUDUR")
-_ROW_4 = re.compile(r"^(?P<sym>[A-Z][A-Z0-9]{2,5})\s+(?P<isin>[A-Z]{2}[A-Z0-9]{9}\d)\s+(?P<name>.+?)\s+(?P<nom>-?[\d,]+\.\d{2})\s+(?P<val>-?[\d,]+\.\d{2})\s+(?P<pct>-?\d+\.\d+)$")
+_ROW_4_TAIL = r"\s+(?P<isin>[A-Z]{2}[A-Z0-9]{9}\d)\s+(?P<name>.+?)\s+(?P<nom>-?[\d,]+\.\d{2})\s+(?P<val>-?[\d,]+\.\d{2})\s+(?P<pct>-?\d+\.\d+)$"
+_ROW_4 = re.compile(r"^(?P<sym>[A-Z][A-Z0-9]{2,5})" + _ROW_4_TAIL)
+# a foreign share is listed by its own market's symbol: "MU", "V US", "AAPL.O", "LITE.OQ", "IFXGN.DE", "MOGa.N"
+_ROW_4_FOREIGN = re.compile(r"^(?P<sym>[A-Z0-9][A-Za-z0-9]{0,5}(?:\.[A-Z]{1,3}| [A-Z]{2})?)" + _ROW_4_TAIL)
 
 
 def _fourth_layout(hints: dict, lines: list[str], folded_lines: list[str]) -> dict:
@@ -1006,17 +1171,23 @@ def _fourth_layout(hints: dict, lines: list[str], folded_lines: list[str]) -> di
     out["assets"] = assets
 
     held: dict[tuple[str, str], dict] = {}
-    group, rows = None, 0
+    group, rows, subtotal = None, 0, 0.0
     for ln, ln_f in zip(lines, folded_lines):
         sec = re.match(r"^[A-Z]\)\s*(.+)$", ln_f)
         if sec:
-            group = ("foreign" if "YABANCI" in sec.group(1) else "tr") if "HISSE" in sec.group(1) else None
+            group, subtotal = (("foreign" if "YABANCI" in sec.group(1) else "tr") if "HISSE" in sec.group(1) else None), 0.0
             continue
-        row = _ROW_4.match(ln) if group else None
+        total = re.match(r"^TOPLAM\s+-?[\d,]+\.\d{2}\s+(-?[\d,]+\.\d{2})\s+-?\d+\.\d+$", ln) if group else None
+        if total:                                       # "TOPLAM <nominal> <value> <pct>": the share lines read must add up to it
+            _add_up(subtotal, en_number(total.group(1)), "share")
+            group = None
+            continue
+        row = (_ROW_4_FOREIGN if group == "foreign" else _ROW_4).match(ln) if group else None
         if row:
             pct = en_number(row["pct"])
-            rows += 1
-            _add(held, group, row["sym"], row["name"].strip(), row["isin"], en_number(row["nom"]), en_number(row["val"]), pct, pct)
+            rows, subtotal = rows + 1, subtotal + en_number(row["val"])
+            symbol = _foreign_symbol(row["sym"]) if group == "foreign" else row["sym"]
+            _add(held, group, symbol, row["name"].strip(), row["isin"], en_number(row["nom"]), en_number(row["val"]), pct, pct)
     out["holdings"], out["share_rows"] = _finish(held), rows
     return out
 
@@ -1041,17 +1212,19 @@ def _fifth_layout(hints: dict, title: str, lines: list[str], folded_lines: list[
         mm = re.search(pattern + r"\s*:\s*(-?[\d.,]+)", folded)
         return tr_number(mm.group(1)) if mm else None
 
+    # one company prints this layout with the first block's labels of the custodian's template ("D - TOPLAM DEĞER/NET
+    # VARLIK DEĞERİ", "E - KATILMA PAYI SAYISI", "F - FONUN KURULUŞ TARİHİ") and "KATILMA PAYI" in the prices' labels
     out["name"] = _strip_code(name, code)
     out["founder"] = _between(raw, folded, r"B - KURUCUNUN UNVANI", r"\n\s*C - ")
     out["manager"] = _between(raw, folded, r"C - YONETICININ UNVANI", r"\n\s*D - ")
-    out["inception"] = _between(raw, folded, r"G - FONUN KURULUS TARIHI", r"\n\s*H - ")
-    out["nav"] = value(r"E - FON TOPLAM DEGERI")
-    out["units"] = value(r"F - TEDAVULDEKI PAY SAYISI")
-    out["price"] = value(r"A - (?:AY|HAFTANIN) SONU PAY FIYATI")
-    out["prev_price"] = value(r"B - ONCEKI (?:AY|HAFTANIN) PAY FIYATI")
-    out["r_period"] = value(r"C - (?:AYLIK|HAFTALIK) PAY FIYATI ARTIS ORANI")
+    out["inception"] = _between(raw, folded, r"[GF] - FONUN KURULUS TARIHI", r"\n\s*[HG] - ")
+    out["nav"] = value(r"(?:E - FON TOPLAM DEGERI|D - TOPLAM DEGER/NET VARLIK DEGERI)")
+    out["units"] = value(r"(?:F - TEDAVULDEKI PAY SAYISI|E - KATILMA PAYI SAYISI)")
+    out["price"] = value(r"A - (?:AY|HAFTANIN) SONU (?:PAY|KATILMA PAYI) FIYATI")
+    out["prev_price"] = value(r"B - ONCEKI (?:AY|HAFTANIN) (?:PAY|KATILMA PAYI) FIYATI")
+    out["r_period"] = value(r"C - (?:AYLIK|HAFTALIK) (?:PAY|KATILMA PAYI) FIYATI ARTIS ORANI")
     out["r_ytd"] = value(r"D - YIL BASINA GORE FIYAT ARTIS ORANI")
-    out["r_1y"] = value(r"E - YILLIK PAY FIYATI ARTIS ORANI")
+    out["r_1y"] = value(r"E - YILLIK (?:PAY|KATILMA PAYI) FIYATI ARTIS ORANI")
     out["inflow"] = value(r"J - KATILMA PAYI IHRACLARINDAN KAYNAKLANAN NAKIT GIRISLERI")
     out["outflow"] = value(r"K - KATILMA PAYI IADELERINDEN KAYNAKLANAN NAKIT CIKISLARI")
     mm = re.search(r"\nA\. FON PORTFOY DEGERI\s+(-?[\d.]+,\d{2})\b", folded)
@@ -1191,7 +1364,7 @@ def _picture_layout(hints: dict, title: list[str], lines: list[str]) -> dict:
     def numbers(line: str) -> list[str]:
         """A line's tokens with their numbers in the English format, cut pieces mended."""
         tokens = line.split()
-        return _mend(_to_english(tokens) if turkish else tokens)
+        return _mend(_to_english(tokens)) if turkish else [_picture_english(t) for t in _mend(tokens)]
 
     name = next((ln for ln in title if not re.search(r"^\(.*\)$|\d{2}/\d{2}/\d{4}", ln.strip())), "")
     out["name"] = name.strip()
@@ -1272,8 +1445,38 @@ def _picture_layout(hints: dict, title: list[str], lines: list[str]) -> dict:
             raise ValueError("the total of the share table could not be read")
         _add_up(sum_nominal, stated_nominal, "share (nominal)", slack=0.001 * rows + 0.001)       # a rounding step a line, no more
         _add_up(sum_value, stated_value, "share", slack=0.01 * rows + 0.01)
+    elif start is None and end is None and _whole_table(lines, squeezed, numbers, without="AD"):
+        out["share_table"] = False
+    # Foreign shares are listed in group D ("D.Yab.Ser.Piy.Araçları"), beside foreign bonds and funds and under no total of
+    # their own, and this reading takes only group A apart. A report whose asset classes show foreign shares over the
+    # period is read only where its table shows it has no group D at the period's end; else its foreign shares would be
+    # silently left out (the reading of the pages stops after the first group's total, so most never show group D at all).
+    foreign = [k for k, v in assets.items() if v and re.sub(r"[.]", "", _seen(k)).replace("1", "I") == "HISSESENEDIYABANCI"]      # "HisseSenedi.YABANCl"
+    if foreign and not _whole_table(lines, squeezed, numbers, without="D"):
+        raise ValueError(f"the report holds foreign shares ({foreign[0]} {assets[foreign[0]]}%), listed in its group D, which a reading from pictures does not take apart")
     out["holdings"], out["share_rows"] = _finish(held), rows
     return out
+
+
+def _whole_table(lines: list[str], squeezed: list[str], numbers, without: str) -> bool:
+    """Whether a table read from pictures shows all of itself and none of the groups named by their
+    letters in ``without``: the totals of the groups it prints ("G.Grup Toplam <nominal> <repo>
+    <value> g% p% t%") make up the portfolio's value ("Fon Portfoy Degeri <repo> <value>") to the
+    kuruş, and none of them is one of those. A group whose heading or total the reading lost, or a
+    reading that stopped before the end of the table, fails it.
+
+    With ``without="AD"``: the table prints no share group, no "A.Pay" (the asset classes may still
+    name "Hisse Senedi": exchange-traded fund units and certificates are counted there) and no group
+    D, which holds the foreign instruments, foreign shares among them. With ``without="D"``: no
+    foreign shares are left out of a reading that takes group A apart only."""
+    money, share = re.compile(r"-?[\d,]+\.\d{2}"), re.compile(r"-?\d{1,3}\.\d{2}")
+    groups = [(sq[0], numbers(ln)) for ln, sq in zip(lines, squeezed) if re.match(r"^[A-Z]\.GRUPTOPLAM", sq)]
+    whole = next((numbers(ln) for ln, sq in zip(lines, squeezed) if re.match(r"^FONPORTFOYDEGERI-?\d", sq)), [])
+    if not groups or not whole or not money.fullmatch(whole[-1]) or any(letter in without for letter, _ in groups):
+        return False
+    if not all(len(t) >= 6 and money.fullmatch(t[-4]) and all(share.fullmatch(x) for x in t[-3:]) for _, t in groups):
+        return False
+    return abs(sum(en_number(t[-4]) for _, t in groups) - en_number(whole[-1])) <= 0.01 * len(groups) + 0.01
 
 
 def _mend(tokens: list[str]) -> list[str]:
@@ -1287,6 +1490,14 @@ def _mend(tokens: list[str]) -> list[str]:
         else:
             out.append(t)
     return out
+
+
+def _picture_english(token: str) -> str:
+    """An English-format amount whose separators the reading mixed up ("2.203,300.00", "324.000.000"),
+    put right: this layout prints amounts with two decimals and lots with three, so the last separator
+    is the decimal one and the ones before it group thousands. A token that already is a number is left."""
+    m = None if _EN_NUM.match(token) else re.fullmatch(r"(-?)(\d{1,3}(?:[.,]\d{3})+)[.,](\d{2,3})", token)
+    return f"{m.group(1)}{m.group(2).replace('.', ',')}.{m.group(3)}" if m else token
 
 
 def _picture_ticker(words: list[str], isin: str, known: set[str] | None, by_isin: dict[str, str]) -> str | None:
