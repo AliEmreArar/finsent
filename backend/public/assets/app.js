@@ -1187,7 +1187,7 @@ async function loadForecast(sym, lastDay = null, lastPrice = null) {
     const f = await api(`/forecast/${sym}`);
     renderForecast(box, f, lastDay, lastPrice);
   } catch (e) {
-    box.innerHTML = `<div class="empty">${e.status === 404 ? 'Bu hisse için henüz tahmin üretilmedi. Akşam pipeline çalışınca hazır olacak.' : esc(e.message)}</div>`;
+    box.innerHTML = `<div class="empty">${e.status === 404 ? 'Bu hisse için sıralama yok. Model en az bir yıllık (250 seans) işlem geçmişi olan hisseleri sıralar; yeni halka açılan hisseler bu süre dolunca eklenir.' : esc(e.message)}</div>`;
   }
 }
 function trustText(auc) {
