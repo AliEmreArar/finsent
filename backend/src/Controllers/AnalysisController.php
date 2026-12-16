@@ -103,7 +103,7 @@ final class AnalysisController
             'patterns_last_30d' => $patterns,
             'disclosures_last_60d' => $disclosures,
             'social_sentiment_x' => $social,
-            'direction_forecast' => self::forecastContext($symbol),
+            'model_forecast' => self::forecastContext($symbol),
         ];
         $hash = hash('sha256', (string) json_encode($context, JSON_UNESCAPED_UNICODE));
         $useLlm = Config::llmEnabled();
@@ -132,7 +132,11 @@ final class AnalysisController
         return ['cached' => false, 'context' => $context] + $payload;
     }
 
-    /** Compact view of the stored forecast for the LLM (probabilities + analog medians). */
+    /**
+     * Compact view of the stored forecast for the LLM. v3: the stock's rank among all stocks per horizon with its
+     * out-of-sample evidence and reliability (no numbers for a horizon without a reliable signal), what pushes the rank;
+     * v2 (older rows): the probability of rising, the model's measured accuracy and the analogs' median return.
+     */
     private static function forecastContext(string $symbol): ?array
     {
         $row = Db::one('SELECT payload FROM forecasts WHERE symbol = ? ORDER BY as_of DESC LIMIT 1', [$symbol]);
@@ -144,13 +148,27 @@ final class AnalysisController
         if (\FinSent\Services\AgentTools::forecastAge((string) ($f['as_of'] ?? ''), \FinSent\Markets::lastDay('bist'))['dated']) {
             return null;
         }
-        return array_map(fn($h) => [
-            'days' => $h['days'], 'p_up' => round($h['p_up'], 2),
-            'p_up_model' => isset($h['p_up_model']) ? round($h['p_up_model'], 2) : null,
-            'model_out_of_sample_auc' => isset($h['model_auc']) ? round($h['model_auc'], 3) : null,
-            'analog_p_up' => isset($h['p_up_analog']) ? round($h['p_up_analog'], 2) : null,
-            'analog_median_return' => isset($h['analog_median']) ? round($h['analog_median'], 4) : null,
-        ], $f['horizons'] ?? []);
+        return self::forecastView($f);
+    }
+
+    /** @param array<string,mixed> $f a stored forecast payload @return array<string,mixed>|null */
+    public static function forecastView(array $f): ?array
+    {
+        if (($f['version'] ?? '') === 'v3') {
+            $v = \FinSent\Services\AgentTools::forecastV3($f);
+            unset($v['model'], $v['drivers']['how']);
+            return $v;
+        }
+        if (!is_array($f['horizons'] ?? null) || ($f['version'] ?? '') === 'gold-v1') {
+            return null;
+        }
+        return ['model_version' => (string) ($f['version'] ?? 'v2'), 'kind' => 'direction_probability',
+            'horizons' => array_map(fn($h) => [
+                'days' => $h['days'], 'p_up' => isset($h['p_up']) ? round((float) $h['p_up'], 2) : null,
+                'p_beat_index' => isset($h['p_beat']) ? round((float) $h['p_beat'], 2) : null,
+                'model_out_of_sample_auc' => isset($h['model_auc']) ? round((float) $h['model_auc'], 3) : null,
+                'analog_median_return' => isset($h['analog_median']) ? round((float) $h['analog_median'], 4) : null,
+            ], $f['horizons'])];
     }
 
     /** Deterministic summary used when no LLM is configured. @return array<string,mixed> */

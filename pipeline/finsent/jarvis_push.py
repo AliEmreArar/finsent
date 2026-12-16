@@ -41,8 +41,33 @@ def _rows(cur, sql, args=()):
 
 
 def _compact_forecast(p: dict) -> dict:
+    """The stored forecast, small. v3 (forecast3.py): per horizon the stock's rank among all stocks today and what
+    history says of that rank; a horizon without a reliable signal (``show`` false) carries no numbers. v2: the
+    probabilities of rising and of beating BIST 100."""
+    if p.get("version") == "v3":
+        hz = []
+        for h in p.get("horizons") or []:
+            row = {"days": h.get("days"), "show": bool(h.get("show")), "reliability": h.get("reliability"),
+                   "rank_ic": _r(h.get("ic"), 3)}
+            if row["show"]:
+                b = h.get("bucket") or {}
+                row |= {"rank_pct": _r(h.get("rank_pct"), 3), "decile": h.get("decile"),
+                        "p_beat_bist100": _r(h.get("p_beat"), 3), "decile_beat_rate": _r(b.get("beat"), 3),
+                        "decile_excess": _r(b.get("excess"), 4), "base_beat_rate": _r(h.get("base_beat"), 3)}
+            hz.append(row)
+        drv = p.get("drivers") or {}
+        return {
+            "as_of": p.get("as_of"),
+            "version": "v3",
+            "explanation": p.get("explanation"),
+            "horizons": hz,
+            "drivers": {k: [d.get("label") for d in drv.get(k) or []] for k in ("up", "down")},
+            "note": "Göreli sıralama: hissenin bugün diğer BIST hisseleri arasındaki yeri ve geçmişte bu sıradaki hisselerin "
+                    "endeksi geçme oranı. Yön tahmini değil; yükselecek ya da düşecek deme. show=false olan ufuk için sayı verme.",
+        }
     return {
         "as_of": p.get("as_of"),
+        "version": p.get("version"),
         "explanation": p.get("explanation"),
         "horizons": [
             {
@@ -55,6 +80,32 @@ def _compact_forecast(p: dict) -> dict:
             for h in p.get("horizons") or []
         ],
         "note": "Model isabeti sınırlı (AUC ~0.52-0.55); olasılık olarak anlat, yön iddiası yapma.",
+    }
+
+
+def forecast_ranking(stocks: dict, days: int = 5, min_volume_mn: float = 20, top: int = 10, bottom: int = 5) -> dict:
+    """The liquid stocks' order by the compact forecasts' rank at ``days`` (found by ``days``, never by position: v3 holds
+    [5, 20], v2 [1, 5, 20]); a v3 horizon without a reliable signal is left out, and once any stock has a v3 forecast
+    the older rows (another model's ranks) are left out too. Context only: not advice."""
+    v3 = any((s.get("forecast") or {}).get("version") == "v3" for s in stocks.values())
+    ranked = []
+    for sym, s in stocks.items():
+        if (s.get("volume_mn_try") or 0) < min_volume_mn or (v3 and (s.get("forecast") or {}).get("version") != "v3"):
+            continue
+        h = next((h for h in (s.get("forecast") or {}).get("horizons", []) if h.get("days") == days), None)
+        if h is None or h.get("show") is False:
+            continue
+        key = h.get("rank_pct") if h.get("rank_pct") is not None else h.get("p_beat_bist100")
+        if key is not None:
+            ranked.append((sym, key, h))
+    ranked.sort(key=lambda x: x[1], reverse=True)
+    item = lambda x: {"symbol": x[0], f"rank_pct_{days}d": x[2].get("rank_pct"),  # noqa: E731
+                      f"p_beat_bist100_{days}d": x[2].get("p_beat_bist100")}
+    return {
+        "top": [item(x) for x in ranked[:top]],
+        "bottom": [item(x) for x in ranked[-bottom:]] if ranked else [],
+        "note": "Göreli sıralama (bütün hisseler arasında yer, 1 = en iyi) ve geçmişte bu sıradaki hisselerin endeksi geçme oranı; "
+                "yön tahmini ya da öneri değil.",
     }
 
 
@@ -161,13 +212,7 @@ def build_snapshot(settings: Settings) -> dict:
 
         brief = _rows(cur, "SELECT as_of, mood, summary FROM market_briefs ORDER BY as_of DESC LIMIT 1")
 
-        # top/bottom of today's 5-day "beat BIST100" ranking (context only — weak model)
-        ranked = [
-            (sym, h) for sym, s in stocks.items() for h in (s.get("forecast") or {}).get("horizons", [])
-            if h["days"] == 5 and h["p_beat_bist100"] is not None and (s["volume_mn_try"] or 0) >= 20
-        ]
-        ranked.sort(key=lambda x: x[1]["p_beat_bist100"], reverse=True)
-        rank_item = lambda x: {"symbol": x[0], "p_beat_bist100_5d": x[1]["p_beat_bist100"]}
+        ranking_5d = forecast_ranking(stocks, 5)
 
     return {
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -183,11 +228,7 @@ def build_snapshot(settings: Settings) -> dict:
         "brief": {"as_of": str(brief[0]["as_of"]), "mood": brief[0]["mood"], "summary": brief[0]["summary"]} if brief else None,
         "gold": gold,
         "important_disclosures": important,
-        "forecast_ranking_5d": {
-            "top": [rank_item(x) for x in ranked[:10]],
-            "bottom": [rank_item(x) for x in ranked[-5:]],
-            "note": "Zayıf sinyal (AUC ~0.54); öneri değil, sadece sıralama.",
-        },
+        "forecast_ranking_5d": ranking_5d,
         "stocks": stocks,
     }
 

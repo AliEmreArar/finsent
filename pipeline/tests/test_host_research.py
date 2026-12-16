@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from finsent import alpha, forecast, gold_forecast as gf, host, host_research as hr, kap_topics as kt, model_files, mysql_sink
+from finsent import alpha, forecast, forecast3, gold_forecast as gf, host, host_research as hr, kap_topics as kt, model_files, mysql_sink
 from finsent.config import get_settings
 
 DAY = date(2026, 12, 4)                    # a Friday
@@ -230,9 +230,9 @@ def night(monkeypatch):
     monkeypatch.setattr(host, "stored_sessions", lambda s, since: {d for d in state["sessions"] if d >= since})
     monkeypatch.setattr(hr, "forecasts_there", lambda s, day: state["forecasts"])
     monkeypatch.setattr(hr, "basket_there", lambda s, day: state["basket"])
-    monkeypatch.setattr(forecast, "run", lambda s, as_of, predict_only: ran.append(("forecast", str(as_of), predict_only)) or
-                        {"as_of": str(as_of), "symbols": 628, "ranges": 628, "trained": False, "model_as_of": "2026-11-27",
-                         "holdout": {"big": 1}, "written": ["THYAO", "GARAN"]})
+    monkeypatch.setattr(forecast3, "run", lambda s, as_of, refresh_evidence=False: ran.append(("forecast", str(as_of), refresh_evidence)) or
+                        {"as_of": str(as_of), "symbols": 628, "ranges": 628, "new_models": False, "evidence_as_of": "2026-11-27",
+                         "ic": {"20": {"recent": 0.1}}, "rows": [], "written": ["THYAO", "GARAN"]})
     monkeypatch.setattr(alpha, "run", lambda s, as_of: ran.append(("basket", str(as_of))) or
                         {"as_of": str(as_of), "scores_written": 200, "signal": {"date": "2026-11-26", "next_date": "2026-12-24"}, "basket": ["A"] * 20, "excess_t": 3.79})
     monkeypatch.setattr(forecast, "prune", lambda s, symbols, before: ran.append(("prune", tuple(symbols), str(before))) or 2)
@@ -251,10 +251,11 @@ def test_the_night_writes_the_forecast_then_the_basket_owes_a_version_and_prunes
     ran, state = night
     out = hr.nightly(None, NOW)
     assert [r[0] for r in ran] == ["forecast", "basket", "pending", "prune"]
-    assert ran[0] == ("forecast", "2026-12-04", True)                        # the saved models: no training on an ordinary night
+    assert ran[0] == ("forecast", "2026-12-04", False)                       # the kept evidence: nothing recomputed on an ordinary night
     assert ran[2] == ("pending", "research") and ran[3] == ("prune", ("THYAO", "GARAN"), "2026-11-04")
     assert out["ok"] and out["day"] == "2026-12-04" and out["wrote"] == ["forecasts", "model basket"]
-    assert out["forecast"]["symbols"] == 628 and "holdout" not in out["forecast"] and "_written" not in out["forecast"]
+    assert out["forecast"]["symbols"] == 628 and "rows" not in out["forecast"] and "_written" not in out["forecast"]
+    assert out["forecast"]["ic_20d"] == {"recent": 0.1} and out["forecast"]["trained"] is False
     assert out["basket"]["signal"] == "2026-11-26" and out["basket"]["stocks"] == 20 and out["prune"]["removed"] == 2
     json.dumps(out)                                                           # one small object: a log line, a status file
 
@@ -271,10 +272,10 @@ def test_a_day_that_has_everything_is_a_run_that_writes_nothing(night):
 def test_a_part_that_fails_does_not_stop_the_night(night, monkeypatch):
     ran, state = night
 
-    def broken(s, as_of, predict_only):
+    def broken(s, as_of, refresh_evidence=False):
         raise RuntimeError("no price file")
 
-    monkeypatch.setattr(forecast, "run", broken)
+    monkeypatch.setattr(forecast3, "run", broken)
     out = hr.nightly(None, NOW)
     assert [r[0] for r in ran] == ["basket", "pending"]                      # the basket is still made and announced; nothing to prune
     assert out["ok"] is False and "no price file" in out["forecast"]["error"] and out["wrote"] == ["model basket"]
@@ -296,12 +297,10 @@ def test_a_session_whose_bars_have_not_arrived_is_owed_a_second_try(night):
     assert "no whole session" in hr.nightly(None, NOW)["error"]
 
 
-def test_new_models_that_were_refused_are_said_and_the_forecast_is_still_made(night, monkeypatch):
+def test_a_retrain_night_recomputes_the_evidence(night):
     ran, state = night
-    monkeypatch.setattr(forecast, "run", lambda s, as_of, predict_only: {"as_of": str(as_of), "symbols": 628, "ranges": 628, "trained": False,
-                                                                         "model_as_of": "2026-11-27", "model_kept": "mean holdout AUC 0.500", "written": ["THYAO"]})
     out = hr.forecast_step(None, DAY, retrain=True)
-    assert out["ok"] is False and out["wrote"] and out["model_kept"].startswith("mean holdout")
+    assert ran == [("forecast", "2026-12-04", True)] and out["wrote"]
 
 
 def test_gold_asks_nobody_when_the_day_has_its_forecasts(monkeypatch):
@@ -332,12 +331,12 @@ def test_the_weekly_parts_are_independent_and_skip_what_is_done(monkeypatch, tmp
     ran = []
     monkeypatch.setattr(host, "stored_sessions", lambda s, since: {DAY})
     monkeypatch.setattr(forecast, "model_path", lambda s: tmp_path / "forecast_v2.joblib")
-    monkeypatch.setattr(forecast, "load_models", lambda path: _models("2026-11-27"))
+    model_files.write_json(tmp_path / "forecast_v3.json", {"evidence_as_of": "2026-11-27"})
 
-    def train(s, as_of, force_save=False):
+    def train(s, as_of, write=True, refresh_evidence=False):
         raise MemoryError("3 GB were not there")
 
-    monkeypatch.setattr(forecast, "train", train)
+    monkeypatch.setattr(forecast3, "run", train)
     monkeypatch.setattr(forecast, "range_study", lambda s, day: ran.append("ranges") or {"as_of": str(day), "coverage_90": {"1": 0.89}})
     monkeypatch.setattr(hr, "_weekly_gold", lambda s, now, force=False: {"skipped": "the gold job keeps it (reaches 2026-12-04)"})
     monkeypatch.setattr(kt, "stored", lambda conn: {"n_events": 85_041, "prices": None, "age_hours": 5})      # young, but made from every market's rows
@@ -355,7 +354,7 @@ def test_the_weekly_parts_are_independent_and_skip_what_is_done(monkeypatch, tmp
     assert out["kap_topics"]["rows"] == 87 and out["gold_study"]["skipped"]
     # a second run the same week: nothing left to do
     ran.clear()
-    monkeypatch.setattr(forecast, "load_models", lambda path: _models("2026-12-04"))
+    model_files.write_json(tmp_path / "forecast_v3.json", {"evidence_as_of": "2026-12-04"})
     model_files.write_json(forecast.range_study_path(None), {"as_of": "2026-12-04", "1": {"coverage_90": 0.89}})
     monkeypatch.setattr(kt, "stored", lambda conn: {"n_events": 85_041, "prices": "bist", "age_hours": 5})
     out = hr.weekly(None, datetime(2026, 12, 5, 4, 30))

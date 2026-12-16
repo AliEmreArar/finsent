@@ -118,19 +118,19 @@ def basket_there(settings: Settings, day: date) -> bool:
 
 # --------------------------------------------------------------------------- the pieces
 def forecast_step(settings: Settings, day: date, force: bool = False, retrain: bool = False) -> dict:
-    """The direction forecast with ranges for ``day``, written to ``forecasts`` (628 rows, about
-    8.6 MB) unless the day has them. The saved models are used; without usable ones, or with
-    ``retrain``, they are trained first (a minute more, 3 GB)."""
-    from . import forecast
+    """The stock forecast (v3: the rank among stocks, forecast3.py) with ranges for ``day``, written to ``forecasts``
+    unless the day has them. The yearly models are kept; a missing year (the first run of a year) is trained here
+    (a few minutes); ``retrain`` recomputes the out-of-sample evidence as well."""
+    from . import forecast3
 
     if not force and not retrain and forecasts_there(settings, day):
         return {"skipped": f"{day} has its forecasts already"}
-    res = forecast.run(settings, as_of=day, predict_only=not retrain)
-    out = {k: res[k] for k in ("as_of", "symbols", "ranges", "trained", "model_as_of", "model_kept") if k in res}
+    res = forecast3.run(settings, as_of=day, refresh_evidence=retrain)
+    out = {k: res[k] for k in ("as_of", "symbols", "ranges", "evidence_as_of") if k in res}
+    out["trained"] = bool(res.get("new_models"))
+    out["ic_20d"] = (res.get("ic") or {}).get("20")
     out["wrote"] = bool(res.get("symbols"))
     out["_written"] = res.get("written", [])
-    if res.get("model_kept"):                  # new models that were refused: the forecast is made, the owner is told
-        out["ok"] = False
     return out
 
 
@@ -249,17 +249,16 @@ def gold(settings: Settings, now: datetime, force: bool = False, study: bool = F
 
 # --------------------------------------------------------------------------- research-weekly
 def _train(settings: Settings, day: date, force: bool = False, force_save: bool = False) -> dict:
-    from . import forecast
+    """Weekly: the v3 models of every year are there (a missing one is trained) and the out-of-sample evidence the page
+    shows is recomputed with the week's outcomes. Nothing is written to the database (the next night's forecast uses
+    it). ``force_save`` is kept for the command line; v3 never refuses its own yearly models."""
+    from . import forecast3, model_files
 
-    saved = forecast.load_models(forecast.model_path(settings))
-    if saved is not None and not force and str(saved["as_of"])[:10] >= day.isoformat():
-        return {"skipped": f"the models are of {saved['as_of']} already"}
-    res = forecast.train(settings, as_of=day, force_save=force_save)
-    aucs = [m["auc"] for by in res["holdout"].values() for m in by.values()]
-    out = {"trained": res["trained"], "model_as_of": res["model_as_of"], "holdout_auc": f"{min(aucs):.3f}..{max(aucs):.3f}"}
-    if res.get("model_kept"):                  # the saved models stay in use; said as a failure so that it is looked at
-        out |= {"ok": False, "error": f"the new models were not saved: {res['model_kept']}"}
-    return out
+    info = model_files.read_json(forecast3.status_path(settings)) or {}
+    if not force and str(info.get("evidence_as_of") or "") >= day.isoformat():
+        return {"skipped": f"the evidence is of {info['evidence_as_of']} already"}
+    res = forecast3.run(settings, as_of=day, write=False, refresh_evidence=True)
+    return {"trained": bool(res.get("new_models")), "evidence_as_of": res.get("evidence_as_of"), "ic": res.get("ic")}
 
 
 def _ranges(settings: Settings, day: date, force: bool = False) -> dict:

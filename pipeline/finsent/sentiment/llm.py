@@ -27,8 +27,9 @@ log = logging.getLogger(__name__)
 LANGUAGE_RULES = """Dil kuralları (Türkçe yazdığın bütün alanlar için):
 - Doğal, gündelik ama özenli bir Türkçeyle ve tam cümlelerle yaz; telgraf gibi kesik cümleler ve isim yığınları kurma.
 - İngilizceden çevrilmiş gibi duran kalıplardan kaçın. Girdideki İngilizce alan adlarını ve etiketleri (bullish, positive,
-  p_up, strength, risk_on gibi) metne taşıma; ne anlama geldiğini Türkçe söyle. "Etiket", "skor", "AUC", "örneklem dışı" gibi
-  iç kavramlardan da söz etme: "olumlu bulunan bildirim", "modelin isabeti yazı turaya yakın" de.
+  rank_pct, p_beat, decile, reliability, strength, risk_on gibi) metne taşıma; ne anlama geldiğini Türkçe söyle. "Etiket",
+  "skor", "AUC", "örneklem dışı", "sıra korelasyonu" gibi iç kavramlardan da söz etme: "olumlu bulunan bildirim", "geçmişte
+  bu sıradaki hisseler endeksi on seferin altısında geçti" de.
 - Yerleşik Türkçe terimi kullan (destek, direnç, hareketli ortalama, işlem hacmi, bedelsiz, geri alım, aşırı alım).
   RSI, MACD, Bollinger bandı gibi gösterge adlarını çevirme; adıyla yaz ve ilk geçtiği yerde yarım cümleyle açıkla
   ("RSI 63: fiyat hızlı çıkmış ama aşırı alım sayılan 70'in altında").
@@ -94,7 +95,10 @@ ya da "Nötr: " diye başlat; önce olumluları, sonra olumsuzları yaz. Her mad
 onun ne anlama geldiği olsun.
 risks: en çok 4 madde, her biri en çok 25 kelimelik tek tam cümle: bu görünümü neyin bozabileceğini ya da verinin neyi
 söyleyemediğini anlatır.
-Model tahmini verildiyse zayıf kanıt olduğunu (isabeti yazı turaya yakın) bir kez söyle; kesin yön iddia etme.
+Model tahmini verildiyse bunun yön tahmini değil, hissenin bugün diğer hisseler arasındaki sırası olduğunu bir kez söyle;
+geçmişte bu sıradaki hisselerin endeksi ne sıklıkla geçtiğini ve sıralamanın güvenilirliğini aktar, güvenilir sinyal
+olmayan ufuk için sayı verme, "yükselecek / düşecek" deme. Eski türde (yükselme olasılığı veren) bir tahminse zayıf kanıt
+olduğunu (isabeti yazı turaya yakın) bir kez söyle; kesin yön iddia etme.
 
 """ + LANGUAGE_RULES
 

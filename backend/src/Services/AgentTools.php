@@ -48,7 +48,7 @@ final class AgentTools
             $fn('news_impact_study', 'Historical average stock reaction (vs BIST 100) after KAP disclosures, grouped by sentiment and event type. Optionally for one stock or one event type.', [
                 'symbol' => ['type' => 'string'], 'event_type' => ['type' => 'string', 'description' => 'e.g. new_business, dividend, buyback, legal, financial_report'],
             ]),
-            $fn('get_forecast', 'Model forecast: probabilities of rising and of beating BIST 100 over 1/5/20 days, today\'s rank among all stocks, and the model\'s measured out-of-sample reliability. For ALTIN / XAUUSD (gold) and GUMUS / XAGUSD (silver) it returns the metal range model instead: calibrated price ranges (p05/p16/p50/p84/p95) for 1/5/20 days, expected volatility, macro driver table, trend-rule backtests and the direction study (gold direction is NOT predictable, AUC ~0.50: say so and talk in ranges, never make a gold direction call). Platinum and palladium (PLATIN, PALADYUM in TL per gram; XPTUSD, XPDUSD in USD per ounce) have prices and charts but no forecast model: say so.', ['symbol' => $sym], ['symbol']),
+            $fn('get_forecast', 'Model forecast for a stock: a RELATIVE ranking, not a direction call. Over 5 and 20 sessions: today\'s rank among all BIST stocks (percent, decile), how often stocks at that rank beat BIST 100 out of sample and by how much the decile beat the day\'s average, the base rate of all stocks, the measured reliability (out-of-sample rank IC and its t) with a show flag (false = no reliable signal at that horizon: give no numbers for it), the features pushing the rank up and down, and volatility price ranges. Older (v2) rows still carry probabilities of rising over 1/5/20 days. For ALTIN / XAUUSD (gold) and GUMUS / XAGUSD (silver) it returns the metal range model instead: calibrated price ranges (p05/p16/p50/p84/p95) for 1/5/20 days, expected volatility, macro driver table, trend-rule backtests and the direction study (gold direction is NOT predictable, AUC ~0.50: say so and talk in ranges, never make a gold direction call). Platinum and palladium (PLATIN, PALADYUM in TL per gram; XPTUSD, XPDUSD in USD per ounce) have prices and charts but no forecast model: say so.', ['symbol' => $sym], ['symbol']),
             $fn('get_social_sentiment', 'The STORED X (Twitter) sentiment summary of a stock, written by an earlier search; it may be days or weeks old and exists only for some stocks. The reply says how old it is (age_days). For "what is being said now / today / these days" use x_search instead; use this only as background, and give its date when you quote it.', ['symbol' => $sym], ['symbol']),
             $fn('compare_stocks', 'Compare two stocks: return correlation, beta, relative performance and the current spread z-score.', [
                 'a' => $sym, 'b' => $sym, 'range' => ['type' => 'string', 'enum' => ['1y', '3y', '5y', 'all']],
@@ -60,7 +60,8 @@ final class AgentTools
                 'max_change_pct' => ['type' => 'number'],
                 'min_volume_try' => ['type' => 'number', 'description' => 'daily traded value in TL, default 20,000,000'],
                 'pattern' => ['type' => 'string', 'description' => 'e.g. golden_cross, rsi_oversold, volume_spike, bullish_engulfing'],
-                'sort' => ['type' => 'string', 'enum' => ['change', 'volume', 'rsi', 'forecast']],
+                'sort' => ['type' => 'string', 'enum' => ['change', 'volume', 'rsi', 'forecast_5d', 'forecast_20d'],
+                           'description' => 'forecast_5d / forecast_20d: by the forecast model\'s rank among all stocks (percent, 100 = best) over 5 or 20 sessions; a relative ranking, not a direction call; empty where the model has no reliable signal at that horizon'],
                 'limit' => ['type' => 'integer'],
             ]),
             $fn('backtest_strategy', 'Backtest a simple long/flat daily strategy on one stock vs buy-and-hold, with costs. sma_cross: long when SMA(fast) > SMA(slow). rsi_reversion: buy when RSI < low, sell when RSI > high. breakout: buy on N-day high close, sell on M-day low close.', [
@@ -364,7 +365,7 @@ final class AgentTools
                 'disclosure_sentiment' => ['rows' => $span('disclosure_sentiment', 'scored_at')['rows'], 'what' => 'her bildirim için bir dil modelinin verdiği etiket, skor, olay türü ve öne çıkan noktalar'],
                 'event_returns' => $span('event_returns', 'event_date') + ['what' => 'bildirimden 1, 3 ve 5 gün sonra hissenin endekse göre getirisi; news_impact_study'],
                 'chart_patterns' => $span('patterns', 'trade_date') + ['what' => 'mum formasyonları, hareketli ortalama kesişimleri, RSI uçları, bant kırılımları, hacim sıçramaları; get_patterns'],
-                'direction_forecasts' => $span('forecasts', 'as_of') + ['what' => '1, 5 ve 20 günde yükselme ve endeksi geçme olasılıkları; zayıf kanıt; get_forecast'],
+                'direction_forecasts' => $span('forecasts', 'as_of') + ['what' => 'her hissenin 5 ve 20 seanslık görünümde bütün hisseler arasındaki sırası, bu sıradaki hisselerin geçmişte endeksi geçme oranı ve güvenilirliği (yön tahmini değil, göreli sıralama; eski satırlarda 1, 5 ve 20 günlük yükselme olasılıkları); fiyat aralıkları; get_forecast'],
                 'ranking_model' => $span('model_scores', 'trade_date') + ['what' => 'en çok işlem gören 200 hissenin ileriye dönük sınanmış sıralaması ve yürürlükteki sepet; get_model_basket'],
                 'custody_takas' => $span('takas_daily', 'trade_date') + ['what' => 'her hisseyi kimin tuttuğu (aracı kurumlar, saklamacılar, yabancı ve fon payı), günlük; get_takas'],
                 'broker_distribution_akd' => $span('akd_daily', 'trade_date') + ['what' => 'hangi borsa üyelerinin alıp sattığı; seans seans ve 1, 5, 21, 63 seanslık toplamlar; get_akd, get_broker_trades'],
@@ -1160,20 +1161,103 @@ final class AgentTools
             return ['symbol' => $symbol] + $stamp + $f + ['reliability_note' => 'Aralıklar kalibre edilmiştir (%90 bandı 2012-2026 ileriye dönük sınamada sonuçların yaklaşık %88-90\'ını kapsadı). '
                 . 'Yön modellerinin isabeti yazı turadan farksızdır (AUC yaklaşık 0,50) ve hiçbir zamanlama kuralı al-tut\'u geçememiştir; bu yüzden yön söyleme, aralık ve oynaklık ver.'];
         }
-        return ['symbol' => $symbol] + $stamp + ['horizons' => array_map(fn($h) => [
-            'days' => $h['days'], 'p_up' => self::r($h['p_up'], 3), 'p_beat_index' => self::r($h['p_beat'] ?? null, 3),
-            'rank_among_all_stocks_pct' => isset($h['rank_pct']) ? self::r($h['rank_pct'] * 100, 0) : null,
-            'model_auc_abs' => self::r($h['model_auc'] ?? null, 3), 'model_auc_beat' => self::r($h['beat_auc'] ?? null, 3),
-        ], $f['horizons']), 'reliability_note' => 'Modelin isabeti yazı turaya yakındır (AUC 0,5 = yazı tura): yön tahmininde yaklaşık 0,53-0,54, endekse göre sıralamada yaklaşık 0,55. Zayıf kanıt olarak aktar.']
-            + (isset($f['ranges']['horizons']) ? ['price_ranges' => [
+        $ranges = isset($f['ranges']['horizons']) ? ['price_ranges' => [
                 'vol_forecast_annual_pct' => self::r($f['ranges']['vol_forecast_ann'] * 100, 1),
                 'vol_pctile_5y' => isset($f['ranges']['vol_pctile_5y']) ? self::r($f['ranges']['vol_pctile_5y'] * 100, 0) : null,
                 'horizons' => array_map(fn($h) => ['days' => $h['days'], 'p05' => self::r($h['p05']), 'p16' => self::r($h['p16']),
                     'p50' => self::r($h['p50']), 'p84' => self::r($h['p84']), 'p95' => self::r($h['p95']),
                     'walk_forward_coverage_90' => self::r($h['coverage_90'] ?? null, 3)], $f['ranges']['horizons']),
                 'note' => 'TL cinsinden oynaklık bantları, kalibre edilmiş (%90 bandı 2012-2026 ileriye dönük sınamada sonuçların yaklaşık %89\'unu kapsadı). '
-                    . 'Yön tahmini değil aralıktır; kullanıcı fiyatın nereye gidebileceğini sorarsa p_up yerine bunları kullan.',
-            ]] : []);
+                    . 'Yön tahmini değil aralıktır; kullanıcı fiyatın nereye gidebileceğini sorarsa bunları kullan.',
+            ]] : [];
+        if (($f['version'] ?? '') === 'v3') {
+            return ['symbol' => $symbol] + $stamp + self::forecastV3($f) + $ranges;
+        }
+        return ['symbol' => $symbol] + $stamp + ['horizons' => array_map(fn($h) => [
+            'days' => $h['days'], 'p_up' => self::r($h['p_up'], 3), 'p_beat_index' => self::r($h['p_beat'] ?? null, 3),
+            'rank_among_all_stocks_pct' => isset($h['rank_pct']) ? self::r($h['rank_pct'] * 100, 0) : null,
+            'model_auc_abs' => self::r($h['model_auc'] ?? null, 3), 'model_auc_beat' => self::r($h['beat_auc'] ?? null, 3),
+        ], $f['horizons']), 'reliability_note' => 'Modelin isabeti yazı turaya yakındır (AUC 0,5 = yazı tura): yön tahmininde yaklaşık 0,53-0,54, endekse göre sıralamada yaklaşık 0,55. Zayıf kanıt olarak aktar.'] + $ranges;
+    }
+
+    /**
+     * A v3 forecast (pipeline/finsent/forecast3.py) as the agent reads it: per horizon the stock's rank among all stocks
+     * today, its decile, how often stocks at that rank beat BIST 100 out of sample and by how much the decile beat the
+     * day's average, the base rate, and the reliability; a horizon whose show flag is false carries no numbers of the
+     * ranking at all (only why). The notes are built from the payload's own evidence, never from fixed numbers.
+     * @param array<string,mixed> $f the stored payload
+     * @return array<string,mixed>
+     */
+    public static function forecastV3(array $f): array
+    {
+        $word = fn(int $d): string => $d === 5 ? '1 haftalık (5 seans)' : ($d === 20 ? '1 aylık (20 seans)' : "$d seanslık");
+        $num = fn(?float $v, int $d = 2): string => $v === null ? '?' : str_replace('.', ',', (string) round($v, $d));
+        $pct = fn(?float $v, int $d = 0): ?float => $v === null ? null : round($v * 100, $d);
+        $horizons = [];
+        $notes = [];
+        foreach ($f['horizons'] ?? [] as $h) {
+            $days = (int) ($h['days'] ?? 0);
+            $show = (bool) ($h['show'] ?? false);
+            $ic = isset($h['ic']) ? (float) $h['ic'] : null;
+            $t = isset($h['ic_t']) ? (float) $h['ic_t'] : null;
+            $rel = (string) ($h['reliability'] ?? 'zayıf');
+            $since = isset($h['ic_years']) ? (int) $h['ic_years'] : null;
+            $row = ['days' => $days, 'show' => $show, 'reliability' => $rel, 'rank_ic_recent' => self::r($ic, 3),
+                    'rank_ic_t' => self::r($t, 1), 'rank_ic_since_year' => $since];
+            $evidence = sprintf('%s sıralama: %ssonraki yıllarda örneklem dışı sıra korelasyonu %s (t = %s), güvenilirlik "%s"',
+                $word($days), $since ? "$since ve " : '', $num($ic, 3), $num($t, 1), $rel);
+            if ($show) {
+                $b = is_array($h['bucket'] ?? null) ? $h['bucket'] : [];
+                $row += [
+                    'rank_among_all_stocks_pct' => $pct(isset($h['rank_pct']) ? (float) $h['rank_pct'] : null),
+                    'n_ranked' => isset($h['n_ranked']) ? (int) $h['n_ranked'] : null,
+                    'decile' => isset($h['decile']) ? (int) $h['decile'] : null,
+                    'p_beat_index' => self::r(isset($h['p_beat']) ? (float) $h['p_beat'] : null, 3),
+                    'decile_past_beat_rate' => self::r(isset($b['beat']) ? (float) $b['beat'] : null, 3),
+                    'decile_past_excess_vs_day_avg_pct' => $pct(isset($b['excess']) ? (float) $b['excess'] : null, 2),
+                    'base_beat_rate_all_stocks' => self::r(isset($h['base_beat']) ? (float) $h['base_beat'] : null, 3),
+                    'top_decile_beat_rate' => self::r(isset($h['top_decile_beat']) ? (float) $h['top_decile_beat'] : null, 3),
+                    'bottom_decile_beat_rate' => self::r(isset($h['bottom_decile_beat']) ? (float) $h['bottom_decile_beat'] : null, 3),
+                ];
+                $evidence .= sprintf('; geçmişte en üst %%10\'daki hisseler endeksi %%%s, en alt %%10\'dakiler %%%s, bütün hisseler %%%s oranında geçti',
+                    $num($pct($h['top_decile_beat'] ?? null)), $num($pct($h['bottom_decile_beat'] ?? null)), $num($pct($h['base_beat'] ?? null)));
+            } else {
+                $row['note'] = 'Bu ufukta güvenilir sinyal yok: sıra, dilim ya da oran verme; yalnızca bu ufukta modelin güvenilir bir sinyali olmadığını söyle.';
+                $evidence .= ': bu ufukta güvenilir sinyal yok';
+            }
+            $horizons[] = $row;
+            $notes[] = $evidence . '.';
+        }
+        $drv = fn(string $k): array => array_map(fn($d) => ['feature' => (string) ($d['label'] ?? $d['key'] ?? ''),
+            'stock_percentile' => $pct(isset($d['pct']) ? (float) $d['pct'] : null)], $f['drivers'][$k] ?? []);
+        return [
+            'model_version' => 'v3', 'kind' => 'relative_ranking',
+            'horizons' => $horizons,
+            'drivers' => ['pushing_rank_up' => $drv('up'), 'pushing_rank_down' => $drv('down'),
+                          'how' => 'modelin doğrusal bir okuması: hisse bu özelliklerde diğer hisseler arasında hangi yüzdelikte, ve bu onu sırada yukarı ya da aşağı itiyor'],
+            'explanation' => $f['explanation'] ?? null,
+            'model' => ['trained_to' => $f['model']['trained_to'] ?? null, 'evidence_years' => $f['model']['evidence_years'] ?? null],
+            'reliability_note' => implode(' ', $notes),
+            'note' => 'Bu bir yön tahmini değil, göreli sıralamadır: hissenin bugün diğer BIST hisseleri arasındaki yeri ve geçmişte bu sıradaki '
+                . 'hisselerin endeksi ne sıklıkla geçtiği. "Yükselecek" ya da "düşecek" deme; "diğer hisselere göre üst / alt sırada" de. '
+                . 'show alanı false olan ufuk için hiçbir sayı verme. Oranlar geçmişteki örneklem dışı sonuçlardır, garanti değildir; yatırım tavsiyesi verme.',
+        ];
+    }
+
+    /**
+     * SQL for a stored forecast's rank among all stocks (0..1) over ``$days`` sessions, by the payload's version: v3 holds
+     * horizons [5, 20] (NULL when its show flag is false), v1 and v2 hold [1, 5, 20]; any other version (the metals) NULL.
+     * Index positions, because neither MySQL 8 nor TiDB can pick an array element by a field's value without JSON_TABLE.
+     */
+    public static function forecastRankSql(string $payload, int $days): string
+    {
+        $v3 = [5 => 0, 20 => 1][$days] ?? null;
+        $v2 = [1 => 0, 5 => 1, 20 => 2][$days] ?? null;
+        $at = fn(int $i, string $k) => "JSON_EXTRACT($payload, '\$.horizons[$i].$k')";
+        $v3sql = $v3 === null ? 'NULL'
+            : "CASE WHEN JSON_UNQUOTE({$at($v3, 'show')}) = 'true' THEN {$at($v3, 'rank_pct')} END";
+        $v2sql = $v2 === null ? 'NULL' : $at($v2, 'rank_pct');
+        return "(CASE JSON_UNQUOTE(JSON_EXTRACT($payload, '\$.version')) WHEN 'v3' THEN $v3sql WHEN 'v2' THEN $v2sql WHEN 'v1' THEN $v2sql END)";
     }
 
     private static function social(string $symbol): array
@@ -1241,15 +1325,25 @@ final class AgentTools
             array_unshift($p, (string) $f['pattern']);
         }
         $order = ['change' => 'change_pct DESC', 'volume' => 'volume_mn_try DESC', 'rsi' => 'rsi ASC',
-                  'forecast' => 'forecast_rank_5d DESC'][$f['sort'] ?? 'volume'] ?? 'volume_mn_try DESC';
+                  'forecast' => 'forecast_rank_5d_pct DESC',             // the old name: the 5-session rank
+                  'forecast_5d' => 'forecast_rank_5d_pct DESC', 'forecast_20d' => 'forecast_rank_20d_pct DESC'][$f['sort'] ?? 'volume'] ?? 'volume_mn_try DESC';
+        $rank = ['5d' => self::forecastRankSql('fc.payload', 5), '20d' => self::forecastRankSql('fc.payload', 20)];
+        if (preg_match('/^forecast_rank_(5d|20d)_pct/', $order, $m)) {
+            $where[] = $rank[$m[1]] . ' IS NOT NULL';                     // a stock without a reliable rank is not listed by it
+        }
         $limit = max(1, min(40, (int) ($f['limit'] ?? 15)));
+        // the newest forecast day up to the price day: the evening forecast is written after the day's prices, so for
+        // a while the price day has none yet (an exact-day join would then list nobody when sorted by the forecast)
+        $fcDay = Db::one('SELECT MAX(as_of) AS d FROM forecasts WHERE as_of <= ?', [(string) $asOf])['d'] ?? null;
         $rows = Db::all("SELECT DISTINCT m.symbol, ROUND(m.close, 2) AS close, ROUND(m.pct_change*100, 2) AS change_pct, ROUND(m.rsi_14, 1) AS rsi,
                                 ROUND(m.close / m.sma_200 * 100 - 100, 1) AS pct_vs_sma200, ROUND(m.volume_try / 1e6, 1) AS volume_mn_try,
-                                ROUND(JSON_EXTRACT(fc.payload, '$.horizons[1].rank_pct') * 100) AS forecast_rank_5d
+                                ROUND({$rank['5d']} * 100) AS forecast_rank_5d_pct, ROUND({$rank['20d']} * 100) AS forecast_rank_20d_pct
                            FROM market_daily m $join
-                           LEFT JOIN forecasts fc ON fc.symbol = m.symbol AND fc.as_of = m.trade_date
+                           LEFT JOIN forecasts fc ON fc.symbol = m.symbol AND fc.as_of = " . Db::pdo()->quote((string) ($fcDay ?? '1970-01-01')) . "
                           WHERE " . implode(' AND ', $where) . " ORDER BY $order LIMIT $limit", $p);
-        return ['as_of' => $asOf, 'filters' => $f, 'count' => count($rows), 'stocks' => $rows];
+        return ['as_of' => $asOf, 'forecast_as_of' => $fcDay, 'filters' => $f, 'count' => count($rows), 'stocks' => $rows,
+                'forecast_note' => 'forecast_rank_5d_pct / forecast_rank_20d_pct: tahmin modelinin hisseyi 5 ve 20 seanslık görünümde bütün hisseler '
+                    . 'arasında kaçıncı yüzdelikte sıraladığı (100 = en iyi). Göreli sıralamadır, yön tahmini değil; boşsa o ufukta güvenilir sinyal yoktur.'];
     }
 
     // ------------------------------------------------------------------ backtest

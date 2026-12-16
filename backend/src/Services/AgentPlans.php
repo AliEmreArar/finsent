@@ -1019,13 +1019,14 @@ final class AgentPlans
             } else {
                 $day = Db::one('SELECT MAX(as_of) AS d FROM forecasts WHERE symbol = ?', [(string) array_key_first($rows)])['d'] ?? null;
                 if ($day !== null) {
-                    $modelName = 'yön tahmini (5 gün, endekse göre sıra)';
+                    $modelName = 'tahmin modeli (5 seanslık görünümde hisseler arasındaki sıra)';
                     $modelDay = (string) $day;
                     // by the primary key (symbol, as_of), a few hundred symbols at a time: the table has no index on as_of
                     // alone, every forecast run adds a full set of rows, and each row carries a large JSON document
                     foreach (array_chunk(array_map('strval', array_keys($rows)), 200) as $chunk) {
                         $in = implode(',', array_fill(0, count($chunk), '?'));
-                        foreach (Db::all('SELECT symbol, JSON_EXTRACT(payload, \'$.horizons[1].rank_pct\') AS r FROM forecasts WHERE as_of = ? AND symbol IN (' . $in . ')',
+                        // the 5-session rank by the payload's version (v3 holds [5, 20], v2 [1, 5, 20]); none where v3 has no reliable signal
+                        foreach (Db::all('SELECT symbol, ' . AgentTools::forecastRankSql('payload', 5) . ' AS r FROM forecasts WHERE as_of = ? AND symbol IN (' . $in . ')',
                                          [$day, ...$chunk]) as $r) {
                             if (isset($rows[$r['symbol']]) && is_numeric($r['r'])) {
                                 $rows[$r['symbol']]['model'] = (float) $r['r'];

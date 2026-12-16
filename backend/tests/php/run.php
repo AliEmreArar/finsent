@@ -1000,6 +1000,58 @@ check('a stored forecast is measured in weekdays against the last price day, and
     eq(\FinSent\Services\AgentTools::FORECAST_KEEP, 5);
 });
 
+check('forecast v3: the agent reads a rank, its evidence and reliability; a horizon without a signal carries no numbers', function () {
+    $hz = fn(int $d, float $r, bool $show) => ['days' => $d, 'rank_pct' => $r, 'n_ranked' => 612, 'decile' => (int) ceil($r * 10), 'p_beat' => 0.5812,
+        'bucket' => ['beat' => 0.5634, 'excess' => 0.01234], 'base_beat' => 0.4711, 'ic' => $show ? 0.0912 : 0.011, 'ic_t' => $show ? 3.41 : 0.6,
+        'ic_years' => 2024, 'reliability' => $show ? 'güçlü' : 'zayıf', 'show' => $show, 'top_decile_beat' => 0.6033, 'bottom_decile_beat' => 0.3811];
+    $f = ['version' => 'v3', 'as_of' => '2026-12-15', 'horizons' => [$hz(5, 0.4, false), $hz(20, 0.934, true)],
+          'drivers' => ['up' => [['key' => 'ret_20', 'label' => 'son 1 ayın getirisi', 'pct' => 0.912]], 'down' => []],
+          'explanation' => 'Model bugün hisseyi 1 aylık görünümde tüm hisseler arasında en üst %10 sıralıyor.',
+          'model' => ['name' => 'v3', 'trained_to' => '2025-12-01', 'evidence_years' => [2017, 2026]], 'disclaimer' => 'x'];
+    $v = \FinSent\Services\AgentTools::forecastV3($f);
+    eq([$v['model_version'], $v['kind'], count($v['horizons'])], ['v3', 'relative_ranking', 2]);
+    [$h5, $h20] = $v['horizons'];
+    eq([$h5['days'], $h5['show'], $h5['reliability'], isset($h5['rank_among_all_stocks_pct']), isset($h5['p_beat_index']), isset($h5['decile'])],
+       [5, false, 'zayıf', false, false, false]);
+    eq(str_contains($h5['note'], 'sayı') || str_contains($h5['note'], 'sıra'), true);
+    eq([$h20['rank_among_all_stocks_pct'], $h20['decile'], $h20['p_beat_index'], $h20['decile_past_beat_rate'], $h20['decile_past_excess_vs_day_avg_pct'],
+        $h20['base_beat_rate_all_stocks'], $h20['rank_ic_recent'], $h20['rank_ic_t'], $h20['rank_ic_since_year'], $h20['n_ranked']],
+       [93.0, 10, 0.581, 0.563, 1.23, 0.471, 0.091, 3.4, 2024, 612]);
+    eq($v['drivers']['pushing_rank_up'], [['feature' => 'son 1 ayın getirisi', 'stock_percentile' => 91.0]]);
+    eq($v['drivers']['pushing_rank_down'], []);
+    // the reliability note is the payload's own numbers, the 5-day horizon named as without a signal; no AUC, no direction
+    eq([str_contains($v['reliability_note'], '0,091'), str_contains($v['reliability_note'], '3,4'), str_contains($v['reliability_note'], '%60,33') || str_contains($v['reliability_note'], '%60'),
+        str_contains($v['reliability_note'], 'güvenilir sinyal yok'), str_contains($v['reliability_note'], 'AUC')], [true, true, true, true, false]);
+    eq([str_contains($v['note'], 'yön tahmini değil'), str_contains($v['note'], 'show')], [true, true]);
+    eq(str_contains($v['reliability_note'], '1 aylık (20 seans) sıralama: 2024 ve sonraki yıllarda örneklem dışı sıra korelasyonu 0,091 (t = 3,4), güvenilirlik "güçlü"; '
+        . "geçmişte en üst %10'daki hisseler endeksi %60, en alt %10'dakiler %38, bütün hisseler %47 oranında geçti."), true);
+    eq(str_contains(json_encode($v, JSON_UNESCAPED_UNICODE), 'p_up'), false);
+    // the insight's context: the same reading without the model block; a v2 row still reads, without the dead v1 fields; gold is not a stock forecast
+    $A = [\FinSent\Controllers\AnalysisController::class, 'forecastView'];
+    $c = $A($f);
+    eq([isset($c['model']), isset($c['drivers']['how']), $c['horizons'][1]['decile']], [false, false, 10]);
+    $c2 = $A(['version' => 'v2', 'horizons' => [['days' => 1, 'p_up' => 0.4123, 'p_beat' => 0.51, 'model_auc' => 0.5312, 'analog_median' => -0.00123,
+                                                  'p_up_model' => 0.4, 'p_up_analog' => 0.5]]]);
+    eq($c2, ['model_version' => 'v2', 'kind' => 'direction_probability',
+             'horizons' => [['days' => 1, 'p_up' => 0.41, 'p_beat_index' => 0.51, 'model_out_of_sample_auc' => 0.531, 'analog_median_return' => -0.0012]]]);
+    eq($A(['version' => 'gold-v1', 'horizons' => []]), null);
+});
+
+check('forecast rank SQL: the horizon is picked by the payload\'s version (v3 [5, 20] behind its show flag, v2 [1, 5, 20])', function () {
+    $sql = [\FinSent\Services\AgentTools::class, 'forecastRankSql'];
+    $s5 = $sql('fc.payload', 5);
+    eq($s5, "(CASE JSON_UNQUOTE(JSON_EXTRACT(fc.payload, '$.version')) WHEN 'v3' THEN CASE WHEN JSON_UNQUOTE(JSON_EXTRACT(fc.payload, '$.horizons[0].show')) = 'true' "
+        . "THEN JSON_EXTRACT(fc.payload, '$.horizons[0].rank_pct') END WHEN 'v2' THEN JSON_EXTRACT(fc.payload, '$.horizons[1].rank_pct') "
+        . "WHEN 'v1' THEN JSON_EXTRACT(fc.payload, '$.horizons[1].rank_pct') END)");
+    eq([str_contains($sql('payload', 20), "'$.horizons[1].show'"), str_contains($sql('payload', 20), "WHEN 'v2' THEN JSON_EXTRACT(payload, '$.horizons[2].rank_pct')")], [true, true]);
+    eq(str_contains($sql('p', 1), "WHEN 'v3' THEN NULL"), true);                     // v3 has no 1-day horizon
+    $tools = array_column(array_filter(\FinSent\Services\AgentTools::definitions(), fn($t) => isset($t['name'])), null, 'name');
+    $sort = ((array) $tools['screen_stocks']['parameters']['properties'])['sort'] ?? null;
+    eq(in_array('forecast_20d', $sort['enum'] ?? [], true) && in_array('forecast_5d', $sort['enum'] ?? [], true), true);
+    $src = (string) file_get_contents((string) (new \ReflectionClass(\FinSent\Services\AgentPlans::class))->getFileName());
+    eq(str_contains($src, 'horizons[1].rank_pct'), false);
+});
+
 check('X: the day\'s search budget refuses in Turkish, the page\'s share before the whole ceiling for a guest', function () {
     $r = [\FinSent\SocialBudget::class, 'refusal'];
     eq($r(0.0, 0.0, 3.0), null);

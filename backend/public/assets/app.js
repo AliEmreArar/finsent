@@ -639,7 +639,7 @@ async function pageStock(v, sym) {
         <span id="settle-key" hidden>Kaynak çoğu gün yalnızca kapanış fiyatını veriyor: o günlerin mumu bir önceki kapanıştan çizildi</span>
         <span style="margin-left:auto">Grafik: <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts</a></span></div>
     </div>
-    <div class="card reveal" id="fc-card" style="margin-top:16px;animation-delay:.08s"><div class="card-head"><h2>Sırada ne olabilir?</h2><span class="hint">Tüm BIST verisiyle eğitilmiş model · kalibre olasılıklar</span></div><div id="fc-model"></div><div id="fc">${skel(150)}</div></div>
+    <div class="card reveal" id="fc-card" style="margin-top:16px;animation-delay:.08s"><div class="card-head"><h2>Sırada ne olabilir?</h2><span class="hint">Hisseler arası sıralama · geçmişte test edildi</span></div><div id="fc-model"></div><div id="fc">${skel(150)}</div></div>
     <div class="card reveal" id="tk-card" style="margin-top:16px;animation-delay:.09s"><div class="card-head"><h2>Takas: hisse kimde duruyor?</h2><span class="hint"></span></div><div id="tk">${skel(220)}</div></div>
     <div class="card reveal" id="akd-card" style="margin-top:16px;animation-delay:.095s"><div class="card-head"><h2>Aracı kurum dağılımı: kim aldı, kim sattı?</h2><span class="hint"></span></div><div id="akd">${skel(220)}</div></div>
     <div class="card reveal" id="fh-card" style="margin-top:16px;animation-delay:.1s"><div class="card-head"><h2>Bu hisseyi tutan fonlar</h2><span class="hint"></span></div><div id="fh">${skel(160)}</div></div>
@@ -1203,7 +1203,60 @@ function rankWords(r) {
   if (r <= 0.25) return 'alt çeyrek';
   return 'orta bölge';
 }
+// Forecast v3 (pipeline/finsent/forecast3.py): no up/down arrow. Whether the whole market rises is not forecastable;
+// the model orders the stocks. Per horizon: the stock's percentile among today's stocks, what stocks in that decile
+// did in the out-of-sample years (beat BIST 100, excess over the day's average), the reliability of the last three
+// years, and the features that push the score up and down (the model's linear part).
+const signPct = (v, d = 1) => (v === null || v === undefined ? '–' : `${v > 0 ? '+' : ''}%${num(v * 100, d)}`);
+function renderForecastV3(box, f, when, lastPrice) {
+  const age = when.age;
+  const hz = f.horizons || [];
+  const rel = { 'güçlü': ['Güvenilirlik: iyi', 'pos'], orta: ['Güvenilirlik: orta', 'acc'], 'zayıf': ['Güvenilir sinyal yok', ''] };
+  const drv = f.drivers || {};
+  const chip = (d, up) => `<span class="pill ${up ? 'pos' : 'neg'}" title="Hisse bu özellikte tüm hisselerin %${num(d.pct * 100, 0)}'inden yüksek">${esc(d.label)} · ${num(d.pct * 100, 0)}. yüzdelik</span>`;
+  box.innerHTML = `
+    ${age ? fcOldNote(when) : ''}<div class="fc-bars">${hz.map((h) => {
+      const [rt, rc] = rel[h.reliability] || rel['zayıf'];
+      const past = age >= h.days;
+      const top = Math.max(1, Math.round((1 - h.rank_pct) * 100));
+      if (!h.show) {
+        return `<div class="fc${past ? ' past' : ''}"><div class="h">${hzName(h.days, age)} <span class="muted">· ${h.days} işlem günü</span></div>
+          <div class="p flat">• Sinyal yok</div><div class="note" style="margin-top:8px">Son yıllarda bu ufukta modelin sıralaması tutarlı çalışmadı; sayı göstermiyoruz.</div>
+          <div style="margin-top:8px"><span class="pill">${rt}</span></div></div>`;
+      }
+      const b = h.bucket || {};
+      return `<div class="fc${past ? ' past' : ''}"><div class="h">${hzName(h.days, age)} <span class="muted">· ${past ? 'süresi doldu' : `${h.days} işlem günü`}</span></div>
+        <div class="p ${h.rank_pct >= 0.75 ? 'up' : h.rank_pct <= 0.25 ? 'down' : 'flat'}">${esc(rankWords(h.rank_pct))}
+          <span class="num" style="font-size:15px;font-weight:500"> · ${h.rank_pct >= 0.5 ? `ilk %${top}` : `son %${Math.max(1, Math.round(h.rank_pct * 100))}`}</span></div>
+        <div class="range-bar" title="${num(h.n_ranked, 0)} hisse arasında ${num(h.rank_pct * 100, 0)}. yüzdelik"><i style="left:${h.rank_pct * 100}%"></i></div>
+        <div class="legend-row" style="justify-content:space-between;font-size:11px"><span>zayıf</span><span>güçlü</span></div>
+        <div class="note" style="margin-top:10px">Geçmişte bu dilimdeki (${h.decile}/10) hisselerin <b class="num ${b.beat >= h.base_beat ? 'up' : 'down'}">%${num((b.beat ?? 0) * 100, 0)}</b>'i
+          ${h.days === 5 ? '1 haftada' : '1 ayda'} BIST 100'ü geçti <span class="muted">(tüm hisselerde %${num(h.base_beat * 100, 0)})</span>;
+          günün ortalamasına göre ortalama <b class="num ${b.excess >= 0 ? 'up' : 'down'}">${signPct(b.excess)}</b>.</div>
+        <div style="margin-top:8px"><span class="pill ${rc}" title="Son yıllarda (${h.ic_years}'ten beri), eğitimde görülmemiş verilerde: sıra korelasyonu ${num(h.ic, 3)}, t ${num(h.ic_t, 1)} (0 = beceri yok)">${rt}</span></div></div>`;
+    }).join('')}</div>
+    ${drv.up?.length || drv.down?.length ? `<div class="note" style="margin:14px 0 6px">Sıralamayı en çok etkileyenler <span class="muted">(modelin doğrusal kısmına göre)</span></div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px">${(drv.up || []).map((d) => chip(d, true)).join('')}${(drv.down || []).map((d) => chip(d, false)).join('')}</div>` : ''}
+    ${f.explanation ? `<p class="callout" style="margin:14px 0 0">${esc(f.explanation)}</p>` : ''}
+    <p class="note" style="margin:10px 0 0">Bu bir yön tahmini değil: piyasanın genel yönünü hiçbir model güvenilir biçimde bilemiyor. Model hisseleri birbirine göre sıralar;
+      en üst dilim geçmişte ortalamada diğerlerinden iyi, en alt dilim kötü gitti, ama tek tek hisseler için çok yanılır.</p>
+    ${f.ranges?.horizons?.length ? `<div class="fc-range" style="margin-top:20px">
+      <div class="card-head" style="margin-bottom:10px"><h3 style="margin:0;font-size:14px">Olası fiyat aralığı</h3>
+        <span class="hint">Oynaklık tahmini · yön iddiası yok</span></div>
+      ${rangeBlock(f.ranges.horizons, f.ranges.close, '₺', f.ranges.close >= 1000 ? 0 : 2, 'fc-range-draw', when, lastPrice)}
+      <p class="note" style="margin:10px 0 0">Beklenen yıllık oynaklık <b class="num" style="color:var(--text)">${pct(f.ranges.vol_forecast_ann, 0, false)}</b>${f.ranges.vol_pctile_5y !== undefined
+        ? ` · hissenin son 5 yılına göre ${num(f.ranges.vol_pctile_5y * 100, 0)}. yüzdelik` : ''}. ${esc(f.ranges.note || '')}</p></div>` : ''}
+    <p class="note" style="margin:12px 0 0">${esc(f.disclaimer || '')} · ${fdate(f.as_of)} kapanışına göre</p>`;
+  const rd = box.querySelector('#fc-range-draw');
+  if (rd) rd.onclick = () => drawRange(f.ranges.horizons.find((h) => h.days === 20) || f.ranges.horizons.at(-1), 'TRY');
+}
 function renderForecast(box, f, lastDay = null, lastPrice = null) {
+  if (f.version === 'v3') {
+    const w = fcAge(f.as_of, lastDay);
+    if (w.old) { box.innerHTML = fcGone(w); return; }
+    renderForecastV3(box, f, w, lastPrice);
+    return;
+  }
   const hz = (f.horizons || []);
   const when = fcAge(f.as_of, lastDay), age = when.age;
   if (when.old) { box.innerHTML = fcGone(when); return; }

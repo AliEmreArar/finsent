@@ -1953,3 +1953,44 @@ kâr/zarar oranımı göreyim, bir bot başlat sürekli çalışsın."
     Han, Kang & Ryu; Zarattini vd. Donchian). Gün içi ortalamaya dönüş için kanıt zayıf, bu yüzden G5 küçük tutuldu.
     LLM ajanlarının başarısızlığı aşırı işlem ve kaldıraçtı (Alpha Arena, FINSABER).
   - **Geriye dönük test yapılmadı.** Eşikler makul varsayılanlar, ayarlanmış değerler değil.
+## 38. Hisse tahmini v3: yön oku yerine hisseler arası sıra (2026-12-16, kullanıcı isteği)
+
+İstek: "elimizde çok daha fazla veri var (fiyat, şirket raporları, bilançolar, KAP) … bankalar neye odaklanıyor araştır,
+daha güzel bir model eğitelim; sayfadaki yön tahminleri mantıklı değil, onları halledelim."
+
+Ayrıntı ve tablolar: [docs/forecast_v3.md](docs/forecast_v3.md).
+
+**v2'nin sorunu:** 15 Aralık'ta hisselerin %98'i "▼ Düşüş" gösteriyordu, 20 günlük olasılık her hissede aynıydı, ok ile
+sıra farklı modellerden geliyordu.
+
+**v3 nasıl çalışıyor:**
+- **Üretim** (`forecast3.py`): sıralama modeli. Yıllık ileri yürüyen modeller (2017'den bugüne) yılın ilk gecesi bir
+  kez eğitilir ve değişmez. Puan, içinde bulunulan yılın modelinden gelir.
+- **Kanıt:** her yılın kendi modelinin o yıla verdiği puanlardan hesaplanır, yani hiçbiri eğitildiği satırlarda
+  ölçülmez. İçeriği: IC (yıl yıl ve son 3 yıl), ondalık dilim tablosu, P_BINS ile monoton endeksi geçme oranı.
+- **Dosyalar:** model `~/finsent-data/models/forecast_v3.joblib`; kanıtın günü ve IC'si `forecast_v3.json`.
+- **Payload** `version: "v3"`: `horizons` 5 ve 20 gün; `drivers`; `explanation`; fiyat aralıkları `stock_range`'den,
+  aynen.
+- **Gece işi:** `host_research.forecast_step` artık `forecast3.run` çağırıyor. Haftalık `_train` kanıtı yeniliyor.
+- **Blok çökerse:** forecast yazılmaz, dünkü kalır. Eksik blokla yeniden eğitilmesin diye.
+
+**Okuyan her yer güncellendi:**
+- `app.js` (`renderForecastV3`);
+- `AgentTools` (`get_forecast` → `forecastV3`; `screen_stocks` → `forecastRankSql` ile sürüme göre ufuk seçimi);
+- `AgentPlans`, `AnalysisController::forecastView`;
+- istem metinleri (`AgentController`, `GrokClient`, `ClaudeClient`, `sentiment/llm.py`);
+- `jarvis_push`.
+
+v2 satırları (eski günler) hâlâ okunabiliyor.
+
+**Araştırma ve sonuç:**
+- **Veri dökümü ve literatür:** Gu-Kelly-Xiu; JKP; Türkiye için Atılgan-Günaydın (değer primi en güçlüsü), PEAD,
+  likidite.
+- **Yazılan bloklar:** `factors/fundamentals.py` (KAP "Finansal Rapor" saatine göre zaman damgalı bilanço oranları),
+  `factors/ownership.py` (takas payları, KAP olay sayıları), `factors/price_extra.py`.
+- **Denetim:** her blok ayrı bir ajanca ileriyi görme açısından denetlendi. Bilançoda IAS 29 geçişindeki erken
+  tarihleme bulundu ve düzeltildi.
+- **Sonuç:** 2023–2026'da bilanço ve takas blokları IC'yi artırmadı (0,115 → 0,110–0,112). Veri 2021–22'de başlıyor.
+  Üretimde fiyat + `price_extra` kullanılıyor. Bloklar depoda, veri biriktikçe yeniden denenecek.
+- **Model sepeti** (`alpha.py`, §20) değişmedi. v3'ün 20 günlük hgb'si sınamada sepet fazlasını +%16,2'ye çıkardı
+  (alpha +%12,4). Sepeti v3'e geçirmek ayrı bir karar; sanal portföy bağlı olduğu için yapılmadı.
