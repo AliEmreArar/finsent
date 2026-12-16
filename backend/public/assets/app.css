@@ -1068,3 +1068,8 @@ details.vp-more > summary::-webkit-details-marker { display: none; }
 details.vp-more > summary h2 { display: inline; }
 details.vp-more > summary::before { content: "▸ "; color: var(--muted); }
 details.vp-more[open] > summary::before { content: "▾ "; }
+
+/* a bot's numbers over its chart (#/binance) */
+.bn-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:8px 0}
+@media (max-width:640px){.bn-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.bn-perf{margin-top:4px}

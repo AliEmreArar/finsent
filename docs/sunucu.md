@@ -287,7 +287,7 @@ veri sürümüne kadar saklanır; 5. adımın bıraktığı sürüm ikisini de d
 | `kap-now`, yeni bildirim yokken | 2 saniye, model çağrısı yok | |
 | X'te konuşulanlar (`social-now`) | 2 hisse için 169 saniye, 0,485 dolar | Hisse başına yaklaşık 0,24 dolar; **10 hisse için günde yaklaşık 2,4 dolar, bu rakam 2 hisseden uzatıldı** |
 | Günün özeti (`brief-now`) | 65 saniye, 0,14 dolar | Günde bir |
-| Grok botu (`bots-live`) | **Ölçülmedi.** Bir çağrının girdisi 5 coinle yaklaşık 16 bin karakter (5–6 bin belirteç), tek coinle yaklaşık 4 bin karakter | 15 dakikalık bot günde 96, 5 dakikalık bot 288 çağrı yapar (üst sınır 300); haber araması ayrıca X gönderisi başına ücretlidir |
+| Grok botu (`bots-live`) | **Ölçülmedi.** Bir çağrının girdisi 5 coinle yaklaşık 22 bin karakter (1 saat / 4 saat / günlük özetlerle birlikte, 7–8 bin belirteç), tek coinle yaklaşık 5 bin karakter; bir çağrı 5–30 saniye sürdü | 15 dakikalık bot günde 96, 5 dakikalık bot 288 çağrı yapar (üst sınır 300); haber araması ayrıca X gönderisi başına ücretlidir |
 
 Yani bir işlem günü kabaca 2,5–3 dolar; en büyük kalem X araması. Azaltmak için `.env`'de
 `FINSENT_SOCIAL_TOP_N` (varsayılan 10) düşürülür. Asistanın harcaması ayrıdır ve kullanıma

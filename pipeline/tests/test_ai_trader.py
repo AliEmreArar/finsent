@@ -192,3 +192,111 @@ def test_without_a_key_it_says_so(monkeypatch):
     t = ai.AiTrader(counter=ai.CallCounter(None, 5))
     out = t.decide(_bot(), _data(), "a", {}, NOW)
     assert out["ok"] is False and "XAI_API_KEY" in out["error"] and t.counter.used(7, NOW) == 0
+
+
+# --------------------------------------------------------------------------- longer timeframes, entry prices, memory
+def test_the_longer_timeframes_are_only_those_above_the_bots_own():
+    assert ai.higher_for("15m") == ("1h", "4h", "1d")
+    assert ai.higher_for("1h") == ("4h", "1d")
+    assert ai.higher_for("4h") == ("1d",)
+
+
+def test_a_trend_view_says_where_the_close_stands():
+    up = ai.trend_view(_series([100.0 + i for i in range(220)]))
+    assert up["trend"] == "up" and up["above_sma200"] is True and up["above_sma50"] is True
+    assert up["sma20_slope_5_pct"] > 0 and up["high_prev20"] == pytest.approx(318.0 * 1.01)
+    down = ai.trend_view(_series([300.0 - i for i in range(60)]))
+    assert down["trend"] == "down" and down["above_sma200"] is None          # 60 bars: no 200-bar average
+    assert ai.trend_view({}) == {}
+
+
+def test_the_model_sees_the_longer_timeframes_entry_price_and_hours_held():
+    ctx = {"BTCUSDT": {"4h": _series([100.0 + i for i in range(60)]), "1d": _series([100.0] * 10)}}
+    bot = _bot(costs={"BTCUSDT": 0.2})                                     # 0.001 BTC bought for 0.2 USDT: entry 200
+    entries = {"BTCUSDT": {"at": datetime(2026, 12, 6, 4, 15, tzinfo=timezone.utc), "reason": "G1 kırılım"}}
+    _, user = ai.build_messages(bot, _data(), "2026-12-06T10:00:00Z", {"BTCUSDT": 250.0}, [], NOW,
+                                context=ctx, entries=entries)
+    view = json.loads(user.split("(JSON):\n", 1)[1].split("\n\nThe owner's strategy", 1)[0])
+    pos = view["account"]["positions"]["BTCUSDT"]
+    assert pos["entry_price"] == 200.0 and pos["unrealised_pct"] == 25.0 and pos["held_hours"] == 6.0
+    assert pos["highest_close_since_entry"] == 250.0                     # the bars hold nothing after 04:15 above the price
+    assert pos["entry_reason"] == "G1 kırılım"
+    tf = view["market"]["BTCUSDT"]["higher_timeframes"]
+    assert set(tf) == {"4h", "1d"} and tf["4h"]["trend"] == "up"
+    assert "higher_timeframes" not in view["market"]["ETHUSDT"]
+
+
+def test_past_decisions_are_recalled_once_after_a_restart_and_give_the_hours_held():
+    client = FakeClient()
+    asked = []
+    past = [{"bar_at": "2026-12-06T07:00:00Z", "targets": {"BTCUSDT": 0.2}, "reason": "G5 eski", "confidence": 0.7},
+            {"bar_at": "2026-12-06T07:30:00Z", "targets": {}, "reason": "Ç8 çıkış", "confidence": 0.7},
+            {"bar_at": "2026-12-06T08:00:00Z", "targets": {"BTCUSDT": 0.3}, "reason": "G1 trend yukarı", "confidence": 0.7},
+            {"bar_at": "2026-12-06T09:00:00Z", "targets": {"BTCUSDT": 0.5}, "reason": "kırılım", "confidence": 0.8}]
+    t = ai.AiTrader(client=client, model="m", counter=ai.CallCounter(None, 5),
+                    recall=lambda b: asked.append(b) or past)
+    t.decide(_bot(), _data(), "2026-12-06T10:00:00Z", {"BTCUSDT": 249.0}, NOW)
+    t.decide(_bot(), _data(), "2026-12-06T10:15:00Z", {"BTCUSDT": 249.0}, NOW)
+    assert asked == [7]                                                    # read once
+    assert len(t.history[7]) == 6                                          # four recalled, two new
+    assert "kırılım" in client.chat[0]["user"]
+    assert '"held_hours":2.2' in client.chat[0]["user"]                    # held since the 08:00 decision
+    assert '"entry_reason":"G1 trend yukarı"' in client.chat[0]["user"]      # the decision that opened it
+    t.decide(_bot(positions={}), _data(), "2026-12-06T10:30:00Z", {}, NOW)  # a stop-loss sold it
+    assert t.pending[7]["BTCUSDT"]["reason"] == "RSI 28"                   # the answer wants it again: its reason kept
+    assert '"hours_since_exit":{"BTCUSDT":0.0}' in client.chat[-1]["user"]
+
+
+def test_a_failing_recall_does_not_skip_the_bar():
+    def boom(_):
+        raise RuntimeError("no table")
+    t = ai.AiTrader(client=FakeClient(), model="m", counter=ai.CallCounter(None, 5), recall=boom)
+    assert t.decide(_bot(), _data(), "2026-12-06T10:00:00Z", {"BTCUSDT": 249.0}, NOW)["ok"] is True
+
+
+def test_the_highest_close_since_entry_reads_both_timeframes():
+    since = datetime(2026, 12, 6, 0, 2, tzinfo=timezone.utc)
+    own = _series([10.0, 12.0, 11.0, 9.0])                    # 00:00 .. 00:03
+    hourly = {"date": ["2026-12-05T23:00:00Z", "2026-12-06T00:00:00Z"], "close": [50.0, 10.5]}
+    assert ai.peak_since(since, own, hourly) == 11.0          # 00:02 and later; the 23:00 bar is before entry
+    assert ai.peak_since(since, {}) is None
+    tv = ai.trend_view(_series([100.0 + i for i in range(60)]))
+    assert tv["ema20"] > tv["ema50"] and tv["atr14"] > 0
+
+
+def test_only_what_the_copy_holds_is_an_entry_and_a_decision_gives_its_reason():
+    t = ai.AiTrader(client=FakeClient(), model="m", counter=ai.CallCounter(None, 5))
+    t._followed(1, "2026-12-06T08:00:00Z", {"ETHUSDT": 0.1}, "G5 tepki")
+    t._followed(1, "2026-12-06T08:15:00Z", {"ETHUSDT": 0.1, "BTCUSDT": 0.2}, "G1")
+    assert 1 not in t.entries                                                  # decided, not yet bought
+    entries, exits = t.held(1, {"ETHUSDT": 2.0, "SOLUSDT": 3.0}, NOW)          # the copy bought ETH only
+    assert entries["ETHUSDT"]["reason"] == "G5 tepki" and entries["ETHUSDT"]["at"].hour == 8
+    assert entries["SOLUSDT"] == {"at": NOW, "reason": None}                 # held before anything was decided
+    assert "BTCUSDT" not in entries and exits == {}                          # never bought: never told as sold
+    t._followed(1, "2026-12-06T09:00:00Z", {"BTCUSDT": 0.2}, "Ç8")
+    entries, exits = t.held(1, {"SOLUSDT": 3.0}, NOW)                        # the copy sold ETH
+    assert "ETHUSDT" not in entries and exits["ETHUSDT"] == NOW
+
+
+def test_a_bot_that_leaves_the_plan_and_comes_back_is_recalled_again_and_a_failed_read_is_retried():
+    calls = []
+
+    def recall(b):
+        calls.append(b)
+        if len(calls) == 1:
+            raise RuntimeError("TiDB away")
+        return []
+    t = ai.AiTrader(client=FakeClient(), model="m", counter=ai.CallCounter(None, 9), recall=recall)
+    t.decide(_bot(), _data(), "2026-12-06T10:00:00Z", {}, NOW)
+    t.decide(_bot(), _data(), "2026-12-06T10:15:00Z", {}, NOW)
+    t.decide(_bot(), _data(), "2026-12-06T10:30:00Z", {}, NOW)
+    assert calls == [7, 7]                                                     # retried once, then remembered
+    t.forget(set())
+    t.decide(_bot(), _data(), "2026-12-06T10:45:00Z", {}, NOW)
+    assert calls == [7, 7, 7]
+
+def test_the_peak_comes_only_from_the_bots_own_market():
+    ctx = {"BTCUSDT": {"1h": {"date": ["2026-12-06T09:00:00Z"], "close": [999.0]}, "sources": {"1h": "live"}}}
+    assert ai.own_1h(ctx, "BTCUSDT", "testnet") == {}
+    assert ai.own_1h(ctx, "BTCUSDT", "live")["close"] == [999.0]
+    assert ai.own_1h({"BTCUSDT": {"1h": {"close": [1.0]}}}, "BTCUSDT", "testnet") == {"close": [1.0]}

@@ -73,6 +73,15 @@ final class ExchangeController
             $b['stop_loss_pct'] = $b['stop_loss_pct'] !== null ? (float) $b['stop_loss_pct'] : null;
             $b['max_trades_day'] = (int) $b['max_trades_day'];
             $b['last_bar_at'] = TradeBots::isoOf($b['last_bar_at']);
+            // the gain so far, from the host's first and last value marks (the chart and the drawdown: GET .../history)
+            $ends = Db::all("(SELECT at, value_usdt, prices FROM bot_marks WHERE bot_id = ? AND value_usdt IS NOT NULL ORDER BY at ASC LIMIT 1)
+                             UNION ALL (SELECT at, value_usdt, prices FROM bot_marks WHERE bot_id = ? AND value_usdt IS NOT NULL ORDER BY at DESC LIMIT 1)",
+                [(int) $b['id'], (int) $b['id']]);
+            $perf = TradeBots::performance(TradeBots::marksOf($ends), (float) $b['budget_usdt'], $b['symbols']);
+            if ($perf !== null) {
+                unset($perf['series'], $perf['max_drawdown_pct'], $perf['marks']);
+            }
+            $b['perf'] = $perf;
             if ($b['mode'] === 'daily') {
                 $sig = Db::one('SELECT as_of, targets, status FROM bot_signals WHERE bot_id = ? ORDER BY as_of DESC LIMIT 1', [(int) $b['id']]);
                 $b['last_signal'] = $sig ? ['as_of' => $sig['as_of'], 'targets' => json_decode((string) $sig['targets'], true), 'status' => $sig['status']] : null;
@@ -557,6 +566,32 @@ final class ExchangeController
             throw new HttpError(404, 'Bot bulunamadı.');
         }
         return $bot;
+    }
+
+    /**
+     * GET /api/exchange/bots/{id}/history: how the bot has done (value against its budget and against holding its coins,
+     * the largest fall, the value over time), a Grok bot's last decisions (holds included) and the bot's last orders.
+     */
+    public static function botHistory(string $id): array
+    {
+        TradeBots::ensureTables();
+        $bot = self::bot($id);
+        $botId = (int) $bot['id'];
+        $symbols = array_values(array_filter(explode(',', (string) $bot['symbols'])));
+        // the newest 20000 marks (208 days of quarter hours) and the first one, for the baselines (twice when fewer: harmless)
+        $rows = Db::all('SELECT * FROM ((SELECT at, value_usdt, prices FROM bot_marks WHERE bot_id = ? AND value_usdt IS NOT NULL ORDER BY at DESC LIMIT 20000)
+                          UNION ALL (SELECT at, value_usdt, prices FROM bot_marks WHERE bot_id = ? AND value_usdt IS NOT NULL ORDER BY at ASC LIMIT 1)) m ORDER BY at ASC',
+            [$botId, $botId]);
+        $decisions = array_map(fn($r) => ['at' => TradeBots::isoOf($r['at']), 'targets' => $r['targets'] !== null ? (json_decode((string) $r['targets'], true) ?: new \stdClass()) : null,
+            'reason' => $r['reason'], 'confidence' => $r['confidence'] !== null ? (float) $r['confidence'] : null,
+            'value' => $r['value_usdt'] !== null ? round((float) $r['value_usdt'], 2) : null],
+            Db::all("SELECT at, targets, reason, confidence, value_usdt FROM bot_marks WHERE bot_id = ? AND kind = 'ai' ORDER BY at DESC LIMIT 60", [$botId]));
+        $orders = Db::all('SELECT symbol, side, qty, quote_usdt, price, status, note, created_at FROM exchange_orders WHERE bot_id = ? ORDER BY id DESC LIMIT 100', [$botId]);
+        $filled = Db::one("SELECT COUNT(*) AS n, COALESCE(SUM(quote_usdt), 0) AS volume FROM exchange_orders WHERE bot_id = ? AND status = 'FILLED'", [$botId]);
+        return ['bot' => $botId, 'budget_usdt' => (float) $bot['budget_usdt'], 'symbols' => $symbols,
+                'perf' => TradeBots::performance(TradeBots::marksOf($rows), (float) $bot['budget_usdt'], $symbols),
+                'decisions' => $decisions, 'orders' => $orders,
+                'filled' => ['orders' => (int) $filled['n'], 'volume_usdt' => round((float) $filled['volume'], 2)]];
     }
 
     /** POST /api/exchange/bots/{id}/{action}: pause | resume | sell (everything the bot bought, at market) | delete. */

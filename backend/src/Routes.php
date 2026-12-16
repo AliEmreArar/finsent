@@ -141,6 +141,7 @@ final class Routes
         $router->post('/api/exchange/order', [ExchangeController::class, 'order']);
         $router->post('/api/exchange/bots', [ExchangeController::class, 'createBot']);
         $router->post('/api/exchange/bots/{id}/{action}', [ExchangeController::class, 'botAction']);
+        $router->get('/api/exchange/bots/{id}/history', [ExchangeController::class, 'botHistory']);
         // markets beyond Borsa İstanbul: crypto pairs and US stocks
         $router->shared('/api/markets', [WorldController::class, 'markets']);
         $router->shared('/api/world-scan', [WorldController::class, 'scan']);

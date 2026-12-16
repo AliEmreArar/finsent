@@ -128,6 +128,26 @@ MAX_TIMEOUT_MS = 5000
 WORKER_DEATHS, WORKER_DEATH_WINDOW_S, WORKER_REST_S = 5, 300.0, 60.0
 LOG_BYTES = 4 * 1024 * 1024            # below the wrapper's own 5 MB rotation, so that only this one renames the log
 TRANSIENT = (0, 502, 503, 504)         # the copy is waking up or deploying: keep the weights and ask again
+HIGHER_MS = {"1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}
+# The bot's value is written to bot_marks this often (aligned to the quarter hour), whatever its interval; a Grok bot's
+# every decision is written there too, holds included (the copy only hears of a change of weights).
+MARK_EVERY_S = 900
+MARKS = "bot_marks"
+MARKS_DDL = f"""CREATE TABLE IF NOT EXISTS {MARKS} (
+    id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+    bot_id      BIGINT       NOT NULL,
+    at          DATETIME(3)  NOT NULL,
+    kind        VARCHAR(8)   NOT NULL,
+    value_usdt  DOUBLE       NULL,
+    cash_usdt   DOUBLE       NULL,
+    prices      JSON         NULL,
+    targets     JSON         NULL,
+    reason      VARCHAR(600) NULL,
+    confidence  DOUBLE       NULL,
+    created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_bot_marks (bot_id, at, kind),
+    KEY idx_bot_marks_bot (bot_id, id)
+) ENGINE=InnoDB""" 
 
 
 class Bar(NamedTuple):
@@ -338,6 +358,11 @@ def clean_bot(b) -> dict | None:
         qv = _f(q)
         if isinstance(s, str) and qv and qv > 0:
             positions[s] = qv
+    costs = {}
+    for s, c in (b.get("costs") or {}).items() if isinstance(b.get("costs"), dict) else ():
+        cv = _f(c)
+        if s in positions and cv and cv > 0:
+            costs[s] = cv
     last = b.get("last_targets")
     stop = _f(b.get("stop_loss_pct"))
     return {
@@ -345,7 +370,7 @@ def clean_bot(b) -> dict | None:
         "code": code, "params": b.get("params") if isinstance(b.get("params"), dict) else {},
         "config": b.get("config") if isinstance(b.get("config"), dict) else {},
         "prompt": prompt, "news": bool(b.get("news")),
-        "budget": _f(b.get("budget")) or 0.0, "cash": _f(b.get("cash")) or 0.0, "positions": positions,
+        "budget": _f(b.get("budget")) or 0.0, "cash": _f(b.get("cash")) or 0.0, "positions": positions, "costs": costs,
         "max_order": _f(b.get("max_order")),
         "last_targets": clean_targets(last, syms) if isinstance(last, dict) else None,
         "last_bar_ms": ms_of(b.get("last_bar_at")),
@@ -840,6 +865,32 @@ class Core:
 
 
 # --------------------------------------------------------------------------- the copy (tokens, requests, settings)
+def higher_stale(last_t: int | None, interval: str, now_ms: int, slack_ms: int = 5000) -> bool:
+    """A longer timeframe's bars are asked again once a newer bar of it has closed (its last closed bar opened at
+    ``last_t``: the next one closes at last_t + 2 intervals)."""
+    return last_t is None or now_ms >= last_t + 2 * HIGHER_MS[interval] + slack_ms
+
+
+def mark_row(bot: dict, prices: dict, at_ms: int, kind: str, decision: dict | None = None) -> tuple | None:
+    """One bot_marks row (bot_id, at, kind, value, cash, prices, targets, reason, confidence) or None when the bot has
+    no price here for a coin it holds (no value can be given)."""
+    value = bot_value(bot.get("cash"), bot.get("positions") or {}, prices)
+    if value is None:
+        return None
+    px = {s: prices[s] for s in bot["symbols"] if s in prices}
+    targets = reason = conf = None
+    if decision is not None:
+        if decision.get("ok"):
+            targets = json.dumps(decision.get("targets") or {}, separators=(",", ":"))
+            reason = str(decision.get("reason") or "")[:600] or None
+            conf = _f(decision.get("confidence"))
+        else:
+            reason = ("Hata: " + str(decision.get("error") or "bilinmeyen"))[:600]
+    at = datetime.fromtimestamp(at_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:23]
+    return (bot["bot"], at, kind, round(value, 6), round(float(bot.get("cash") or 0.0), 6),
+            json.dumps(px, separators=(",", ":")), targets, reason, conf)
+
+
 class Copy:
     """The serving database (tokens, settings, heartbeat) and the copy's job doors. One connection, kept open and
     opened again after an error; used from threads, so behind a lock. One attempt per request: the daemon decides when
@@ -876,6 +927,41 @@ class Copy:
 
     def set_setting(self, key: str, value: str | None) -> None:
         self._db(lambda conn: cloud.set_setting(conn, key, value))
+
+    def write_marks(self, rows: list[tuple]) -> None:
+        def go(conn):
+            with conn.cursor() as cur:
+                if not getattr(self, "marks_ready", False):
+                    cur.execute(MARKS_DDL)
+                    self.marks_ready = True
+                cur.executemany(f"INSERT IGNORE INTO {MARKS} (bot_id, at, kind, value_usdt, cash_usdt, prices, targets, reason,"
+                                " confidence) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)", rows)
+            conn.commit()
+        if rows:
+            self._db(go)
+
+    def recall(self, bot_id: int, n: int = 400) -> list[dict]:
+        """A Grok bot's last decisions (oldest first) as the trader keeps them."""
+        def go(conn):
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT at, targets, reason, confidence FROM {MARKS} WHERE bot_id = %s AND kind = 'ai'"
+                            " AND targets IS NOT NULL ORDER BY at DESC LIMIT %s", (bot_id, n))
+                return cur.fetchall()
+        try:
+            rows = self._db(go)
+        except Exception as exc:
+            if "1146" in str(exc) or "doesn't exist" in str(exc):     # no bot_marks yet: nothing decided before
+                return []
+            raise                                                      # the trader tries again at the next bar
+        out = []
+        for at, targets, reason, conf in reversed(rows or []):
+            try:
+                t = json.loads(targets) if isinstance(targets, (str, bytes)) else (targets or {})
+            except ValueError:
+                t = {}
+            out.append({"bar_at": at.strftime("%Y-%m-%dT%H:%M:%SZ") if hasattr(at, "strftime") else str(at),
+                        "targets": t, "reason": str(reason or "")[:200], "confidence": conf})
+        return out
 
     def address(self) -> tuple[str | None, str | None]:
         target = os.environ.get("FINSENT_TARGET") or ("cloud" if self.settings.mysql_tls else "local")
@@ -1064,6 +1150,8 @@ class Daemon:
         self.sent_last = 0
         self.streams = 0
         self.exit_reason = ""
+        self.higher: dict[tuple, tuple] = {}     # (network, coin, interval) -> (last closed open time, series, source network)
+        self.marked: dict[int, int] = {}                    # bot -> the quarter hour of its last value mark (ms)
 
     # ----- plan
     def apply(self, bots: dict[int, dict], at: float | None = None) -> dict:
@@ -1363,8 +1451,72 @@ class Daemon:
         data = self.core.request_data(bot["bot"], AI_WINDOW)
         if data is None:
             return None
-        return await asyncio.to_thread(self.trader.decide, bot, data, iso(t), self.core.bot_prices(bot),
-                                       datetime.now(timezone.utc))
+        context = await self._higher_context(bot)
+        prices = self.core.bot_prices(bot)
+        out = await asyncio.to_thread(self.trader.decide, bot, data, iso(t), prices, datetime.now(timezone.utc), context)
+        if out is not None:
+            row = mark_row(bot, prices, int(self.clock() * 1000), "ai", out)   # when the prices were read and Grok decided
+            if row is not None:
+                await self._write_marks([row])
+        return out
+
+    async def _higher_context(self, bot: dict) -> dict:
+        """{coin: {"1h": series, "4h": series, "1d": series}} for the timeframes longer than the bot's, from REST klines
+        kept here and asked again only when a newer bar of them has closed. They are read from the REAL market whatever
+        the bot's network: the testnet is reset now and then (on 2026-12-16 it had 15 daily bars, no 200-day average)
+        while its prices follow the real ones; a coin the real market does not list is read from the bot's network. A
+        failed request keeps the older bars (or none: the model then sees the bot's own interval only)."""
+        from . import ai_trader
+
+        out: dict = {}
+        now_ms = int(self.clock() * 1000)
+        for sym in bot["symbols"]:
+            for iv in ai_trader.higher_for(bot["interval"]):
+                key = (bot["network"], sym, iv)
+                last_t, series, source = self.higher.get(key, (None, None, None))
+                if higher_stale(last_t, iv, now_ms):
+                    for net in dict.fromkeys(("live", bot["network"])):
+                        try:
+                            rows = await asyncio.to_thread(self.fetch, net, sym, iv, ai_trader.HIGHER_BARS + 1)
+                            bars = parse_rest(rows, now_ms)
+                        except Exception as exc:  # noqa: BLE001 - 400 (not listed), 429, a timeout: the next source
+                            log.info("live: %s %s %s klines not read: %s", net, sym, iv, str(exc)[:120])
+                            continue
+                        if bars:
+                            buf = BarBuffer(ai_trader.HIGHER_BARS)
+                            buf.merge(bars)
+                            last_t, series, source = buf.last_t, buf.series(ai_trader.HIGHER_BARS), net
+                            self.higher[key] = (last_t, series, source)
+                            break
+                if series:
+                    out.setdefault(sym, {})[iv] = series
+                    out[sym].setdefault("sources", {})[iv] = source     # which market each timeframe was read from
+        keep = {(b["network"], s, iv) for b in self.core.bots.values() if b["mode"] == "ai"
+                for s in b["symbols"] for iv in ai_trader.higher_for(b["interval"])}
+        for key in [k for k in self.higher if k not in keep]:
+            del self.higher[key]
+        return out
+
+    async def _write_marks(self, rows: list[tuple]) -> None:
+        try:
+            await asyncio.to_thread(self.copy.write_marks, rows)
+        except Exception as exc:  # noqa: BLE001 - a lost mark loses a point of the chart, nothing else
+            log.info("live: marks not written: %s", str(exc)[:150])
+
+    def due_marks(self, now: float) -> list[tuple]:
+        """The value marks of this quarter hour not yet written (one per bot)."""
+        q = int(now // MARK_EVERY_S * MARK_EVERY_S * 1000)
+        rows = []
+        for bot_id, bot in self.core.bots.items():
+            if self.marked.get(bot_id) == q:
+                continue
+            row = mark_row(bot, self.core.bot_prices(bot), q, "mark")
+            if row is not None:
+                self.marked[bot_id] = q
+                rows.append(row)
+        for bot_id in [b for b in self.marked if b not in self.core.bots]:
+            del self.marked[bot_id]
+        return rows
 
     async def _timer_loop(self) -> None:
         last_stop_check = 0.0
@@ -1377,6 +1529,9 @@ class Daemon:
                 last_stop_check = now
                 if self.core.check_stops(now):
                     self.wake.set()
+                marks = self.due_marks(now)
+                if marks:
+                    self._spawn(self._write_marks(marks))
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self.stop.wait(), 0.5)
 
@@ -1505,6 +1660,12 @@ def make_trader(settings: Settings, data_dir: Path):
     return ai_trader.AiTrader(settings, counter=counter)
 
 
+def wire_recall(trader, copy: "Copy") -> None:
+    """The trader reads a bot's past decisions from bot_marks after a restart."""
+    if trader is not None and getattr(trader, "recall", "absent") is None:
+        trader.recall = copy.recall
+
+
 def once_plan(settings: Settings, copy: Copy | None = None) -> dict:
     """``finsent bots-live --once-plan``: ask for the plan once and say what would run (counts only; nothing trades)."""
     copy = copy or Copy(settings)
@@ -1546,6 +1707,7 @@ def run(settings: Settings, plan_only: bool = False) -> dict:
         if command is None:
             log.warning("live: no sandbox (%s): code bots will not run", why)
         daemon = Daemon(settings, command=command, why_no_sandbox=why, trader=make_trader(settings, data_dir), data_dir=data_dir)
+        wire_recall(daemon.trader, daemon.copy)
         log.info("live: started (%s, sandbox: %s)", VERSION, "yes" if command else "no")
         return asyncio.run(daemon.run())
     finally:

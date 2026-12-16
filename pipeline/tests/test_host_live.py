@@ -922,3 +922,121 @@ def test_once_plan_counts_and_trades_nothing(monkeypatch):
     assert out["ok"] and (out["bots_in_plan"], out["bots"], out["code"], out["ai"]) == (3, 2, 1, 1)
     assert out["networks"] == ["live", "testnet"] and out["streams"] == 3 and out["sandbox"] is False
     assert [p for p, _ in copy.asked] == ["live-plan"]
+
+
+# --------------------------------------------------------------------------- longer timeframes and value marks
+H = 3_600_000
+
+
+def test_the_copys_costs_come_through_only_for_coins_held():
+    b = hl.clean_bot(plan_bot(1, mode="ai", interval="15m", positions={"BTCUSDT": 0.01},
+                              costs={"BTCUSDT": 400.0, "ETHUSDT": 9.0, "XRPUSDT": "x"}))
+    assert b["costs"] == {"BTCUSDT": 400.0}
+    assert hl.clean_bot(plan_bot(1))["costs"] == {}
+
+
+def test_a_longer_timeframe_is_asked_again_only_after_a_newer_bar_closed():
+    assert hl.higher_stale(None, "1h", T0)
+    assert not hl.higher_stale(T0 - H, "1h", T0 + H - 1)            # the T0 bar is still forming
+    assert hl.higher_stale(T0 - H, "1h", T0 + H + 5000)             # it closed (with five seconds' slack)
+
+
+def test_a_mark_is_the_bots_value_at_these_prices_with_the_decision():
+    bot = hl.clean_bot(plan_bot(3, mode="ai", interval="15m", cash=40.0, positions={"BTCUSDT": 0.5}))
+    row = hl.mark_row(bot, {"BTCUSDT": 200.0, "ETHUSDT": 10.0}, T0, "ai",
+                      {"ok": True, "targets": {"BTCUSDT": 0.7}, "reason": "trend yukarı", "confidence": 0.8})
+    assert row[:5] == (3, "2025-12-06 10:00:00.000", "ai", 140.0, 40.0)
+    assert json.loads(row[5]) == {"BTCUSDT": 200.0, "ETHUSDT": 10.0} and json.loads(row[6]) == {"BTCUSDT": 0.7}
+    assert row[7:] == ("trend yukarı", 0.8)
+    failed = hl.mark_row(bot, {"BTCUSDT": 200.0}, T0, "ai", {"ok": False, "error": "Grok yanıt vermedi"})
+    assert failed[6] is None and failed[7] == "Hata: Grok yanıt vermedi"
+    assert hl.mark_row(bot, {"ETHUSDT": 10.0}, T0, "mark") is None    # a held coin without a price: no value
+
+
+def test_value_marks_are_written_once_a_quarter_hour_per_bot(tmp_path):
+    d = hl.Daemon(object(), copy=FakeCopy({"bots": []}), command=None, data_dir=tmp_path)
+    d.core.apply_plan(hl.clean_plan({"bots": [plan_bot(1), plan_bot(2, symbols=("XRPUSDT",), positions={"XRPUSDT": 3.0})]}))
+    d.core.prices[("testnet", "BTCUSDT")] = 100.0
+    rows = d.due_marks(T0 / 1000 + 1)
+    assert [r[0] for r in rows] == [1]                              # bot 2 holds a coin with no price yet
+    d.core.prices[("testnet", "XRPUSDT")] = 2.0
+    assert [r[0] for r in d.due_marks(T0 / 1000 + 60)] == [2]
+    assert d.due_marks(T0 / 1000 + 120) == []
+    assert [r[0] for r in d.due_marks(T0 / 1000 + hl.MARK_EVERY_S)] == [1, 2]
+    assert rows[0][1] == "2025-12-06 10:00:00.000" and rows[0][3] == 100.0
+
+
+def test_a_grok_bot_gets_the_longer_timeframes_and_its_decision_is_marked(tmp_path):
+    asked, written, nets = [], [], []
+
+    def fetch(network, sym, interval, limit):
+        asked.append((sym, interval))
+        nets.append(network)
+        if network == "live" and interval == "4h":
+            raise RuntimeError("klines: HTTP 400")                  # not listed on the real market: the bot's own network
+        step = hl.HIGHER_MS[interval]
+        last = (T0 // step) * step - step
+        return rest_rows(last, 30, step)
+
+    class Trader:
+        recall = None
+
+        def is_busy(self, bot):
+            return False
+
+        def forget(self, keep):
+            pass
+
+        def decide(self, bot, data, bar_at, prices, now, context):
+            self.context = context
+            return {"ok": True, "targets": {"BTCUSDT": 0.5}, "reason": "r", "confidence": 0.6}
+
+    class Copy(FakeCopy):
+        def write_marks(self, rows):
+            written.extend(rows)
+
+    async def go():
+        trader = Trader()
+        d = hl.Daemon(object(), copy=Copy({"bots": []}), command=None, fetch=fetch, data_dir=tmp_path, trader=trader,
+                      clock=lambda: (T0 + 5000) / 1000)
+        d.core.apply_plan(hl.clean_plan({"bots": [plan_bot(1, mode="ai", interval="1h", symbols=("BTCUSDT",))]}))
+        d.core.buffers[("testnet", "BTCUSDT", "1h")].merge(bars(50, start=T0 - 50 * H, step=H))
+        d.core.prices[("testnet", "BTCUSDT")] = 100.0
+        out = await d._run_ai(d.core.bots[1], T0 - H)
+        assert out["ok"] and set(trader.context["BTCUSDT"]) == {"4h", "1d", "sources"}
+        assert trader.context["BTCUSDT"]["sources"] == {"4h": "testnet", "1d": "live"}
+        assert len(trader.context["BTCUSDT"]["1d"]["close"]) == 30
+        assert sorted(asked) == [("BTCUSDT", "1d"), ("BTCUSDT", "4h"), ("BTCUSDT", "4h")]
+        assert sorted(nets) == ["live", "live", "testnet"]           # the real market first, then the bot's own
+        await d._run_ai(d.core.bots[1], T0)
+        assert len(asked) == 3                                      # no newer 4h or daily bar: not asked again
+        assert [(r[0], r[2], json.loads(r[6])) for r in written] == [(1, "ai", {"BTCUSDT": 0.5})] * 2
+    asyncio.run(go())
+
+
+def test_recall_reads_the_bots_last_decisions_oldest_first():
+    from datetime import datetime as dt
+
+    class Conn:
+        def cursor(self):
+            conn = self
+
+            class C:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def execute(self, sql, args):
+                    conn.sql, conn.args = sql, args
+
+                def fetchall(self):
+                    return [(dt(2026, 12, 6, 10, 15), '{"BTCUSDT":0.5}', "ikinci", 0.7),
+                            (dt(2026, 12, 6, 10, 0), '{}', "birinci", 0.6)]
+            return C()
+
+    copy = hl.Copy(object(), connect=lambda s: Conn())
+    got = copy.recall(9)
+    assert [g["reason"] for g in got] == ["birinci", "ikinci"] and got[1]["targets"] == {"BTCUSDT": 0.5}
+    assert got[0]["bar_at"] == "2026-12-06T10:00:00Z"

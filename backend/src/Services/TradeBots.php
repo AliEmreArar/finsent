@@ -168,6 +168,22 @@ final class TradeBots
             UNIQUE KEY uq_bot_ticks (bot_id, bar_at),
             KEY idx_bot_ticks_bot (bot_id, id)
         ) ENGINE=InnoDB");
+        // written by the host (host_live.py): the bot's value every quarter hour, and every decision of a Grok bot
+        Db::exec("CREATE TABLE IF NOT EXISTS bot_marks (
+            id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+            bot_id      BIGINT       NOT NULL,
+            at          DATETIME(3)  NOT NULL,
+            kind        VARCHAR(8)   NOT NULL,
+            value_usdt  DOUBLE       NULL,
+            cash_usdt   DOUBLE       NULL,
+            prices      JSON         NULL,
+            targets     JSON         NULL,
+            reason      VARCHAR(600) NULL,
+            confidence  DOUBLE       NULL,
+            created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uq_bot_marks (bot_id, at, kind),
+            KEY idx_bot_marks_bot (bot_id, id)
+        ) ENGINE=InnoDB");
         self::ensureColumns();
         self::pauseForbiddenLive();
         self::$ensured = true;
@@ -591,6 +607,77 @@ final class TradeBots
     }
 
     /** A bot's value with these prices: its cash and its coins (a coin without a price counts 0). @param array<string,float> $held @param array<string,float> $prices */
+    /**
+     * How a bot has done, from its value marks (pure; tested). $marks: [{at, value, prices: {SYM: price}}] oldest first.
+     * The gain is the last value against the budget; "hold" is what the first mark's value would be worth had it been split
+     * equally over the bot's coins at their first prices and left there (as a gain on the budget, like the bot's own); the drawdown is the largest fall of the value
+     * from an earlier high. The series is thinned to at most $points points (the first and the last are always kept).
+     * @param list<array{at:string, value:float, prices:array<string,float>}> $marks in any order (ISO times)
+     * @param list<string> $symbols
+     * @return array<string,mixed>|null null without marks
+     */
+    public static function performance(array $marks, float $budget, array $symbols, int $points = 400): ?array
+    {
+        $marks = array_values(array_filter($marks, fn($m) => is_numeric($m['value'] ?? null)));
+        usort($marks, fn($a, $b) => strcmp((string) $a['at'], (string) $b['at']));     // a UNION keeps no order
+        if (!$marks || $budget <= 0) {
+            return null;
+        }
+        // each coin's first price (a coin the host had no price for at the first mark starts at its first known one), and
+        // holding starts from the first mark's value: a bot made before the marks began is compared over the same span
+        $p0 = [];
+        foreach ($marks as $m) {
+            foreach ($symbols as $s) {
+                if (!isset($p0[$s]) && (float) ($m['prices'][$s] ?? 0) > 0) {
+                    $p0[$s] = (float) $m['prices'][$s];
+                }
+            }
+        }
+        $v0 = (float) $marks[0]['value'];
+        $holdAt = function (array $prices) use ($p0, $symbols, $v0): ?float {
+            $r = [];
+            foreach ($symbols as $s) {
+                if (($p0[$s] ?? 0) > 0 && ($prices[$s] ?? 0) > 0) {
+                    $r[] = (float) $prices[$s] / (float) $p0[$s];
+                }
+            }
+            return count($r) === count($symbols) && $r ? $v0 * array_sum($r) / count($r) : null;
+        };
+        $peak = -INF;
+        $dd = 0.0;
+        $series = [];
+        foreach ($marks as $m) {
+            $v = (float) $m['value'];
+            $peak = max($peak, $v);
+            if ($peak > 0) {
+                $dd = max($dd, 1 - $v / $peak);
+            }
+            $series[] = [$m['at'], round($v, 2), ($h = $holdAt($m['prices'] ?? [])) !== null ? round($h, 2) : null];
+        }
+        $n = count($series);
+        if ($n > $points) {
+            $step = ($n - 1) / ($points - 1);
+            $thin = [];
+            for ($i = 0; $i < $points; $i++) {
+                $thin[] = $series[(int) round($i * $step)];
+            }
+            $series = $thin;
+        }
+        $last = $marks[$n - 1];
+        $value = (float) $last['value'];
+        $hold = $holdAt($last['prices'] ?? []);
+        return ['value' => round($value, 2), 'pnl' => round($value - $budget, 2), 'pnl_pct' => round(($value / $budget - 1) * 100, 2),
+                'hold_pct' => $hold !== null ? round(($hold / $budget - 1) * 100, 2) : null, 'max_drawdown_pct' => round($dd * 100, 2),
+                'first_at' => $marks[0]['at'], 'last_at' => $last['at'], 'marks' => $n, 'series' => $series];
+    }
+
+    /** Marks as performance() takes them, from bot_marks rows {at, value_usdt, prices}. */
+    public static function marksOf(array $rows): array
+    {
+        return array_map(fn($r) => ['at' => self::isoOf($r['at']), 'value' => $r['value_usdt'] !== null ? (float) $r['value_usdt'] : null,
+            'prices' => array_map('floatval', json_decode((string) ($r['prices'] ?? ''), true) ?: [])], $rows);
+    }
+
     public static function valueOf(float $cash, array $held, array $prices): float
     {
         $v = $cash;
@@ -686,10 +773,11 @@ final class TradeBots
                            LEFT JOIN strategies s ON s.id = b.strategy_id AND s.owner = b.owner
                           WHERE b.status = 'active' AND b.`mode` IN ('live', 'ai')" . self::liveFilterSql(self::liveSetting()) . ' ORDER BY b.id LIMIT 500');
         $ids = array_map(fn($b) => (int) $b['id'], $rows);
-        $pos = [];
+        $pos = $cost = [];
         if ($ids) {
-            foreach (Db::all('SELECT bot_id, symbol, qty FROM bot_positions WHERE bot_id IN (' . implode(',', $ids) . ')') as $p) {
+            foreach (Db::all('SELECT bot_id, symbol, qty, cost_usdt FROM bot_positions WHERE bot_id IN (' . implode(',', $ids) . ')') as $p) {
                 $pos[(int) $p['bot_id']][(string) $p['symbol']] = (float) $p['qty'];
+                $cost[(int) $p['bot_id']][(string) $p['symbol']] = (float) $p['cost_usdt'];
             }
         }
         $bots = [];
@@ -721,6 +809,7 @@ final class TradeBots
                        'code' => $code, 'params' => $params, 'config' => $config,
                        'prompt' => $mode === 'ai' ? (string) $b['prompt'] : null, 'news' => $mode === 'ai' && (int) $b['news'] === 1,
                        'budget' => (float) $b['budget_usdt'], 'cash' => (float) $b['cash_usdt'], 'positions' => ($pos[$id] ?? []) ?: new \stdClass(),
+                       'costs' => ($cost[$id] ?? []) ?: new \stdClass(),
                        'max_order' => (float) $b['max_order_usdt'], 'last_targets' => $last === null ? null : ($last ?: new \stdClass()),
                        'last_bar_at' => self::isoOf($b['last_bar_at']), 'stop_loss_pct' => $b['stop_loss_pct'] !== null ? (float) $b['stop_loss_pct'] : null];
         }

@@ -1913,3 +1913,43 @@ her davetlinin erişimi kaldırılır.
   adlarını yazar).
 - Access kipinde (`FINSENT_SIGNIN=access`) misafirin adı yok (o kipte `access_people` satırı tutulmaz): profil "Değiştir"
   göstermez, `POST /api/me/name` 403 verir; şifre ve oturum bölümleri de o kipte yok.
+
+## 37. Grok botu: çok zamanlı bağlam, değer kayıtları, kâr/zarar; deneme ağında çalışan strateji (2026-12-16, kullanıcı isteği)
+
+İstek: "bir strateji geliştir, Grok API ile sürdürerek bağladığım Binance test API üstünde alım satım yapsın … kazancımı,
+kâr/zarar oranımı göreyim, bir bot başlat sürekli çalışsın."
+
+- **Grok'un gördüğü** (`ai_trader.py`):
+  - Botun mumlarına ek olarak, bottan uzun her zaman diliminin (1 saat, 4 saat, gün) özeti gidiyor (`trend_view`):
+    SMA 20/50/200, EMA 20/50, RSI, ATR (mutlak ve yüzde), önceki 20 mumun en yükseği/en düşüğü, 1/6/30 mumluk değişim, trend.
+  - Her pozisyon için ortalama giriş fiyatı (kopyanın `bot_positions.cost_usdt`'si; plan artık `costs` taşır),
+    gerçekleşmemiş kazanç, tutma süresi, girişten beri en yüksek kapanış ve pozisyonu açan kararın gerekçesi gidiyor.
+    Son satıştan beri geçen saat de veriliyor. Son 8 karar gösteriliyor.
+- **Üst zaman dilimleri gerçek piyasadan okunuyor** (`host_live.Daemon._higher_context`):
+  - Testnet ara ara sıfırlanıyor; 2026-12-16'da yalnızca 15 günlük mumu vardı, 200 günlük ortalama çıkmıyordu.
+  - Fiyatları gerçek piyasayı izliyor (BTC 44.032 / 44.018). Bu yüzden 1h/4h/1d önce data-api.binance.vision'dan,
+    o coin orada yoksa botun ağından okunuyor.
+  - Yeni bir mum kapanmadıkça yeniden sorulmuyor (`higher_stale`).
+- **Değer kayıtları** (`bot_marks`, sunucu yazar; DDL hem `host_live.MARKS_DDL` hem `TradeBots::ensureTables`):
+  - Her canlı/Grok botun değeri çeyrek saatte bir yazılıyor (`kind='mark'`). Değer = nakit + coinler × sunucunun fiyatları.
+  - Grok'un her kararı yazılıyor (`kind='ai'`), "bekle" kararları da. Kopya yalnız ağırlık değişince haberdar olduğu için
+    bunlar başka yerde tutulmuyordu.
+  - Yeniden başlayan daemon son 400 kararı buradan okuyup hangi pozisyonun ne zaman, hangi kuralla açıldığını hatırlıyor.
+- **Sayfa** (`#/binance`):
+  - Bot kartında şu anki değer, kâr/zarar (USDT ve %) ve "aynı coinleri eşit alıp tutsaydın" karşılaştırması var
+    (ilk değer kaydının fiyatlarıyla).
+  - "Performans grafiği, kararlar ve emirler" açılınca `GET /api/exchange/bots/{id}/history` geliyor:
+    değer / al-tut / bütçe grafiği, en büyük düşüş, gerçekleşen emir sayısı ve hacim, Grok'un son 60 kararı (güveniyle),
+    botun son 100 emri. Hesap `TradeBots::performance` (saf, test edildi).
+- **Strateji** (botun metni; araştırma notları oturumda):
+  - Rejim: günlük 200/50 ortalama ve 4 saatlik EMA 20/50.
+  - Oynaklığa göre boy: 3 / günlük ATR%, coin başına en çok 0,35, toplam en çok 0,95.
+  - Girişler: G1 1 saatlik 20 mum kırılımı, hacim ≥ 1,2×; G2 güçlü trendde 15 dk RSI < 30 geri çekilme; G5 düşüş
+    rejiminde küçük tepki alımı (1 saatlik RSI < 30 ve 15 dk dönüş, coin başına 0,08, toplam ≤ 0,24).
+  - Çıkışlar: 2 × ATR stop, 3 × ATR iz süren stop, trend bozulması; G1'de sabit kâr alma yok, G2/G5'te hedefte kâr al
+    ve süre sınırı.
+  - Gereksiz işlemi azaltma: %5'ten küçük değişiklik yok, G1/G2'de 4 saat bekleme, çıkıştan sonra 2 saat yeniden giriş yok.
+  - Dayanak: kriptoda zaman serisi momentumu ve trend takibi masraflardan sonra da kanıtlı (Liu & Tsyvinski;
+    Han, Kang & Ryu; Zarattini vd. Donchian). Gün içi ortalamaya dönüş için kanıt zayıf, bu yüzden G5 küçük tutuldu.
+    LLM ajanlarının başarısızlığı aşırı işlem ve kaldıraçtı (Alpha Arena, FINSABER).
+  - **Geriye dönük test yapılmadı.** Eşikler makul varsayılanlar, ayarlanmış değerler değil.

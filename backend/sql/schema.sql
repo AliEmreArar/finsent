@@ -873,6 +873,24 @@ CREATE TABLE IF NOT EXISTS bot_ticks (
     KEY idx_bot_ticks_bot (bot_id, id)
 ) ENGINE=InnoDB;
 
+-- written by the always-on host (host_live.py): a live or Grok bot's value every quarter hour (kind 'mark') and each
+-- decision of a Grok bot, holds included (kind 'ai'); read for the bot's gain, its chart and its decisions
+CREATE TABLE IF NOT EXISTS bot_marks (
+    id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+    bot_id      BIGINT       NOT NULL,
+    at          DATETIME(3)  NOT NULL,
+    kind        VARCHAR(8)   NOT NULL,
+    value_usdt  DOUBLE       NULL,
+    cash_usdt   DOUBLE       NULL,
+    prices      JSON         NULL,
+    targets     JSON         NULL,
+    reason      VARCHAR(600) NULL,
+    confidence  DOUBLE       NULL,
+    created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_bot_marks (bot_id, at, kind),
+    KEY idx_bot_marks_bot (bot_id, id)
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS exchange_orders (
     id          BIGINT AUTO_INCREMENT PRIMARY KEY,
     owner       VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,

@@ -1358,6 +1358,24 @@ check('live and AI bots: intervals, weights, stop-loss, prompts, candle times, c
     eq($T::stopHit(10, 100, null), false);
     eq($T::stopHit(10, 100, 0), false);
     eq(round($T::valueOf(40, ['BTCUSDT' => 0.001, 'XUSDT' => 5], ['BTCUSDT' => 50000.0]), 6), 90.0);   // a coin without a price counts 0
+    // how a bot has done: gain on the budget, against holding its coins equally, the largest fall, a thinned series
+    $m = [['at' => 't0', 'value' => 1000.0, 'prices' => ['BTCUSDT' => 100.0, 'ETHUSDT' => 10.0]],
+          ['at' => 't1', 'value' => 1200.0, 'prices' => ['BTCUSDT' => 120.0, 'ETHUSDT' => 10.0]],
+          ['at' => 't2', 'value' => null, 'prices' => []],
+          ['at' => 't3', 'value' => 900.0, 'prices' => ['BTCUSDT' => 110.0, 'ETHUSDT' => 13.0]]];
+    $p = $T::performance($m, 1000.0, ['BTCUSDT', 'ETHUSDT']);
+    eq([$p['value'], $p['pnl'], $p['pnl_pct'], $p['hold_pct'], $p['max_drawdown_pct'], $p['marks']], [900.0, -100.0, -10.0, 20.0, 25.0, 3]);
+    eq($p['series'][1], ['t1', 1200.0, 1100.0]);
+    eq($T::performance([], 1000.0, ['BTCUSDT']), null);
+    eq($T::performance($m, 1000.0, ['BTCUSDT', 'XRPUSDT'])['hold_pct'], null);            // a coin never priced: no comparison
+    $late = [['at' => 'a', 'value' => 500.0, 'prices' => ['BTCUSDT' => 100.0]],                // made before the marks began,
+             ['at' => 'b', 'value' => 600.0, 'prices' => ['BTCUSDT' => 100.0, 'ETHUSDT' => 10.0]],   // ETH priced late
+             ['at' => 'c', 'value' => 650.0, 'prices' => ['BTCUSDT' => 120.0, 'ETHUSDT' => 10.0]]];
+    eq($T::performance($late, 1000.0, ['BTCUSDT', 'ETHUSDT'])['hold_pct'], -45.0);             // 500 x 1.1 = 550 of 1000
+    $many = array_map(fn($i) => ['at' => sprintf('t%03d', $i), 'value' => 100.0 + $i, 'prices' => ['BTCUSDT' => 1.0]], range(0, 999));
+    $thin = $T::performance(array_reverse($many), 100.0, ['BTCUSDT'], 50)['series'];                // newest first in: sorted
+    eq([count($thin), $thin[0][0], $thin[49][0]], [50, 't000', 't999']);
+    eq($T::marksOf([['at' => '2026-12-16 10:15:00.000', 'value_usdt' => '12.5', 'prices' => '{"BTCUSDT":"44000.1"}']])[0]['prices'], ['BTCUSDT' => 44000.1]);
     // the strategy text of an AI bot
     eq($T::cleanPrompt("  RSI 30'un altına inince al,\r\n\r\n\r\n\r\n70'in üstünde sat.\x07  "), "RSI 30'un altına inince al,\n\n70'in üstünde sat.");
     eq($T::cleanPrompt('kısa'), null);

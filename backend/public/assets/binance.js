@@ -353,6 +353,57 @@
       return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit' })} ${t}`;
     };
 
+    // The gain so far (from the host's value marks, every quarter hour): value, gain on the budget, and what holding the
+    // bot's coins equally from the first mark would have made. A percent of the budget, as a signed figure.
+    const sgnPct = (v, d = 2) => (v === null || v === undefined ? '–' : `${v > 0 ? '+' : ''}%${num(v, d)}`);
+    const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
+    function perfLine(b) {
+      const pf = b.perf;
+      if (!pf) return (b.mode || 'daily') === 'daily' ? '' : '<div class="small muted">Kâr/zarar, motor botun değerini ilk kez kaydedince görünür (15 dakikada bir).</div>';
+      return `<div class="small bn-perf">Şu anki değer <b class="num">${usd(pf.value)}</b> · kâr/zarar <b class="num ${cls(pf.pnl)}">${pf.pnl > 0 ? '+' : ''}${usd(pf.pnl)} (${sgnPct(pf.pnl_pct)})</b>
+        ${pf.hold_pct !== null && pf.hold_pct !== undefined ? ` · aynı coinleri eşit alıp tutsaydın <b class="num ${cls(pf.hold_pct)}">${sgnPct(pf.hold_pct)}</b>` : ''}
+        <span class="muted">· ${barTime(pf.first_at)} → ${barTime(pf.last_at)}</span></div>`;
+    }
+
+    // the bot's chart (value against holding), its numbers, Grok's decisions (holds included) and its orders
+    async function loadHistory(box, id) {
+      box.innerHTML = '<div class="skeleton" style="height:160px"></div>';
+      let h;
+      try { h = await api(`/exchange/bots/${id}/history`); } catch (e) { box.innerHTML = `<div class="empty small">${esc(e.message)}</div>`; return; }
+      const pf = h.perf;
+      const dec = h.decisions || [];
+      const ord = h.orders || [];
+      const cid = `bn-chart-${id}`;
+      box.innerHTML = `${pf ? `<div class="bn-stats small">
+          <div class="stat"><div class="l">Değer</div><div class="v num">${usd(pf.value)}</div></div>
+          <div class="stat"><div class="l">Kâr/zarar</div><div class="v num ${cls(pf.pnl)}">${sgnPct(pf.pnl_pct)}</div></div>
+          <div class="stat"><div class="l">Al-tut (eşit)</div><div class="v num ${cls(pf.hold_pct)}">${sgnPct(pf.hold_pct)}</div></div>
+          <div class="stat"><div class="l">En büyük düşüş</div><div class="v num ${pf.max_drawdown_pct ? 'down' : ''}">${pf.max_drawdown_pct ? `-%${num(pf.max_drawdown_pct, 2)}` : '%0'}</div></div></div>
+        <div class="small muted">Gerçekleşen ${h.filled.orders} emir, toplam ${usd(h.filled.volume_usdt, 0)} işlem hacmi (Binance her işlemde yaklaşık %0,1 komisyon alır). Bütçe ${usd(h.budget_usdt)}.</div>
+        <div style="height:200px;margin-top:8px"><canvas id="${cid}"></canvas></div>`
+        : '<div class="small muted">Henüz değer kaydı yok: motor botun değerini 15 dakikada bir yazar.</div>'}
+        ${dec.length ? `<details style="margin-top:8px" open><summary class="small">Grok'un son kararları (${dec.length}) · bekle kararları dahil</summary>
+          <table class="tbl flat small"><tr><th>Mum</th><th>Hedef</th><th>Güven</th><th>Gerekçe</th></tr>
+          ${dec.map((d) => `<tr><td class="num">${barTime(d.at)}</td><td>${d.targets ? weightsTxt(d.targets) : '–'}</td>
+            <td class="num">${d.confidence !== null && d.confidence !== undefined ? `%${num(d.confidence * 100, 0)}` : '–'}</td><td class="wrap muted">${esc(d.reason || '')}</td></tr>`).join('')}</table></details>` : ''}
+        ${ord.length ? `<details style="margin-top:8px"><summary class="small">Botun emirleri (${ord.length})</summary>
+          <table class="tbl flat small"><tr><th>Zaman</th><th>Parite</th><th>Yön</th><th>Miktar</th><th>Tutar</th><th>Fiyat</th><th>Durum</th></tr>
+          ${ord.map((o) => `<tr><td>${ftime(o.created_at)}</td><td>${esc(o.symbol)}</td><td class="${o.side === 'buy' ? 'up' : 'down'}">${o.side === 'buy' ? 'al' : 'sat'}</td>
+            <td class="num">${qtyTxt(o.qty)}</td><td class="num">${usd(o.quote_usdt)}</td><td class="num">${o.price ? num(Number(o.price), 4) : '–'}</td><td>${esc(o.status)}</td></tr>`).join('')}</table></details>` : ''}`;
+      if (pf && pf.series.length > 1) {
+        chart(cid, {
+          type: 'line',
+          data: { labels: pf.series.map((x) => barTime(x[0])), datasets: [
+            { label: 'Bot', data: pf.series.map((x) => x[1]), borderColor: css('--accent'), borderWidth: 2, pointRadius: 0, tension: .2 },
+            { label: 'Al-tut', data: pf.series.map((x) => x[2]), borderColor: 'rgba(163,162,157,.6)', borderWidth: 1.5, borderDash: [4, 3], pointRadius: 0, tension: .2 },
+            { label: 'Bütçe', data: pf.series.map(() => h.budget_usdt), borderColor: 'rgba(255,255,255,.18)', borderWidth: 1, pointRadius: 0 }] },
+          options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, animation: false,
+            plugins: { legend: { display: true, labels: { boxWidth: 10 } } },
+            scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 6 } }, y: { position: 'right' } } },
+        });
+      }
+    }
+
     function engineLine(e, bots) {
       if (!e) return '';
       const live = bots.filter((b) => b.mode && b.mode !== 'daily').length;
@@ -376,6 +427,7 @@
           <span class="muted small">${b.symbols.map(esc).join(', ')}</span></div>
         <div class="small">Bütçe ${usd(b.budget_usdt)} · botun nakdi ${usd(b.cash_usdt)} · tek emir en çok ${usd(b.max_order_usdt, 0)}${limits ? ` · ${limits}` : ''}</div>
         <div class="small">${pos ? `Elindeki: ${pos}` : '<span class="muted">Henüz coin almadı.</span>'}</div>
+        ${perfLine(b)}
         ${mode === 'ai' && b.prompt ? `<details class="bn-prompt small"><summary>Strateji metni</summary><div class="wrap">${esc(b.prompt)}</div>${b.news ? '<div class="muted">Haberleri ve X\'i de takip ediyor.</div>' : ''}</details>` : ''}
         ${b.last_signal ? `<div class="small muted">Son sinyal ${esc(b.last_signal.as_of)}: ${weightsTxt(b.last_signal.targets)}</div>` : ''}
         ${mode !== 'daily' && b.last_bar_at ? `<div class="small muted">Son mum ${barTime(b.last_bar_at, sec)}</div>` : ''}
@@ -390,6 +442,7 @@
             return `<tr><td class="num">${barTime(t.bar_at, sec)}</td><td>${t.status === 'failed' && !Object.keys(t.targets || {}).length ? '–' : weightsTxt(t.targets)}</td>
               <td><span class="pill ${s[1]}">${s[0]}</span>${t.orders ? ` ${t.orders} emir` : ''}</td><td class="muted wrap">${esc(why.length > 160 ? `${why.slice(0, 159)}…` : why)}</td></tr>`;
           }).join('')}</table></details>` : ''}
+        ${mode !== 'daily' ? '<details class="bn-hist-d"><summary class="small">Performans grafiği, kararlar ve emirler</summary><div class="bn-hist"></div></details>' : ''}
         <div class="toolbar" style="margin:6px 0 0;gap:6px">${exitOnly ? '' : b.status === 'active' ? '<button class="btn sm" data-act="pause">Duraklat</button>' : '<button class="btn sm" data-act="resume">Sürdür</button>'}
           <button class="btn sm" data-act="sell">Hepsini sat ve duraklat</button><button class="btn sm" data-act="delete">Sil</button></div></div>`;
     }
@@ -428,6 +481,9 @@
 
     // a bot's own buttons: pause or resume, sell everything and pause, delete
     function wireBotActions(bots) {
+      $$('.bn-bot .bn-hist-d').forEach((d) => d.addEventListener('toggle', () => {
+        if (d.open) loadHistory(d.querySelector('.bn-hist'), d.closest('.bn-bot').dataset.id);
+      }));
       $$('.bn-bot [data-act]').forEach((b) => (b.onclick = async () => {
         const id = b.closest('.bn-bot').dataset.id, act = b.dataset.act;
         const bot = bots.find((x) => String(x.id) === id);
