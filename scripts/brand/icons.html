@@ -9,8 +9,10 @@
        backend/public/favicon.svg           the 16 px grid; deeper golds under a light browser theme
        backend/public/favicon.ico           the same grid at 16, 32 and 48 px (PNG inside), deeper golds: its reader's tab may be light
        backend/public/apple-touch-icon.png  180 px, the large drawing on the app's own dark ground, square (the phone rounds it)
+       backend/public/icon-192.png, icon-512.png  the same for the web manifest (an Android home screen, the install dialog)
+       backend/public/icon-maskable-512.png  the mark inside the middle 80 % circle, for launchers that cut the icon to their own shape
 
-     After changing the drawing in brand-mark.js: save the three files again and run the JS tests,
+     After changing the drawing in brand-mark.js: save the files again and run the JS tests,
      which compare favicon.svg and the marks written into the pages with what the runtime draws. -->
 <style>
   body { margin: 24px; background: #0a0a0b; color: #f4f4f2; font: 14px/1.5 system-ui, sans-serif; }
@@ -70,6 +72,9 @@ window.icons = async () => {
     'favicon.svg': 'data:image/svg+xml;base64,' + btoa(faviconSvg()),
     'favicon.ico': ico(parts),
     'apple-touch-icon.png': await png(tile(180, 124), 180),
+    'icon-192.png': await png(tile(192, 132), 192),
+    'icon-512.png': await png(tile(512, 352), 512),
+    'icon-maskable-512.png': await png(tile(512, 280), 512),
   };
 };
 window.icons().then((files) => {

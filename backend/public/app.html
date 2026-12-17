@@ -2,12 +2,17 @@
 <html lang="tr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>FinSent</title>
 <meta name="theme-color" content="#0a0a0b">
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="FinSent">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -81,10 +86,26 @@
   </form>
 </aside>
 <div id="toast" class="toast"></div>
+<!-- phones (<= 900 px): the sidebar's place is taken by five fixed tabs and a sheet with every section (assets/tabbar.js) -->
+<nav class="tabbar" id="tabbar" aria-label="Ana menü">
+  <a class="tab" href="#/piyasa" data-tab="piyasa"><svg viewBox="0 0 24 24"><path d="M3 17l5-5 4 4 8-8"/><path d="M15 8h5v5"/></svg><span>Piyasa</span></a>
+  <a class="tab" href="#/hisse" data-tab="hisse"><svg viewBox="0 0 24 24"><path d="M6 4v16M12 7v10M18 10v6"/><rect x="4" y="8" width="4" height="7" rx="1"/><rect x="10" y="9" width="4" height="5" rx="1"/><rect x="16" y="11" width="4" height="3" rx="1"/></svg><span>Hisse</span></a>
+  <a class="tab" href="#/bildirimler" data-tab="bildirimler"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M9 12h7M9 16h7M9 8h3"/></svg><span>KAP</span></a>
+  <a class="tab" href="#/binance" data-tab="binance"><svg viewBox="0 0 24 24"><path d="M12 3l3 3-3 3-3-3z"/><path d="M6 9l3 3-3 3-3-3z"/><path d="M18 9l3 3-3 3-3-3z"/><path d="M12 15l3 3-3 3-3-3z"/></svg><span>Binance</span></a>
+  <button class="tab" type="button" id="tab-menu" aria-haspopup="dialog" aria-expanded="false" aria-controls="menu-sheet"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/></svg><span>Menü</span><i class="tab-dot" aria-hidden="true"></i></button>
+</nav>
+<div class="sheet" id="menu-sheet" role="dialog" aria-modal="true" aria-label="Menü" aria-hidden="true">
+  <div class="sheet-backdrop" data-close></div>
+  <div class="sheet-panel" tabindex="-1">
+    <div class="sheet-grip" aria-hidden="true"><i></i></div>
+    <div class="sheet-body" id="menu-sheet-body"></div>
+  </div>
+</div>
 <script src="/assets/draw.js"></script>
 <script src="/assets/brand-mark.js"></script>
 <script src="/assets/kap-live.js"></script>
 <script src="/assets/app.js"></script>
+<script src="/assets/tabbar.js"></script>
 <script src="/assets/agent-md.js"></script>
 <script src="/assets/agent-plan.js"></script>
 <script src="/assets/agent.js"></script>

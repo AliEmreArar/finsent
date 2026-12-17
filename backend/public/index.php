@@ -140,7 +140,7 @@ try {
         // no script but its own files (the same policy .htaccess sends with the static /giris.html)
         header('Content-Type: text/html; charset=utf-8');
         header('Cache-Control: no-store');
-        header("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+        header("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
         readfile(__DIR__ . '/giris.html');
     } else {
         http_response_code($e->status);

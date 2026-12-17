@@ -1880,6 +1880,7 @@ function applyMarket() {
   $('#search').placeholder = m.search;
   fitSearchHint();                                      // shortened when the box is too narrow for it
   document.title = `FinSent · ${m.long}`;
+  window.Tabbar?.sync();                                // the phone's tabs: "Hisse" or "Coin", KAP or the scan
 }
 async function setMarket(m, navigate = true) {
   if (!MARKETS[m] || m === MARKET) return;
@@ -2118,8 +2119,7 @@ async function route() {
   const page = ROUTES[name] || pageMarket;
   if (BIST_ONLY.has(name) && MARKET !== 'bist') await setMarket('bist', false);     // these pages exist for Borsa İstanbul only
   $$('.sidebar nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === (ROUTES[name] ? (name === 'stratejiler' ? 'strateji' : name) : 'piyasa')));
-  // on a phone the menu is one scrolling row at the bottom: keep the page being shown in sight
-  if (window.matchMedia('(max-width: 900px)').matches) document.querySelector('.sidebar nav a.active')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  window.Tabbar?.sync();                               // a phone's bottom tabs light the same page (tabbar.js)
   if (window.__pageCleanup) { try { window.__pageCleanup(); } catch { /* ignore */ } window.__pageCleanup = null; }
   Live.reset();                                         // the page that watched live prices is gone
   if (lw && name !== 'hisse') { lw.remove(); lw = null; }
