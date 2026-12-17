@@ -139,7 +139,7 @@
       const ret = (x, dp = 1) => `<td class="num ${dirCls(x)}">${pct(x, dp)}</td>`;
       $('#mt-table').innerHTML = `<div class="tbl-wrap"><table class="tbl wt"><tr>${COLS.map(([k, l, n]) =>
         `<th data-k="${k}" style="cursor:pointer${n ? ';text-align:right' : ''}" title="Sıralamak için tıkla">${l}${st.sort.key === k ? (st.sort.dir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('')}</tr>
-        ${list.map(({ s, n }) => `<tr style="cursor:pointer" onclick="location.hash='#/hisse/${s.symbol}'"><td style="white-space:nowrap"><b>${esc(s.name)}</b> <span class="muted small">${s.symbol}</span></td>
+        ${list.map(({ s, n }) => `<tr style="cursor:pointer" onclick="location.hash='#/hisse/${s.symbol}'"><td style="white-space:nowrap"><b>${esc(s.name)}</b> <span class="muted small m-hide">${s.symbol}</span></td>
           <td class="num">${price(s, n.price)}</td>${ret(n.change_1d, 2)}${ret(n.change_1w)}${ret(n.change_1m)}${ret(n.change_3m)}${ret(n.change_1y)}${ret(n.change_5y)}
           <td class="num">${num(n.rsi_14, 0)}</td><td class="num ${dirCls(n.vs_sma_200)}" title="Fiyat 200 günlük ortalamasının ne kadar üstünde ya da altında">${pct(n.vs_sma_200, 1)}</td></tr>`).join('')}</table></div>`;
       $('#mt-table-hint').textContent = liveAny() ? `Fiyat ve gün: ${Live.tag(st.live)} · RSI: ${fdate(d.as_of)} kapanışı` : `${fdate(d.as_of)} kapanışı`;

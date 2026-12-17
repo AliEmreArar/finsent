@@ -100,7 +100,7 @@
     const unit = finUnit(rows.filter((r) => !PER_SHARE.has(r.code)).flatMap((r) => r.values));
     const what = view.st === 'bs' ? 'dönem sonu bakiyeleri' : view.st === 'ex' ? 'raporlandığı gibi' : view.mode === 'y' ? 'yıllık' : 'çeyreklik (kümülatif raporların farkı)';
     const head = cols.map((c) => `<th style="text-align:right" title="Dönem sonu ${esc(fdate(c.end))}">${esc(c.label)}</th>`).join('');
-    const body = rows.map((r) => `<tr class="${r.depth === 0 ? 'hl' : ''}"><td style="padding-left:${8 + 14 * r.depth}px">${esc(r.label)}</td>
+    const body = rows.map((r) => `<tr class="${r.depth === 0 ? 'hl' : ''}"><td class="wrap sm" style="padding-left:${8 + 14 * r.depth}px">${esc(r.label)}</td>
       ${r.values.map((v) => `<td class="num ${v < 0 ? 'down' : ''}" style="text-align:right">${finCell(v, unit, r.code)}</td>`).join('')}</tr>`).join('');
     return `<div class="note" style="margin:0 0 6px">Tutarlar ${unit.name ? `${unit.name} ` : ''}${d.currency === 'USD' ? 'dolar' : 'TL'} · ${what}</div>
       <div class="tbl-wrap"><table class="tbl tk-tbl"><tr><th>Kalem</th>${head}</tr>${body}</table></div>`;

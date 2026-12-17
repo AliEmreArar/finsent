@@ -1612,7 +1612,7 @@ async function pageImpact(v) {
         scales: { x: { grid: { display: false } }, y: { position: 'right', ticks: { callback: (x) => `${x}%` }, grid: { color: (c) => (c.tick.value === 0 ? 'rgba(255,255,255,.25)' : 'rgba(255,255,255,.04)') } } } } });
     const cell = (r) => (r ? `<td class="num ${dirCls(r.car_3d)}">${pct(Number(r.car_3d), 2)}</td><td class="num muted">${num(r.n, 0)}</td>` : '<td class="muted">–</td><td></td>');
     $('#i-table').innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Bildirim türü</th><th>Olumlu → 3g</th><th>n</th><th>Olumsuz → 3g</th><th>n</th><th>Nötr → 3g</th><th>n</th></tr></thead><tbody>
-      ${Object.keys(types).sort((a, b) => (EVENT[a] || a).localeCompare(EVENT[b] || b, 'tr')).map((t) => `<tr><td>${esc(EVENT[t] || t)}</td>${cell(types[t].positive)}${cell(types[t].negative)}${cell(types[t].neutral)}</tr>`).join('')}</tbody></table></div>
+      ${Object.keys(types).sort((a, b) => (EVENT[a] || a).localeCompare(EVENT[b] || b, 'tr')).map((t) => `<tr><td class="wrap sm">${esc(EVENT[t] || t)}</td>${cell(types[t].positive)}${cell(types[t].negative)}${cell(types[t].neutral)}</tr>`).join('')}</tbody></table></div>
       <p class="note" style="margin:10px 0 0">Tepki: bildirimin piyasaya yansıdığı ilk günden önceki kapanıştan itibaren, hissenin BIST 100'e göre getirisi. Ortalama değerler aykırı olaylardan etkilenebilir.</p>`;
   };
   $('#i-go').onclick = load;
@@ -1629,7 +1629,7 @@ async function loadTopics() {
   const rows = d.rows.filter((r) => r.label === null).sort((a, b) => Math.abs(b.t_drift20) + Math.abs(b.t_reaction) / 2 - Math.abs(a.t_drift20) - Math.abs(a.t_reaction) / 2);
   const t = (v) => `<span class="muted small">t ${num(v, 1)}</span>`;
   box.innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Konu</th><th>n</th><th>Olay günü</th><th>Sonraki 5 gün</th><th>Sonraki 20 gün</th><th>Tutarlılık</th><th>Okuma</th></tr></thead><tbody>
-    ${rows.map((r) => `<tr><td>${esc(r.topic)}</td><td class="num muted">${num(r.n, 0)}</td>
+    ${rows.map((r) => `<tr><td class="wrap sm">${esc(r.topic)}</td><td class="num muted">${num(r.n, 0)}</td>
       <td class="num ${dirCls(r.reaction)}">${pct(r.reaction, 2)} ${t(r.t_reaction)}</td><td class="num ${dirCls(r.drift5)}">${pct(r.drift5, 2)}</td>
       <td class="num ${dirCls(r.drift20)}">${pct(r.drift20, 2)} ${t(r.t_drift20)}</td>
       <td class="num muted" title="20 günlük etkinin ortalamayla aynı yönde olduğu yıl sayısı">${r.years_same_sign_20}/${r.years} yıl</td>
@@ -1792,7 +1792,7 @@ async function renderFreshness(box) {
   const jobs = (d.jobs || []).map((j) => {
     const [label, cls] = j.start ? (JOB_RESULT[j.result] || [j.result || '', 'warn']) : ['hiç çalışmadı', 'warn'];
     return `<tr><td>${esc(j.job)}</td><td class="num">${j.start ? freshWhen(j.start) : '–'}</td><td class="num">${j.start ? `${num(j.seconds || 0, 0)} sn` : ''}</td>
-      <td><span class="ci ${cls}">${cls === 'ok' ? '✓' : cls === 'fail' ? '✕' : '·'}</span> ${esc(label)}</td><td class="muted small">${esc(j.note || '')}</td></tr>`;
+      <td><span class="ci ${cls}">${cls === 'ok' ? '✓' : cls === 'fail' ? '✕' : '·'}</span> ${esc(label)}</td><td class="muted small wrap lg">${esc(j.note || '')}</td></tr>`;
   }).join('');
   const w = d.writer;
   box.innerHTML = `${d.stale ? `<div class="fresh-stale">Sunucu işleri ${silentFor(d.age_min)} haber vermiyor. Aşağıdaki durumlar ${freshWhen(at)} tarihli son denetime ait; veri o zamandan beri güncellenmemiş olabilir.</div>` : ''}

@@ -227,11 +227,12 @@
   const EXPECT = { 1: 'yüksek olan', '-1': 'düşük olan', 0: 'ön beklenti yok' };
   const ORDER = ['bist', 'us', 'crypto'];
   const strong = (t, th) => !none(t) && Math.abs(t) >= th;
-  const cell = (x, th) => {
-    if (!x || none(x.ic)) return '<td class="num muted">–</td><td class="num muted">–</td>';
+  // off: ' mk-off' on the cells of a market a phone does not show (one market at a time there, app.css)
+  const cell = (x, th, off = '') => {
+    if (!x || none(x.ic)) return `<td class="num muted${off}">–</td><td class="num muted${off}">–</td>`;
     const s = strong(x.t, th);
-    return `<td class="num ${s ? dirCls(x.ic) : 'muted'}" title="${esc(x.years_same_sign)} yılda aynı yön">${s ? '<b>' : ''}${x.ic > 0 ? '+' : ''}${num(x.ic, 3)}${s ? '</b>' : ''}</td>
-      <td class="num ${s ? '' : 'muted'}">${num(x.t, 1)}</td>`;
+    return `<td class="num ${s ? dirCls(x.ic) : 'muted'}${off}" title="${esc(x.years_same_sign)} yılda aynı yön">${s ? '<b>' : ''}${x.ic > 0 ? '+' : ''}${num(x.ic, 3)}${s ? '</b>' : ''}</td>
+      <td class="num ${s ? '' : 'muted'}${off}">${num(x.t, 1)}</td>`;
   };
 
   window.pageScan = async function pageScan(v) {
@@ -254,23 +255,26 @@
       const passed = (k) => Object.values(d.markets[k].tests).filter((t) => strong(t[st.h]?.t, th)).length;
       const bars = st.h === 'f5' ? 5 : 20;
       const basketOf = (t) => (t.baskets ? Object.entries(t.baskets) : []);
+      // a phone shows one market's columns at a time (three side by side were wider than the screen): the chosen one
+      const off = (k) => (k === st.market ? '' : ' mk-off');
       const detail = d.signals.filter((s) => mk.tests[s.key]).map((s) => {
         const t = mk.tests[s.key], x = t[st.h] || {};
-        return basketOf(t).map(([side, b], i) => `<tr>${i === 0 ? `<td rowspan="${basketOf(t).length}">${esc((MEASURE[s.key] || [s.key])[0])}</td>
-            <td class="num" rowspan="${basketOf(t).length}">${none(x.ic) ? '–' : `${x.ic > 0 ? '+' : ''}${num(x.ic, 3)}`}</td><td class="num" rowspan="${basketOf(t).length}">${num(x.t, 1)}</td>
-            <td class="num" rowspan="${basketOf(t).length}">${esc(x.years_same_sign || '')}</td>
-            <td class="num ${dirCls(x.q5_minus_q1)}" rowspan="${basketOf(t).length}">${pct(x.q5_minus_q1, 2)}</td>` : ''}
-          <td>${side === 'high' ? 'en yüksek beşte bir' : 'en düşük beşte bir'}</td>
+        const n = basketOf(t).length;
+        return basketOf(t).map(([side, b], i) => `<tr>${i === 0 ? `<td class="stick wrap sm" rowspan="${n}">${esc((MEASURE[s.key] || [s.key])[0])}</td>` : ''}
+          <td>${side === 'high' ? 'üst beşte bir' : 'alt beşte bir'}</td>
           <td class="num ${strong(b.t, th) ? dirCls(b.excess) : ''}">${strong(b.t, th) ? '<b>' : ''}${pct(b.excess, 1)}${strong(b.t, th) ? '</b>' : ''}</td><td class="num">${num(b.t, 1)}</td>
-          <td class="num">${esc(b.years_ahead)}</td></tr>`).join('');
+          <td class="num">${esc(b.years_ahead)}</td>
+          ${i === 0 ? `<td class="num" rowspan="${n}">${none(x.ic) ? '–' : `${x.ic > 0 ? '+' : ''}${num(x.ic, 3)}`}</td><td class="num" rowspan="${n}">${num(x.t, 1)}</td>
+            <td class="num" rowspan="${n}">${esc(x.years_same_sign || '')}</td>
+            <td class="num ${dirCls(x.q5_minus_q1)}" rowspan="${n}">${pct(x.q5_minus_q1, 2)}</td>` : ''}</tr>`).join('');
       }).join('');
-      const model = (k) => { const m = d.markets[k].model; if (!m) return '<td class="muted" colspan="1">yeterli veri yok</td>';
-        return `<td><div class="num"><b class="${strong(m.t, th) ? dirCls(m.ic) : ''}">${m.ic > 0 ? '+' : ''}${num(m.ic, 3)}</b> <span class="muted">t ${num(m.t, 1)} · ${esc(m.years_same_sign)} yıl</span></div>
+      const model = (k) => { const m = d.markets[k].model; if (!m) return `<td class="muted${off(k)}">yeterli veri yok</td>`;
+        return `<td class="wrap${off(k)}"><div class="num"><b class="${strong(m.t, th) ? dirCls(m.ic) : ''}">${m.ic > 0 ? '+' : ''}${num(m.ic, 3)}</b> <span class="muted">t ${num(m.t, 1)} · ${esc(m.years_same_sign)} yıl</span></div>
           <div class="num small muted">üst − alt beşte bir ${pct(m.q5_minus_q1, 2)} (t ${num(m.spread_t, 1)})</div>
           <div class="num" style="margin-top:6px">sepet <b class="${strong(m.basket.t, th) ? dirCls(m.basket.excess) : ''}">${pct(m.basket.excess, 1)}</b> <span class="muted">evrene göre, yılda · t ${num(m.basket.t, 1)} · ${esc(m.basket.years_ahead)} yıl önde</span></div>
           <div class="small muted">${fdate(m.from)} – ${fdate(m.to)} · en iyi ${m.basket_size} · sepet yılda ${pct(m.basket.cagr, 0)}, evren ${pct(m.basket.bench_cagr, 0)}</div></td>`; };
-      const trend = (k) => { const t = d.markets[k].trend; if (!t) return '<td class="muted">–</td>';
-        return `<td><div class="small muted">${esc(t.benchmark)} · ${fdate(t.from)} – ${fdate(t.to)}</div>
+      const trend = (k) => { const t = d.markets[k].trend; if (!t) return `<td class="muted${off(k)}">–</td>`;
+        return `<td class="wrap${off(k)}"><div class="small muted">${esc(t.benchmark)} · ${fdate(t.from)} – ${fdate(t.to)}</div>
           <div class="num" style="margin-top:4px">filtreyle <b>${pct(t.filter.cagr, 1)}</b> <span class="muted">yılda · en derin düşüş ${pct(t.filter.max_drawdown, 0)}</span></div>
           <div class="num">elde tutarak ${pct(t.hold.cagr, 1)} <span class="muted">yılda · en derin düşüş ${pct(t.hold.max_drawdown, 0)}</span></div>
           <div class="small muted">zamanın %${num(t.time_in_market * 100, 0)}'inde piyasada · yılda ${num(t.switches_per_year, 0)} değişiklik</div></td>`; };
@@ -281,6 +285,7 @@
         const ROWS = [['filtered', 'Model sepeti, piyasa filtresiyle'], ['basket', 'Model sepeti, hep piyasada'], ['universe', 'Evrenin tamamı, eşit ağırlık'], ['benchmark', 'Kıyas varlığını elde tutmak']];
         const sel = withF.includes(st.market) ? st.market : withF[0];
         const f = d.markets[sel].model.with_filter;
+        const hide = (k) => (k === sel ? '' : ' mk-off');
         const years = Object.keys(f.basket.by_year || {});
         // how much of the result is one year's: the rest of the period compounded without the filtered basket's best year
         const best = years.reduce((a, y) => (f.filtered.by_year[y] > f.filtered.by_year[a] ? y : a), years[0]);
@@ -290,12 +295,12 @@
             kıyas varlığını elde tutmak <b class="${dirCls(rest('benchmark'))}">${pct(rest('benchmark'), 0)}</b>.</p>` : '';
         return `<div class="card reveal" style="margin-top:16px"><div class="card-head" style="flex-wrap:wrap"><h2>Ek sınama: model sepeti, piyasa düşerken kenarda</h2>
             <span class="pill acc" title="Bu sınama ilk sonuçlar görüldükten sonra eklendi">sonradan eklendi</span></div>
-          <div class="tbl-wrap"><table class="tbl wt"><tr><th rowspan="2">Ne tutuluyor?</th>${withF.map((k) => `<th colspan="2" style="text-align:center">${esc(d.markets[k].name)}
+          <div class="tbl-wrap"><table class="tbl wt"><tr><th rowspan="2">Ne tutuluyor?</th>${withF.map((k) => `<th class="${hide(k)}" colspan="2" style="text-align:center">${esc(d.markets[k].name)}
               <span class="muted small" style="font-weight:400">${fdate(d.markets[k].model.from).slice(-4)}–${fdate(d.markets[k].model.to).slice(-4)}</span></th>`).join('')}</tr>
-            <tr>${withF.map(() => '<th style="text-align:right">Yılda</th><th style="text-align:right">En derin düşüş</th>').join('')}</tr>
-            ${ROWS.map(([key, label], i) => `<tr class="${i === 0 ? 'hl' : ''}"><td>${label}</td>${withF.map((k) => { const x = d.markets[k].model.with_filter[key];
-              return `<td class="num ${dirCls(x.cagr)}">${pct(x.cagr, 1)}</td><td class="num">${pct(x.max_drawdown, 0)}</td>`; }).join('')}</tr>`).join('')}
-            <tr><td class="muted">Filtreyle piyasada geçen süre</td>${withF.map((k) => `<td class="num muted" colspan="2">%${num(d.markets[k].model.with_filter.time_in_market * 100, 0)}</td>`).join('')}</tr>
+            <tr>${withF.map((k) => `<th class="${hide(k)}" style="text-align:right">Yılda</th><th class="${hide(k)}" style="text-align:right">En derin düşüş</th>`).join('')}</tr>
+            ${ROWS.map(([key, label], i) => `<tr class="${i === 0 ? 'hl' : ''}"><td class="wrap sm">${label}</td>${withF.map((k) => { const x = d.markets[k].model.with_filter[key];
+              return `<td class="num ${dirCls(x.cagr)}${hide(k)}">${pct(x.cagr, 1)}</td><td class="num${hide(k)}">${pct(x.max_drawdown, 0)}</td>`; }).join('')}</tr>`).join('')}
+            <tr><td class="muted wrap sm">Filtreyle piyasada geçen süre</td>${withF.map((k) => `<td class="num muted${hide(k)}" colspan="2">%${num(d.markets[k].model.with_filter.time_in_market * 100, 0)}</td>`).join('')}</tr>
           </table></div>
           <div class="note" style="margin:14px 0 6px">${esc(d.markets[sel].name)}: yıl yıl getiri</div>
           <div class="tbl-wrap"><table class="tbl wt"><tr><th>Yıl</th>${ROWS.map(([, l]) => `<th style="text-align:right">${l}</th>`).join('')}</tr>
@@ -308,14 +313,15 @@
       };
       $('#sc-body').innerHTML = `
         <div class="card reveal"><div class="card-head" style="flex-wrap:wrap"><h2>Hangi ölçü hangi piyasada getiriyle ilişkili?</h2>
-          <div class="seg" id="sc-h"><button data-h="f5" class="${st.h === 'f5' ? 'on' : ''}">Sonraki 5 gün</button><button data-h="f20" class="${st.h === 'f20' ? 'on' : ''}">Sonraki 20 gün</button></div></div>
+          <div class="seg" id="sc-h"><button data-h="f5" class="${st.h === 'f5' ? 'on' : ''}">Sonraki 5 gün</button><button data-h="f20" class="${st.h === 'f20' ? 'on' : ''}">Sonraki 20 gün</button></div>
+          <div class="seg m-only" id="sc-m1">${have.map((k) => `<button data-m="${k}" class="${st.market === k ? 'on' : ''}">${esc(d.markets[k].name)}</button>`).join('')}</div></div>
           <div class="tbl-wrap"><table class="tbl wt"><tr><th rowspan="2">Ölçü</th><th rowspan="2" title="Akademik yazının beklediği yön">Yazındaki beklenti</th>
-            ${have.map((k) => `<th colspan="2" style="text-align:center">${esc(d.markets[k].name)}</th>`).join('')}</tr>
-            <tr>${have.map(() => '<th style="text-align:right" title="Ölçü ile sonraki getiri arasındaki sıra korelasyonu">İlişki</th><th style="text-align:right">t</th>').join('')}</tr>
-            ${sigs.map((s) => `<tr><td title="${esc((MEASURE[s.key] || ['', ''])[1])}">${esc((MEASURE[s.key] || [s.key])[0])}${s.only ? ` <span class="muted small">yalnızca ${esc(d.markets[s.only]?.name || s.only)}</span>` : ''}</td>
-              <td class="muted small">${EXPECT[s.expected]}${s.expected ? ' daha iyi getirir' : ''}</td>
-              ${have.map((k) => cell(d.markets[k].tests[s.key]?.[st.h], th)).join('')}</tr>`).join('')}
-            <tr class="hl"><td colspan="2">Eşiği geçen ölçü sayısı (|t| ≥ ${num(th, 0)})</td>${have.map((k) => `<td class="num" colspan="2">${passed(k)} / ${Object.keys(d.markets[k].tests).length}</td>`).join('')}</tr>
+            ${have.map((k) => `<th class="${off(k)}" colspan="2" style="text-align:center">${esc(d.markets[k].name)}</th>`).join('')}</tr>
+            <tr>${have.map((k) => `<th class="${off(k)}" style="text-align:right" title="Ölçü ile sonraki getiri arasındaki sıra korelasyonu">İlişki</th><th class="${off(k)}" style="text-align:right">t</th>`).join('')}</tr>
+            ${sigs.map((s) => `<tr><td class="wrap sm" title="${esc((MEASURE[s.key] || ['', ''])[1])}">${esc((MEASURE[s.key] || [s.key])[0])}${s.only ? ` <span class="muted small">yalnızca ${esc(d.markets[s.only]?.name || s.only)}</span>` : ''}</td>
+              <td class="muted small wrap sm">${EXPECT[s.expected]}${s.expected ? ' daha iyi getirir' : ''}</td>
+              ${have.map((k) => cell(d.markets[k].tests[s.key]?.[st.h], th, off(k))).join('')}</tr>`).join('')}
+            <tr class="hl"><td class="wrap" colspan="2">Eşiği geçen ölçü sayısı (|t| ≥ ${num(th, 0)})</td>${have.map((k) => `<td class="num${off(k)}" colspan="2">${passed(k)} / ${Object.keys(d.markets[k].tests).length}</td>`).join('')}</tr>
           </table></div>
           <p class="note" style="margin:12px 0 0">İlişki: her gün evrendeki varlıklar ölçüye göre sıralandığında, bu sıranın sonraki ${bars} günün getiri sırasıyla korelasyonu (artı: ölçüsü yüksek olan daha iyi getirdi).
             Getiri, işaret gününden <b>sonraki</b> günün kapanışından ölçülür; günler birbirinin üstüne binmez. Koyu yazılanlar eşiği geçenlerdir: piyasa başına elli kadar sınama yapıldığı için |t| 2 düzeyindeki sonuçların birkaçı şansla çıkar.
@@ -325,9 +331,10 @@
 
         <div class="card reveal" style="margin-top:16px"><div class="card-head" style="flex-wrap:wrap"><h2>Alınıp satılabilir mi? Maliyetten sonra sepetler</h2>
           <div class="seg" id="sc-m">${have.map((k) => `<button data-m="${k}" class="${st.market === k ? 'on' : ''}">${esc(d.markets[k].name)}</button>`).join('')}</div></div>
-          <div class="tbl-wrap"><table class="tbl wt"><tr><th>Ölçü</th><th style="text-align:right">İlişki</th><th style="text-align:right">t</th><th style="text-align:right">Aynı yönlü yıl</th>
-            <th style="text-align:right" title="En yüksek beşte bir − en düşük beşte bir, sonraki ${bars} gün">Üst − alt beşte bir</th><th>Sepet</th>
-            <th style="text-align:right" title="Sepetin, evrenin tamamını eşit ağırlıkla tutmaya göre yıllık farkı; maliyetler düşülmüş">Evrene göre, yılda</th><th style="text-align:right">t</th><th style="text-align:right">Önde olduğu yıl</th></tr>
+          <div class="tbl-wrap"><table class="tbl wt"><tr><th>Ölçü</th><th>Sepet</th>
+            <th style="text-align:right" title="Sepetin, evrenin tamamını eşit ağırlıkla tutmaya göre yıllık farkı; maliyetler düşülmüş">Evrene göre, yılda</th><th style="text-align:right">t</th><th style="text-align:right">Önde olduğu yıl</th>
+            <th style="text-align:right" title="Ölçü ile sonraki getiri arasındaki sıra korelasyonu">İlişki</th><th style="text-align:right">t</th><th style="text-align:right">Aynı yönlü yıl</th>
+            <th style="text-align:right" title="En yüksek beşte bir − en düşük beşte bir, sonraki ${bars} gün">Üst − alt beşte bir</th></tr>
             ${detail}</table></div>
           <p class="note" style="margin:12px 0 0">Sepet: yazının iyi dediği beşte bir (beklenti yoksa iki uç da), eşit ağırlıkla, her 20 günde yenilenir; yalnızca alım yapılır (açığa satış yok).
             Alım-satım maliyeti tek yön binde ${num(mk.cost_bps / 10, 1)}. Kıyas, aynı evrenin tamamını aynı maliyetle eşit ağırlıkta tutmaktır; o evren bu dönemde yılda ${pct(mk.universe_cagr, 0)} getirdi.
@@ -336,11 +343,11 @@
 
         <div class="grid g-2" style="margin-top:16px">
           <div class="card reveal"><div class="card-head"><h2>BIST'teki model, her piyasada kendi geçmişiyle</h2></div>
-            <div class="tbl-wrap"><table class="tbl wt"><tr>${have.map((k) => `<th>${esc(d.markets[k].name)}</th>`).join('')}</tr><tr style="vertical-align:top">${have.map(model).join('')}</tr></table></div>
+            <div class="tbl-wrap"><table class="tbl wt"><tr>${have.map((k) => `<th class="${off(k)}">${esc(d.markets[k].name)}</th>`).join('')}</tr><tr style="vertical-align:top">${have.map(model).join('')}</tr></table></div>
             <p class="note" style="margin:12px 0 0">Model sepetinin arkasındaki sıralama modeli (aynı özellikler, aynı ayarlar, 20 günlük hedef) her piyasada yalnızca o piyasanın geçmişiyle eğitildi ve
               her yıl, o yıldan önceki veriyle sınandı. Sepet: en iyi puanlı varlıklar, eşit ağırlık, 20 günde bir, maliyet sonrası.</p></div>
           <div class="card reveal" style="animation-delay:.05s"><div class="card-head"><h2>Piyasa filtresi: düşerken kenarda durmak</h2></div>
-            <div class="tbl-wrap"><table class="tbl wt"><tr>${have.map((k) => `<th>${esc(d.markets[k].name)}</th>`).join('')}</tr><tr style="vertical-align:top">${have.map(trend).join('')}</tr></table></div>
+            <div class="tbl-wrap"><table class="tbl wt"><tr>${have.map((k) => `<th class="${off(k)}">${esc(d.markets[k].name)}</th>`).join('')}</tr><tr style="vertical-align:top">${have.map(trend).join('')}</tr></table></div>
             <p class="note" style="margin:12px 0 0">Dört standart tek parametreli trend kuralı (${esc((d.markets[have[0]].trend?.rules || []).join(', '))}) kıyas varlığına uygulandı: kuralların kaçı "al" diyorsa paranın o kadarı piyasada.
               Karar günün kapanışında verilir, ertesi günün kapanışında uygulanır; hepsi dolar cinsinden, nakit faizsiz. Tek bir varlığın tek bir geçmişi olduğu için bu bir kanıt değil, bir gözlemdir.</p></div>
         </div>
@@ -354,7 +361,7 @@
             <li>Geçmişin sınamasıdır; gelecek için güvence değildir. Yatırım tavsiyesi değildir.</li>
           </ul></div>`;
       $$('#sc-h button').forEach((b) => (b.onclick = () => { st.h = b.dataset.h; render(); }));
-      $$('#sc-m button').forEach((b) => (b.onclick = () => { st.market = b.dataset.m; render(); }));
+      $$('#sc-m button, #sc-m1 button').forEach((b) => (b.onclick = () => { st.market = b.dataset.m; render(); }));
     };
     render();
     $('#asof').textContent = d.updated_at ? `Tarama: ${fdate(d.updated_at)}` : '';

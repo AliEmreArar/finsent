@@ -1347,7 +1347,7 @@
         <button class="btn sm primary" id="sl-go" disabled>Seçilenleri karşılaştır</button><span class="muted small" id="sl-st"></span></div>
       <div class="tbl-wrap"><table class="tbl"><tr><th></th><th>Strateji</th><th>Semboller</th><th>Dönem</th><th>Yıllık</th><th>Al-tut</th><th>Düşüş</th><th>Sharpe</th><th>İşlem</th><th></th><th></th></tr>
       ${strategies.map((st) => { const r = st.last_result || {}; const c = st.config || {};
-        return `<tr><td><input type="checkbox" class="sl-pick" value="${st.id}" style="accent-color:var(--accent)"></td><td><a href="#/strateji/${st.id}"><b>${esc(st.name)}</b></a><div class="muted small clamp">${esc(st.description || '')}</div></td>
+        return `<tr><td><input type="checkbox" class="sl-pick" value="${st.id}" style="accent-color:var(--accent)"></td><td class="wrap"><a href="#/strateji/${st.id}"><b>${esc(st.name)}</b></a><div class="muted small clamp">${esc(st.description || '')}</div></td>
           <td class="small">${esc((c.symbols || []).slice(0, 5).join(', '))}${(c.symbols || []).length > 5 ? ` +${c.symbols.length - 5}` : ''}</td>
           <td class="small muted">${r.from ? `${fdate(r.from)} – ${fdate(r.to)}` : '–'}</td>
           <td class="num ${dirCls(r.cagr)}">${pct(r.cagr, 1)}</td><td class="num muted">${pct(r.buyHoldCagr, 1)}</td><td class="num down">${pct(r.maxDrawdown, 1)}</td>
@@ -1389,7 +1389,7 @@
       <div style="height:300px"><canvas id="sl-chart"></canvas></div>
       <div class="tbl-wrap" style="margin-top:14px"><table class="tbl"><tr><th>Strateji</th><th>Toplam</th><th>Yıllık</th><th>Al-tut yıllık</th><th>Düşüş</th><th>Sharpe</th><th>Sortino</th><th>İşlem</th><th>Kazanma</th><th>Piyasada</th></tr>
         ${rows.map((x) => x.error ? `<tr><td><b>${esc(x.name)}</b></td><td colspan="9" class="down small">${esc(x.error)}</td></tr>` : (() => { const m = x.r.metrics;
-          return `<tr><td><b>${esc(x.name)}</b><div class="muted small">${esc(x.r.symbols.slice(0, 4).join(', '))}${x.r.symbols.length > 4 ? '…' : ''}</div></td><td class="num ${dirCls(m.totalReturn)}">${pct(m.totalReturn, 1)}</td>
+          return `<tr><td class="wrap sm"><b>${esc(x.name)}</b><div class="muted small">${esc(x.r.symbols.slice(0, 4).join(', '))}${x.r.symbols.length > 4 ? '…' : ''}</div></td><td class="num ${dirCls(m.totalReturn)}">${pct(m.totalReturn, 1)}</td>
             <td class="num ${dirCls(m.cagr)}"><b>${pct(m.cagr, 1)}</b></td><td class="num muted">${pct(x.r.buyHold.metrics.cagr, 1)}</td><td class="num down">${pct(m.maxDrawdown, 1)}</td>
             <td class="num">${ratio(m.sharpe)}</td><td class="num">${ratio(m.sortino)}</td><td class="num">${m.trades}</td><td class="num">${m.winRate !== null ? `%${num(m.winRate * 100, 0)}` : '–'}</td>
             <td class="num">${m.exposure !== null ? `%${num(m.exposure * 100, 0)}` : '–'}</td></tr>`; })()).join('')}</table></div>

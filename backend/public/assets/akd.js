@@ -42,7 +42,7 @@
     return `<div class="tbl-wrap"><table class="tbl tk-tbl"><tr><th>Kurum</th><th style="width:30%;min-width:124px">Net lot</th><th>Net tutar</th>
       <th title="${dir > 0 ? 'Dönemdeki alışlarının' : 'Dönemdeki satışlarının'} ortalama fiyatı">${dir > 0 ? 'Ort. alış' : 'Ort. satış'}</th>
       <th title="Kurumlar arasında el değiştiren lotlardaki payı">Pay</th></tr>
-      ${rows.map((r) => `<tr><td>${brokerLink(r.broker, r.name)}</td>
+      ${rows.map((r) => `<tr><td class="wrap">${brokerLink(r.broker, r.name)}</td>
         <td><div class="sharebar"><i class="${dir > 0 ? 'pos' : 'neg'}" style="width:${Math.abs(Number(r.net_lots)) / max * 58}%;flex:none"></i><span class="num">${lots(Math.abs(Number(r.net_lots)))}</span></div></td>
         <td class="num ${dir > 0 ? 'up' : 'down'}">${money(Math.abs(Number(r.net_value)))}</td>
         <td class="num">${price(dir > 0 ? r.avg_buy : r.avg_sell)}</td><td class="num">${share(Number(r.net_share_pct), 0)}</td></tr>`).join('')}</table></div>`;
@@ -139,7 +139,7 @@
       </div>
       <div class="card reveal" style="margin-top:16px"><div class="card-head"><h2>Kurumlar</h2><span class="hint">${span(d.window)} · ${num(d.stocks, 0)} hisse · toplam ${money(d.value)}</span></div>
         <div class="tbl-wrap scroll"><table class="tbl"><tr><th>Kurum</th><th title="Dönemde işlem gören tutarın (alış + satış) içindeki payı">İşlem payı</th><th>Alış</th><th>Satış</th><th title="Alış eksi satış">Net</th><th>Hisse</th></tr>
-          ${d.brokers.map((x) => `<tr><td><b>${brokerLink(x.broker, x.name)}</b></td><td class="num">${share(Number(x.share_pct))}</td><td class="num">${money(Number(x.buy_value))}</td>
+          ${d.brokers.map((x) => `<tr><td class="wrap"><b>${brokerLink(x.broker, x.name)}</b></td><td class="num">${share(Number(x.share_pct))}</td><td class="num">${money(Number(x.buy_value))}</td>
             <td class="num">${money(Number(x.sell_value))}</td><td class="num ${dirCls(Number(x.net_value))}">${money(Number(x.net_value))}</td><td class="num">${num(x.stocks, 0)}</td></tr>`).join('')}</table></div></div>
       <div class="card reveal" style="margin-top:16px" id="akd-study"></div>
       <p class="note" style="margin:14px 2px 0">${esc(d.note)} "Tek kurumda toplanan" listeleri, dönemde günde ortalama ${floor} üzerinde işlem gören hisselerle sınırlıdır.
@@ -178,7 +178,7 @@
     box.innerHTML = `<div class="card-head"><h2>Aracı kurum dağılımı getiriyi öngörüyor mu?</h2><span class="hint">${num(st.month_ends, 0)} ay sonu · ${fdate(st.from)} – ${fdate(st.to)} · sonraki 20 işlem günü</span></div>
       <div class="tbl-wrap"><table class="tbl"><tr><th>Ölçü (ayın toplamından)</th><th title="Ölçü ile sonraki getiri arasındaki sıra korelasyonu">İlişki</th><th>t</th><th>Aynı yönlü yıl</th>
         <th title="En yüksek beşte bir − en düşük beşte bir, sonraki 20 işlem günü">Üst − alt dilim</th><th title="Ayın kendi getirisi ve hissenin likiditesi sabit tutulduğunda ölçünün t değeri">Kontrollü t</th><th>Yorum</th></tr>
-        ${rows.map((x) => `<tr><td>${esc(MEASURES[x.signal] || x.signal)}${x.walk ? ' <span class="muted">†</span>' : ''}</td><td class="num">${num(x.f20.ic, 3)}</td><td class="num">${num(x.f20.t, 1)}</td>
+        ${rows.map((x) => `<tr><td class="wrap">${esc(MEASURES[x.signal] || x.signal)}${x.walk ? ' <span class="muted">†</span>' : ''}</td><td class="num">${num(x.f20.ic, 3)}</td><td class="num">${num(x.f20.t, 1)}</td>
           <td class="num">${esc(x.f20.years_same_sign)}</td><td class="num ${dirCls(x.f20.q5_minus_q1)}">${pct(x.f20.q5_minus_q1, 1)}</td>
           <td class="num">${none(x.held) ? '–' : num(x.held, 1)}</td><td><span class="pill ${x.verdict[1]}">${x.verdict[0]}</span></td></tr>`).join('')}</table></div>
       <p class="note" style="margin:10px 0 0">Her ay sonunda o günün en çok işlem gören ${num(st.universe || 300, 0)} hissesi, ayın aracı kurum dağılımından çıkarılan ölçüye göre sıralandı;
@@ -240,9 +240,9 @@
     $('#am-name').textContent = d.broker.name;
     $('#am-sub').innerHTML = `${span(d.window)} · ${num(d.stocks, 0)} hissede işlem · <a href="#/takas/kurum/${encodeURIComponent(d.broker.code)}" style="color:var(--accent-text)">takastaki pozisyonları →</a>`;
     $('#am-head').innerHTML = switcher('am-win', d.windows);
-    const table = (rows, dir) => (rows.length ? `<div class="tbl-wrap"><table class="tbl"><tr><th>Hisse</th><th>Şirket</th><th>Net tutar</th><th>Net lot</th>
+    const table = (rows, dir) => (rows.length ? `<div class="tbl-wrap"><table class="tbl"><tr><th>Hisse</th><th class="m-hide">Şirket</th><th>Net tutar</th><th>Net lot</th>
       <th title="Kurumun net ${dir > 0 ? 'alımının' : 'satışının'} hissenin dönemdeki hacmine oranı">Hacimdeki payı</th><th title="Hissenin hacminde bu kurumun alış ve satışlarının payı">İşlem payı</th></tr>
-      ${rows.map((x) => `<tr><td>${symLink(x.symbol)}</td><td class="muted small">${esc(short(cleanTitle(x.title || ''), 30))}</td>
+      ${rows.map((x) => `<tr><td>${symLink(x.symbol)}</td><td class="muted small m-hide">${esc(short(cleanTitle(x.title || ''), 30))}</td>
         <td class="num ${dir > 0 ? 'up' : 'down'}">${money(Math.abs(Number(x.net_value)))}</td><td class="num">${lots(Math.abs(Number(x.net_lots)))}</td>
         <td class="num">${share(Math.abs(Number(x.volume_pct)))}</td><td class="num">${share(Number(x.share_pct))}</td></tr>`).join('')}</table></div>` : '<div class="empty">Yok</div>');
     $('#am').innerHTML = `

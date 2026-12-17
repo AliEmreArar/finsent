@@ -37,14 +37,14 @@
     const yearRows = b.by_year.map((y) => `<tr><td>${y.year}</td><td class="num ${dirCls(y.strategy)}">${pct(y.strategy, 0)}</td>
       <td class="num ${dirCls(y.bench)}">${pct(y.bench, 0)}</td><td class="num ${dirCls(y.excess)}" style="white-space:nowrap"><b>${arrow(y.excess)} ${pct(Math.abs(y.excess), 1, false)}</b></td></tr>`).join('');
     const qMax = Math.max(...b.quintiles.map((x) => Math.abs(x))) || 1;
-    const table = (rows, sinceCol) => `<div class="tbl-wrap"><table class="tbl"><tr><th>Hisse</th><th>Şirket</th><th title="Sepetin seçildiği gün, evrendeki sırası (100 = en iyi)">Skor sırası</th>
-      <th title="Son kapanışa göre sırası">Bugün</th>${sinceCol ? '<th>Sinyalden beri</th>' : '<th>Son 20 gün</th>'}<th title="Evren içinde oynaklık sırası (düşük = sakin)">Oynaklık</th>
-      <th title="52 haftalık zirveye yakınlık sırası">Zirveye yakınlık</th><th title="Takasta emeklilik ve yatırım fonlarının payı. Bilgi amaçlıdır; sepetin seçiminde kullanılmaz">Fon payı</th><th>Günlük işlem</th></tr>
-      ${rows.map((x) => `<tr><td>${symLink(x.symbol)}</td><td class="muted small">${esc(cleanTitle(x.title || '').slice(0, 34))}</td>
+    const table = (rows, sinceCol) => `<div class="tbl-wrap"><table class="tbl"><tr><th>Hisse</th><th class="m-hide">Şirket</th><th title="Sepetin seçildiği gün, evrendeki sırası (100 = en iyi)">Skor sırası</th>
+      <th title="Son kapanışa göre sırası">Bugün</th>${sinceCol ? '<th>Sinyalden beri</th>' : '<th>Son 20 gün</th>'}<th class="m-hide" title="Evren içinde oynaklık sırası (düşük = sakin)">Oynaklık</th>
+      <th class="m-hide" title="52 haftalık zirveye yakınlık sırası">Zirveye yakınlık</th><th title="Takasta emeklilik ve yatırım fonlarının payı. Bilgi amaçlıdır; sepetin seçiminde kullanılmaz">Fon payı</th><th class="m-hide">Günlük işlem</th></tr>
+      ${rows.map((x) => `<tr><td>${symLink(x.symbol)}</td><td class="muted small m-hide">${esc(cleanTitle(x.title || '').slice(0, 34))}</td>
         <td class="num">${num(x.score_pct * 100, 0)}</td><td class="num">${x.score_pct_today === null ? '–' : num(x.score_pct_today * 100, 0)}</td>
         <td>${sinceCol ? (x.since_signal === null ? '<span class="muted">–</span>' : chg(x.since_signal, 1)) : chg(x.ret_20, 1)}</td>
-        <td class="num">${x.vol_pct === null ? '–' : num(x.vol_pct * 100, 0)}</td><td class="num">${x.near_high_pct === null ? '–' : num(x.near_high_pct * 100, 0)}</td>
-        <td style="white-space:nowrap">${fundCell(x)}</td><td class="num">${money(x.traded_value)}</td></tr>`).join('')}</table></div>`;
+        <td class="num m-hide">${x.vol_pct === null ? '–' : num(x.vol_pct * 100, 0)}</td><td class="num m-hide">${x.near_high_pct === null ? '–' : num(x.near_high_pct * 100, 0)}</td>
+        <td style="white-space:nowrap">${fundCell(x)}</td><td class="num m-hide">${money(x.traded_value)}</td></tr>`).join('')}</table></div>`;
 
     $('#mb').innerHTML = `
       <div class="stats reveal" style="grid-template-columns:repeat(4,minmax(0,1fr))">
@@ -214,7 +214,7 @@
       </div>${fundNote(t.fund_lines)}
       <div class="grid ${hist.length >= 3 ? 'g-hero' : ''}">
         <div class="tbl-wrap"><table class="tbl tk-tbl"><tr><th>Kurum</th><th style="width:34%">Pay</th><th title="Saklamadaki lotların yüzde puanı olarak değişim">1 gün</th><th>1 hafta</th><th>1 ay</th><th>3 ay</th></tr>
-          ${top.map((h) => `<tr><td><a href="#/takas/kurum/${encodeURIComponent(h.broker)}"><b>${esc(h.name)}</b></a>${h.kind !== 'broker' ? ` <span class="muted small">${esc(KIND[h.kind] || '')}</span>` : ''}</td>
+          ${top.map((h) => `<tr><td class="wrap"><a href="#/takas/kurum/${encodeURIComponent(h.broker)}"><b>${esc(h.name)}</b></a>${h.kind !== 'broker' ? ` <span class="muted small">${esc(KIND[h.kind] || '')}</span>` : ''}</td>
             <td><div class="sharebar"><i style="width:${Number(h.share_pct) / maxShare * 100}%"></i><span class="num">${share(Number(h.share_pct), 1)}</span></div></td>
             <td>${delta(h.d1_pp)}</td><td>${delta(h.w1_pp)}</td><td>${delta(h.m1_pp)}</td><td>${delta(h.q3_pp)}</td></tr>`).join('')}
           ${rest.length ? `<tr><td class="muted">Diğer ${rest.length} kurum</td><td><div class="sharebar"><i style="width:${restShare / maxShare * 100}%;opacity:.45"></i><span class="num">${share(restShare, 1)}</span></div></td><td colspan="4"></td></tr>` : ''}
@@ -275,7 +275,7 @@
       </div>
       <div class="card reveal" style="margin-top:16px"><div class="card-head"><h2>Kurumlar</h2><span class="hint">en güncel takas · ${fdate(d.as_of)} · ${d.stocks} hisse</span></div>
         <div class="tbl-wrap scroll"><table class="tbl"><tr><th>Kurum</th><th>Tür</th><th>Saklamadaki değer</th><th title="Lot değişimi × fiyat">1 hafta net</th><th>1 ay net</th><th>Hisse</th></tr>
-          ${brokers.map((x) => `<tr><td><a href="#/takas/kurum/${encodeURIComponent(x.broker)}"><b>${esc(x.name)}</b></a></td><td class="muted small">${esc(KIND[x.kind] || '')}</td>
+          ${brokers.map((x) => `<tr><td class="wrap"><a href="#/takas/kurum/${encodeURIComponent(x.broker)}"><b>${esc(x.name)}</b></a></td><td class="muted small">${esc(KIND[x.kind] || '')}</td>
             <td class="num">${money(Number(x.value))}</td><td class="num ${dirCls(Number(x.net_w1))}">${money(Number(x.net_w1))}</td>
             <td class="num ${dirCls(Number(x.net_m1))}">${money(Number(x.net_m1))}</td><td class="num">${num(x.stocks, 0)}</td></tr>`).join('')}</table></div>
         <p class="note" style="margin:10px 0 0">Net değişim, kurumun elindeki lot farkının bugünkü fiyatla çarpımıdır; virman ve bedelsiz gibi hareketleri de içerir, alım-satım tutarı değildir.</p></div>
@@ -297,7 +297,7 @@
     const verdict = (t) => (Math.abs(t) >= 3 ? ['anlamlı', t > 0 ? 'pos' : 'neg'] : Math.abs(t) >= 2 ? ['zayıf işaret', 'acc'] : ['etki yok', '']);
     box.innerHTML = `<div class="card-head"><h2>Takas değişimi getiriyi öngörüyor mu?</h2><span class="hint">${st.month_ends} ay sonu · ${fdate(st.from)} – ${fdate(st.to)} · sonraki 20 işlem günü</span></div>
       <div class="tbl-wrap"><table class="tbl"><tr><th>Sinyal</th><th title="Sinyal ile sonraki getiri arasındaki sıra korelasyonu">İlişki</th><th>t</th><th>Aynı yönlü yıl</th><th title="En yüksek beşte bir − en düşük beşte bir">Üst − alt dilim</th><th>Yorum</th></tr>
-        ${sig.map((x) => { const [w, c] = verdict(x.f20.t); return `<tr><td>${esc(NAMES[x.signal] || x.signal)}</td><td class="num">${num(x.f20.ic, 3)}</td><td class="num">${num(x.f20.t, 1)}</td>
+        ${sig.map((x) => { const [w, c] = verdict(x.f20.t); return `<tr><td class="wrap">${esc(NAMES[x.signal] || x.signal)}</td><td class="num">${num(x.f20.ic, 3)}</td><td class="num">${num(x.f20.t, 1)}</td>
           <td class="num">${esc(x.f20.years_same_sign)}</td><td class="num ${dirCls(x.f20.q5_minus_q1)}">${pct(x.f20.q5_minus_q1, 1)}</td><td><span class="pill ${c}">${w}</span></td></tr>`; }).join('')}</table></div>
       <p class="note" style="margin:10px 0 0">Her ay sonunda o günün en çok işlem gören hisseleri sinyale göre sıralandı; getiri, takas dosyasının yayımlanmasından sonraki günün kapanışından ölçüldü.
         ${sig.length} sinyal birden sınandığı için |t| 3'ün altındaki sonuçlar şansla açıklanabilir.</p>`;
@@ -356,8 +356,8 @@
         <div class="card reveal"><div class="card-head"><h2>Son 1 ayda en çok artırdıkları</h2><span class="hint">lot farkı × fiyat</span></div>${list(d.bought_m1)}</div>
         <div class="card reveal" style="animation-delay:.04s"><div class="card-head"><h2>Son 1 ayda en çok azalttıkları</h2><span class="hint">lot farkı × fiyat</span></div>${list(d.sold_m1)}</div></div>
       <div class="card reveal" style="margin-top:16px"><div class="card-head"><h2>En büyük pozisyonlar</h2><span class="hint">ilk ${d.positions.length}</span></div>
-        <div class="tbl-wrap scroll"><table class="tbl"><tr><th>Hisse</th><th>Şirket</th><th>Lot</th><th title="Hissenin saklamadaki lotları içinde bu kurumun payı">Hissedeki payı</th><th>Değer</th><th>1 hafta net</th><th>1 ay net</th><th>3 ay net</th></tr>
-          ${d.positions.map((x) => `<tr><td>${symLink(x.symbol)}</td><td class="muted small">${esc(cleanTitle(x.title || '').slice(0, 34))}</td><td class="num">${lots(Number(x.lots))}</td>
+        <div class="tbl-wrap scroll"><table class="tbl"><tr><th>Hisse</th><th class="m-hide">Şirket</th><th>Lot</th><th title="Hissenin saklamadaki lotları içinde bu kurumun payı">Hissedeki payı</th><th>Değer</th><th>1 hafta net</th><th>1 ay net</th><th>3 ay net</th></tr>
+          ${d.positions.map((x) => `<tr><td>${symLink(x.symbol)}</td><td class="muted small m-hide">${esc(cleanTitle(x.title || '').slice(0, 34))}</td><td class="num">${lots(Number(x.lots))}</td>
             <td class="num">${share(Number(x.share_pct), 1)}</td><td class="num">${money(Number(x.value))}</td><td class="num ${dirCls(Number(x.net_w1))}">${money(Number(x.net_w1))}</td>
             <td class="num ${dirCls(Number(x.net_m1))}">${money(Number(x.net_m1))}</td><td class="num ${dirCls(Number(x.net_q3))}">${money(Number(x.net_q3))}</td></tr>`).join('')}</table></div></div>`;
   }
