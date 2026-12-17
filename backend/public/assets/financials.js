@@ -133,9 +133,22 @@
     bind('fin-mode', 'mode');
   }
 
+  // One answer per stock for a few minutes: the stock page's key figures (F/K, PD/DD, app.js renderValuation) read
+  // the same answer as this card, so the two never disagree and the server is asked once.
+  const KEEP_MS = 10 * 60e3;
+  const asked = new Map();
+  window.finData = function finData(sym) {
+    const k = asked.get(sym);
+    if (k && Date.now() - k.at < KEEP_MS) return k.p;
+    const p = api(`/financials/${encodeURIComponent(sym)}`);
+    asked.set(sym, { at: Date.now(), p });
+    p.catch(() => { if (asked.get(sym)?.p === p) asked.delete(sym); });
+    return p;
+  };
+
   async function fill(sym, card) {
     let d;
-    try { d = await api(`/financials/${encodeURIComponent(sym)}`); } catch { card.remove(); return; }
+    try { d = await window.finData(sym); } catch { card.remove(); return; }
     const here = decodeURIComponent(location.hash.split('/')[2] || '').toUpperCase();
     if (!card.isConnected || here !== sym) return;
     if (!d.periods?.length) { card.remove(); return; }
@@ -147,6 +160,9 @@
   window.loadFinancials = function loadFinancials(sym) {
     const card = document.getElementById('fin-card');
     if (!card) return;
+    // a stock without statements loses the card at once, not when it is scrolled to: the page's section tabs
+    // (app.js stockTabs) then never offer a section that disappears as it is reached. The answer is kept for fill.
+    window.finData(sym).then((d) => { if (!d.periods?.length) card.remove(); }, () => card.remove());
     if (!('IntersectionObserver' in window)) { fill(sym, card); return; }
     const watch = new IntersectionObserver((seen) => {
       if (!seen.some((e) => e.isIntersecting)) return;

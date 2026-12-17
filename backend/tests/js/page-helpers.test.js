@@ -110,3 +110,46 @@ test('a narrow chart gets three dates along the bottom, never more than it was g
   assert.equal(xTicks(900, 4), 4);
   assert.equal(xTicks(0), 6);          // not laid out yet: the wide answer, corrected on the first resize
 });
+
+// ---- the stock page's forecast card (v3) and section tabs
+// the card's words use the page's number and escape helpers (esc, nf, num): cut out with them
+const fcSrc = (first, next) => src.slice(src.indexOf(first), src.indexOf(next, src.indexOf(first) + 1));
+const { fcNoEdge, yearFrom, fcModelLine } = new Function(
+  `${fcSrc('const esc = ', 'const pct = ')}; ${fcSrc('const FC_EDGE = ', 'function renderForecastV3(')}; return { fcNoEdge, yearFrom, fcModelLine };`)();
+const { stockSections } = cut('const ST_SECTIONS = ', '// A strip of section tabs', 'stockSections');
+
+test('a middle decile, or a bucket that beat the index as often as all stocks, is said to have no edge', () => {
+  const h = (decile, beat, base = 0.4531) => ({ decile, base_beat: base, bucket: { beat } });
+  assert.equal(fcNoEdge(h(6, 0.4578)), true);          // the live THYAO case: 45.8 % against 45.3 %
+  assert.equal(fcNoEdge(h(4, 0.60)), true);            // deciles 4-7 always
+  assert.equal(fcNoEdge(h(10, 0.5058)), false);        // the top decile beat it clearly
+  assert.equal(fcNoEdge(h(2, 0.44)), true);            // an outer decile that barely differs
+  assert.equal(fcNoEdge(h(1, 0.3891)), false);
+  assert.equal(fcNoEdge({ decile: 9, base_beat: 0.45 }), true);      // no bucket: nothing to claim
+});
+
+test('the reliability is the model\'s, said once and in words, never as a verdict on the stock', () => {
+  const s = fcModelLine([{ days: 5, reliability: 'güçlü', ic: 0.0988, ic_years: 2024 }, { days: 20, reliability: 'orta', ic: 0.04, ic_years: 2024 }]);
+  assert.match(s, /^Modelin tüm hisselerdeki başarısı \(2024'ten beri/);
+  assert.match(s, /1 hafta tutarlı \(sıra korelasyonu 0,10\) · 1 ay kısmen tutarlı \(sıra korelasyonu 0,04\)/);
+  assert.match(s, /Bu hisseye özel bir güven ölçüsü değil/);
+  assert.doesNotMatch(s, /Güvenilirlik: iyi/);
+  assert.equal(fcModelLine([]), '');
+});
+
+test('a year takes the ablative its last spoken word asks for', () => {
+  assert.deepEqual([2020, 2021, 2023, 2024, 2026, 2030, 2040, 2000].map(yearFrom),
+    ["2020'den", "2021'den", "2023'ten", "2024'ten", "2026'dan", "2030'dan", "2040'tan", "2000'den"]);
+});
+
+test('the section tabs are the page\'s own: a section that is not there gets no tab', () => {
+  const on = (...ids) => (id) => ids.includes(id);
+  // a BIST stock
+  assert.deepEqual(stockSections(on('px-card', 'st-sum', 'fc-card', 'mb-card', 'tk-card', 'akd-card', 'fh-card', 'fin-card', 'st-talk', 'kap-card')).map((s) => s.label),
+    ['Grafik', 'Özet', 'Tahmin', 'Takas/AKD', 'Fonlar', 'Finansallar', 'Yorum', 'KAP']);
+  // takas gone (no data), AKD stays: the tab leads to AKD
+  assert.equal(stockSections(on('akd-card')).find((s) => s.label === 'Takas/AKD').id, 'akd-card');
+  // gold: its own forecast and analysis cards
+  assert.deepEqual(stockSections(on('px-card', 'st-sum', 'gfc-card', 'gold-card', 'vp-card')).map((s) => [s.label, s.id]),
+    [['Grafik', 'px-card'], ['Özet', 'st-sum'], ['Tahmin', 'gfc-card'], ['Analiz', 'gold-card'], ['VİOP', 'vp-card']]);
+});

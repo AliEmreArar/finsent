@@ -122,3 +122,12 @@ test('the hint in the search box is shortened to the room it has', () => {
   assert.equal(searchHint(full, 168, measure), 'Hisse, altın, döviz ara…');
   assert.equal(searchHint(full, 155, measure), 'Ara…');
 });
+
+const { searchWarm } = new Function(`${src.slice(from, to)}; return { searchWarm };`)();
+test('the box asks for the prices of the moment of every market whose answer is not held, its own first', () => {
+  const held = (...ks) => (k) => ks.includes(k);
+  assert.deepEqual(searchWarm('crypto', ['bist', 'crypto', 'us'], held()), ['crypto', 'bist', 'us', 'instrument']);
+  // the stock page holds no live answer of its market; Piyasa's is still fresh: only the rest are asked for
+  assert.deepEqual(searchWarm('bist', ['bist', 'crypto', 'us'], held('bist', 'instrument')), ['crypto', 'us']);
+  assert.deepEqual(searchWarm('bist', ['bist', 'crypto', 'us'], held('bist', 'crypto', 'us', 'instrument')), []);
+});

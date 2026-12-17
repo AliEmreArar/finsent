@@ -1234,7 +1234,7 @@ final class AgentTools
             'model_version' => 'v3', 'kind' => 'relative_ranking',
             'horizons' => $horizons,
             'drivers' => ['pushing_rank_up' => $drv('up'), 'pushing_rank_down' => $drv('down'),
-                          'how' => 'modelin doğrusal bir okuması: hisse bu özelliklerde diğer hisseler arasında hangi yüzdelikte, ve bu onu sırada yukarı ya da aşağı itiyor'],
+                          'how' => '1 aylık (20 işlem günü) modelin doğrusal bir okuması, 1 haftalık sırayı açıklamaz: hisse bu özelliklerde diğer hisseler arasında hangi yüzdelikte, ve bu onu sırada yukarı ya da aşağı itiyor'],
             'explanation' => $f['explanation'] ?? null,
             'model' => ['trained_to' => $f['model']['trained_to'] ?? null, 'evidence_years' => $f['model']['evidence_years'] ?? null],
             'reliability_note' => implode(' ', $notes),

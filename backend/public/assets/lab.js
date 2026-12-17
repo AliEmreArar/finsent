@@ -939,6 +939,9 @@
       layout: { background: { type: 'solid', color: 'transparent' }, textColor: '#6e6d68', fontFamily: 'Inter', fontSize: 11, attributionLogo: false },
       grid: { vertLines: { color: 'rgba(255,255,255,.025)' }, horzLines: { color: 'rgba(255,255,255,.04)' } },
       rightPriceScale: { borderColor: '#232326' }, timeScale: { borderColor: '#232326' }, crosshair: { mode: 0 },
+      // a vertical swipe on the chart scrolls the page on a phone (the library's default keeps it); sideways drag and pinch stay the chart's
+      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+      handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
     });
     const line = priceChart.addLineSeries({ color: '#d8d6cf', lineWidth: 1.5, priceLineVisible: false });
     // Daily bars are business days ('YYYY-MM-DD'). Minute bars need a UNIX time, which the chart shows as UTC: shifted
