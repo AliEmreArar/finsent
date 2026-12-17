@@ -235,7 +235,9 @@
   };
 
   window.pageScan = async function pageScan(v) {
-    v.innerHTML = `<div class="page-head"><div><h1>Tarama</h1><div class="sub">Aynı ölçüler, aynı sınama, üç piyasada: bir kural gerçek emirlerle izlenseydi işe yarar mıydı?</div></div></div>
+    // this page tests measures; one who came here to pick stocks by F/K or RSI is sent to the screener
+    v.innerHTML = `<div class="page-head"><div><h1>Tarama</h1><div class="sub">Aynı ölçüler, aynı sınama, üç piyasada: bir kural gerçek emirlerle izlenseydi işe yarar mıydı?</div></div>
+        <a class="pill acc" href="#/tarayici" title="Borsa İstanbul hisselerini F/K, RSI, hacim ve model sırasına göre süz">Hisse mi arıyorsun? Hisse tarayıcı →</a></div>
       <div id="sc-body">${skel(420)}</div>`;
     let d;
     try { d = await api('/world-scan'); } catch (e) { $('#sc-body').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }

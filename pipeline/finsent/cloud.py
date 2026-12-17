@@ -98,6 +98,7 @@ WARM = (
     "/api/world/crypto", "/api/world/us", "/api/world-scan", "/api/symbols?market=crypto", "/api/symbols?market=us",
     "/api/market/XU100?range=1y&interval=1d", "/api/market/BTCUSDT?range=1m", "/api/market/SPX?range=1m",           # the benchmarks
     "/api/gold-analysis", "/api/metals", "/api/pipeline",
+    "/api/screen",                  # the stock screener opened without filters: the whole market, every stock joined once
     "/api/viop",                    # last: a copy that does not serve it yet answers 404 (that address's failure, after the others)
 )
 WARM_MINUTES = 30                      # how long a warm-up's key is good for

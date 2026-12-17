@@ -53,16 +53,30 @@ final class AgentTools
             $fn('compare_stocks', 'Compare two stocks: return correlation, beta, relative performance and the current spread z-score.', [
                 'a' => $sym, 'b' => $sym, 'range' => ['type' => 'string', 'enum' => ['1y', '3y', '5y', 'all']],
             ], ['a', 'b']),
-            $fn('screen_stocks', 'Screen all BIST stocks on the latest day. Combine any filters.', [
+            $fn('screen_stocks', 'Screen all Borsa İstanbul stocks on the latest day, the same screener as the app\'s "Hisse tarayıcı" page (#/tarayici; the reply gives the page address with these filters, to offer as a link). Combine any filters. Percent values in percent (3 = 3 %), money in million TL.', [
                 'rsi_below' => ['type' => 'number'], 'rsi_above' => ['type' => 'number'],
+                'above_sma50' => ['type' => 'boolean'], 'below_sma50' => ['type' => 'boolean'],
                 'above_sma200' => ['type' => 'boolean'], 'below_sma200' => ['type' => 'boolean'],
                 'min_change_pct' => ['type' => 'number', 'description' => 'daily change in %, e.g. 3'],
                 'max_change_pct' => ['type' => 'number'],
+                'min_change_5d' => ['type' => 'number', 'description' => 'change over 5 sessions in %'], 'max_change_5d' => ['type' => 'number'],
+                'min_change_20d' => ['type' => 'number', 'description' => 'change over 20 sessions in %'], 'max_change_20d' => ['type' => 'number'],
+                'min_price' => ['type' => 'number'], 'max_price' => ['type' => 'number'],
                 'min_volume_try' => ['type' => 'number', 'description' => 'daily traded value in TL, default 20,000,000'],
+                'min_volume_mn' => ['type' => 'number', 'description' => 'the same in million TL (the screener page\'s name), e.g. 20'],
+                'min_volume_ratio' => ['type' => 'number', 'description' => 'the day\'s traded value / its 20-session average, e.g. 2 for a volume burst'],
+                'max_pe' => ['type' => 'number', 'description' => 'P/E at most (trailing 12 months; loss-makers have none and never pass)'],
+                'max_pb' => ['type' => 'number', 'description' => 'P/B at most'],
+                'min_mcap_mn' => ['type' => 'number', 'description' => 'market value in million TL, at least'], 'max_mcap_mn' => ['type' => 'number'],
+                'min_roe' => ['type' => 'number', 'description' => 'return on equity in %, at least'],
+                'kind' => ['type' => 'string', 'enum' => ['bank', 'insurer', 'company'], 'description' => 'by the statement layout; there is no sector data'],
+                'min_rank_5d' => ['type' => 'number', 'description' => 'forecast model rank percentile over 5 sessions, at least (0-100)'],
+                'min_rank_20d' => ['type' => 'number', 'description' => 'the same over 20 sessions'],
                 'pattern' => ['type' => 'string', 'description' => 'e.g. golden_cross, rsi_oversold, volume_spike, bullish_engulfing'],
-                'sort' => ['type' => 'string', 'enum' => ['change', 'volume', 'rsi', 'forecast_5d', 'forecast_20d'],
-                           'description' => 'forecast_5d / forecast_20d: by the forecast model\'s rank among all stocks (percent, 100 = best) over 5 or 20 sessions; a relative ranking, not a direction call; empty where the model has no reliable signal at that horizon'],
-                'limit' => ['type' => 'integer'],
+                'sort' => ['type' => 'string', 'enum' => ['change', 'change_5d', 'change_20d', 'volume', 'volume_ratio', 'rsi', 'pe', 'pb', 'mcap', 'roe', 'forecast_5d', 'forecast_20d'],
+                           'description' => 'forecast_5d / forecast_20d: by the forecast model\'s rank among all stocks (percent, 100 = best) over 5 or 20 sessions; a relative ranking, not a direction call; stocks without a reliable rank at that horizon are left out'],
+                'dir' => ['type' => 'string', 'enum' => ['asc', 'desc'], 'description' => 'optional; each sort has its natural direction (pe, pb, rsi ascending)'],
+                'limit' => ['type' => 'integer', 'description' => 'default 15, at most 40'],
             ]),
             $fn('backtest_strategy', 'Backtest a simple long/flat daily strategy on one stock vs buy-and-hold, with costs. sma_cross: long when SMA(fast) > SMA(slow). rsi_reversion: buy when RSI < low, sell when RSI > high. breakout: buy on N-day high close, sell on M-day low close.', [
                 'symbol' => $sym,
@@ -131,12 +145,13 @@ final class AgentTools
                 'delete_all' => ['type' => 'boolean', 'description' => 'true: delete every alert the user has (no need to call list_alerts first)'],
             ]),
             // not "open_page": the API's own web search has a tool of that name and refuses a second one
-            $fn('open_app_page', 'Take the user to a page of the FinSent app; it navigates and changes nothing. piyasa (market overview), hisse (a symbol\'s chart page), cift (two symbols side by side), bildirimler (KAP), sinyaller, model (model basket), takas, akd, fonlar (the funds, or one fund), viop (VİOP futures and options, end of day; symbol = an underlying such as XU030, USDTRY, THYAO, or opsiyon for the options view), madenler (gold and the other metals), tarama (the three-market scan), strateji (strategy lab), stratejiler (saved strategies), portfoy (virtual portfolios, or one of them), analiz. Use when the user asks to open, show or go to a page, or right after pointing them to something they should look at there.', [
+            $fn('open_app_page', 'Take the user to a page of the FinSent app; it navigates and changes nothing. piyasa (market overview), hisse (a symbol\'s chart page), cift (two symbols side by side), bildirimler (KAP), sinyaller, model (model basket), takas, akd, fonlar (the funds, or one fund), viop (VİOP futures and options, end of day; symbol = an underlying such as XU030, USDTRY, THYAO, or opsiyon for the options view), madenler (gold and the other metals), tarama (the three-market scan of which measures predicted returns), tarayici (the stock screener: Borsa İstanbul stocks filtered by price, volume, changes, RSI, moving averages, P/E, P/B, market value and the model rank; screen = the same filters as screen_stocks, to open it with them), strateji (strategy lab), stratejiler (saved strategies), portfoy (virtual portfolios, or one of them), analiz. Use when the user asks to open, show or go to a page, or right after pointing them to something they should look at there.', [
                 'page' => ['type' => 'string', 'enum' => AgentPlans::PAGES],
                 'symbol' => ['type' => 'string', 'description' => 'for hisse and cift; for viop an underlying or opsiyon'],
                 'symbol_b' => ['type' => 'string', 'description' => 'for cift: the second symbol'],
                 'fund' => ['type' => 'string', 'description' => 'for fonlar: a three-character fund code (optional)'],
                 'account_id' => ['type' => 'integer', 'description' => 'for portfoy: which portfolio (optional)'],
+                'screen' => ['type' => 'object', 'description' => 'for tarayici (optional): filters as in screen_stocks, with min_volume_mn (million TL) instead of min_volume_try, e.g. {"max_pe": 10, "rsi_below": 30, "sort": "pe"}'],
                 'market' => ['type' => 'string', 'enum' => ['bist', 'crypto', 'us'], 'description' => 'optional: switch the market selector (piyasa, tarama, strateji, portfoy)'],
             ], ['page']),
             $fn('market_overview', 'BIST 100 level and change, breadth and top movers on the newest data day (as_of), plus the latest STORED market brief (ai_brief) with its age in days. The brief is a summary written on its own date: when it is older than the question (today, this week, "neden düştü"), search with web_search / x_search instead of retelling it.', []),
@@ -1307,41 +1322,40 @@ final class AgentTools
                     'granger_b_to_a_min_p' => self::r(min($x['granger_thyao_to_pgsus_p']), 4), 'cointegration_p' => self::r($x['coint_p'], 3)], $research) : null];
     }
 
-    private static function screen(array $f): array
+    /**
+     * screen_stocks: the screener of the #/tarayici page (Services\Screener), with the assistant's older
+     * names kept (min_volume_try in TL, sort "forecast"). A value the screener refuses comes back as an
+     * error the model can read and correct, not as an exception.
+     * @param array<string,mixed> $a
+     * @return array<string,mixed>
+     */
+    private static function screen(array $a): array
     {
-        $asOf = \FinSent\Markets::lastDay('bist');
-        $where = ["m.source NOT IN ('instrument', 'crypto', 'us')", 'm.trade_date = ' . Db::pdo()->quote((string) $asOf), 'm.volume_try >= ?'];
-        $p = [(float) ($f['min_volume_try'] ?? 2e7)];
-        foreach (['rsi_below' => 'm.rsi_14 < ?', 'rsi_above' => 'm.rsi_14 > ?'] as $k => $sql) {
-            if (isset($f[$k])) { $where[] = $sql; $p[] = (float) $f[$k]; }
+        $q = $a;
+        if (isset($q['min_volume_try'])) {
+            $q['min_volume_mn'] = is_numeric($q['min_volume_try']) ? (float) $q['min_volume_try'] / 1e6 : $q['min_volume_try'];
+            unset($q['min_volume_try']);
         }
-        if (!empty($f['above_sma200'])) $where[] = 'm.close > m.sma_200';
-        if (!empty($f['below_sma200'])) $where[] = 'm.close < m.sma_200';
-        if (isset($f['min_change_pct'])) { $where[] = 'm.pct_change >= ?'; $p[] = (float) $f['min_change_pct'] / 100; }
-        if (isset($f['max_change_pct'])) { $where[] = 'm.pct_change <= ?'; $p[] = (float) $f['max_change_pct'] / 100; }
-        $join = '';
-        if (!empty($f['pattern'])) {
-            $join = 'JOIN patterns pt ON pt.symbol = m.symbol AND pt.trade_date = m.trade_date AND pt.pattern = ?';
-            array_unshift($p, (string) $f['pattern']);
+        $q += ['min_volume_mn' => 20];                                   // 20 million TL a day: the stocks one can trade
+        if (($q['sort'] ?? null) === 'forecast') {
+            $q['sort'] = 'forecast_5d';                                    // the old name: the 5-session rank
         }
-        $order = ['change' => 'change_pct DESC', 'volume' => 'volume_mn_try DESC', 'rsi' => 'rsi ASC',
-                  'forecast' => 'forecast_rank_5d_pct DESC',             // the old name: the 5-session rank
-                  'forecast_5d' => 'forecast_rank_5d_pct DESC', 'forecast_20d' => 'forecast_rank_20d_pct DESC'][$f['sort'] ?? 'volume'] ?? 'volume_mn_try DESC';
-        $rank = ['5d' => self::forecastRankSql('fc.payload', 5), '20d' => self::forecastRankSql('fc.payload', 20)];
-        if (preg_match('/^forecast_rank_(5d|20d)_pct/', $order, $m)) {
-            $where[] = $rank[$m[1]] . ' IS NOT NULL';                     // a stock without a reliable rank is not listed by it
+        if (preg_match('/^forecast_(5d|20d)$/', $q['sort'] ?? '', $m)) {
+            $q += ["min_rank_{$m[1]}" => 0];                            // a stock without a reliable rank is not listed by it
         }
-        $limit = max(1, min(40, (int) ($f['limit'] ?? 15)));
-        // the newest forecast day up to the price day: the evening forecast is written after the day's prices, so for
-        // a while the price day has none yet (an exact-day join would then list nobody when sorted by the forecast)
-        $fcDay = Db::one('SELECT MAX(as_of) AS d FROM forecasts WHERE as_of <= ?', [(string) $asOf])['d'] ?? null;
-        $rows = Db::all("SELECT DISTINCT m.symbol, ROUND(m.close, 2) AS close, ROUND(m.pct_change*100, 2) AS change_pct, ROUND(m.rsi_14, 1) AS rsi,
-                                ROUND(m.close / m.sma_200 * 100 - 100, 1) AS pct_vs_sma200, ROUND(m.volume_try / 1e6, 1) AS volume_mn_try,
-                                ROUND({$rank['5d']} * 100) AS forecast_rank_5d_pct, ROUND({$rank['20d']} * 100) AS forecast_rank_20d_pct
-                           FROM market_daily m $join
-                           LEFT JOIN forecasts fc ON fc.symbol = m.symbol AND fc.as_of = " . Db::pdo()->quote((string) ($fcDay ?? '1970-01-01')) . "
-                          WHERE " . implode(' AND ', $where) . " ORDER BY $order LIMIT $limit", $p);
-        return ['as_of' => $asOf, 'forecast_as_of' => $fcDay, 'filters' => $f, 'count' => count($rows), 'stocks' => $rows,
+        $limit = max(1, min(40, (int) ($q['limit'] ?? 15)));
+        unset($q['limit']);
+        try {
+            $f = Screener::fromArgs($q);
+        } catch (HttpError $e) {
+            return ['error' => $e->getMessage()];
+        }
+        $r = Screener::run($f + ['limit' => $limit]);
+        return ['as_of' => $r['as_of'], 'forecast_as_of' => $r['forecast_as_of'], 'filters' => $f, 'count' => $r['count'], 'more_match' => $r['more'],
+                'stocks' => $r['stocks'], 'page' => rtrim('#/tarayici?' . Screener::query($f), '?'),
+                'columns_note' => 'change_pct = günlük, change_5d_pct / change_20d_pct = 5 ve 20 seanslık değişim (%); volume_ratio = günün işlem hacmi / '
+                    . 'son 20 seansın ortalaması; mcap_mn_try = piyasa değeri (mn TL, kapanış × ödenmiş sermaye); pe = F/K (son 12 ay net kâr, zararda boş), '
+                    . 'pb = PD/DD; kind = bank | insurer | company (mali tablo türü; sektör verisi yok).',
                 'forecast_note' => 'forecast_rank_5d_pct / forecast_rank_20d_pct: tahmin modelinin hisseyi 5 ve 20 seanslık görünümde bütün hisseler '
                     . 'arasında kaçıncı yüzdelikte sıraladığı (100 = en iyi). Göreli sıralamadır, yön tahmini değil; boşsa o ufukta güvenilir sinyal yoktur.'];
     }

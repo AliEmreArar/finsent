@@ -11,6 +11,7 @@ use FinSent\Http;
 use FinSent\HttpError;
 use FinSent\Services\AgentPlans;
 use FinSent\Services\AgentTools;
+use FinSent\Services\Screener;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
 
@@ -224,6 +225,7 @@ VERİ VE ARAÇLAR
 - Fon soruları (bir fon, fon sepeti, portföy yönetim şirketi, "fonlar ne tutuyor", "X'i hangi fonlar tutuyor") için fon
   araçlarını kullan: get_fund, search_funds, get_fund_holders, get_fund_company, analyze_fund_basket, funds_overview.
   Bağlamda fund, fund_company ya da fund_basket varsa soru onlarla ilgilidir ("bu fon", "sepetim").
+  Bağlamda screen varsa kullanıcı hisse tarayıcısında bu filtrelere bakıyor ("bu listede", "bu filtrelerle"): screen_stocks'u aynı filtrelerle çağır.
 - Fon portföyleri fonların KAP'a bildirdiği dönem sonu raporlarından gelir ve gecikmelidir: rapor dönemini söyle, bugünkü
   portföyün farklı olabileceğini belirt. Portföy raporu okunamayan fonların (serbest fonların çoğu) yalnızca getirisi
   bilinir; içine bakılamadığını söyle.
@@ -406,6 +408,25 @@ TXT;
         return $out;
     }
 
+    /**
+     * The screen on the screener page ("bu listede", "bu filtrelerle"): its filters as the page sent
+     * them, checked as GET /api/screen checks them; a screen it would refuse is left out.
+     * @param array<string,mixed> $ctx @return array<string,mixed>
+     */
+    public static function screenContext(array $ctx): array
+    {
+        if (($ctx['page'] ?? '') !== 'tarayici' || !is_string($ctx['screen'] ?? null) || strlen($ctx['screen']) > 600) {
+            return [];
+        }
+        parse_str($ctx['screen'], $q);
+        try {
+            $f = Screener::fromQuery($q);
+        } catch (HttpError) {
+            return [];
+        }
+        return $f ? ['screen' => $f] : [];
+    }
+
     private static function emit(array $event): void
     {
         echo json_encode($event, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION), "\n";
@@ -445,7 +466,7 @@ TXT;
         // the portfolio on screen is named by its number only, and only among the visitor's own rows
         $onScreen = ($ctx['page'] ?? '') === 'portfoy' && is_numeric($ctx['account_id'] ?? null) ? (int) $ctx['account_id'] : null;
         $memory = MemoryController::promptBlock();
-        $context = ($memory !== '' ? $memory . "\n" : '') . 'Bağlam: ' . json_encode(array_intersect_key($ctx, array_flip(['page', 'market', 'symbol', 'interval', 'range', 'currency', 'pair'])) + self::fundContext($ctx),
+        $context = ($memory !== '' ? $memory . "\n" : '') . 'Bağlam: ' . json_encode(array_intersect_key($ctx, array_flip(['page', 'market', 'symbol', 'interval', 'range', 'currency', 'pair'])) + self::fundContext($ctx) + self::screenContext($ctx),
                 JSON_UNESCAPED_UNICODE)
             . "\n" . self::portfolioLine(self::ownPortfolios(), $onScreen)
             . ($drawings ? "\nKullanıcının grafikte şu an görünen çizimleri (sayısal anlamıyla): " . json_encode($drawings, JSON_UNESCAPED_UNICODE) : '')

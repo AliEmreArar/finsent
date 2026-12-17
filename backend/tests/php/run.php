@@ -2002,5 +2002,73 @@ check('quote: a cache file that is empty or half written is a miss; the last pri
     eq([$M::downSeconds('429'), $M::downSeconds('418'), $M::downSeconds('')], [300, 300, 60]);
 });
 
+check('screener: a request\'s filters are checked (unknown names, words for numbers, values outside the lists are refused)', function () {
+    $S = \FinSent\Services\Screener::class;
+    eq($S::fromQuery(['max_pe' => '10', 'rsi_below' => '30,5', 'above_sma200' => '1', 'below_sma50' => 'false', 'kind' => 'bank',
+                      'sort' => 'pe', 'dir' => 'asc', 'min_price' => '', 'limit' => '50']),
+       ['max_pe' => 10.0, 'rsi_below' => 30.5, 'above_sma200' => true, 'below_sma50' => false, 'kind' => 'bank', 'sort' => 'pe', 'dir' => 'asc', 'limit' => 50]);
+    eq($S::fromQuery([]), []);
+    throwsHttp(fn() => $S::fromQuery(['foo' => '1']), 400);
+    throwsHttp(fn() => $S::fromQuery(['max_pe' => 'ucuz']), 400);
+    throwsHttp(fn() => $S::fromQuery(['max_pe' => 'INF']), 400);
+    throwsHttp(fn() => $S::fromQuery(['max_pe' => ['1', '2']]), 400);
+    throwsHttp(fn() => $S::fromQuery(['above_sma200' => 'yes']), 400);
+    throwsHttp(fn() => $S::fromQuery(['kind' => 'tech']), 400);
+    throwsHttp(fn() => $S::fromQuery(['sort' => 'pe; DROP TABLE x']), 400);
+    throwsHttp(fn() => $S::fromQuery(['dir' => 'up']), 400);
+    throwsHttp(fn() => $S::fromQuery(['pattern' => "x' OR 1"]), 400);
+    throwsHttp(fn() => $S::fromQuery(['limit' => '-1']), 400);
+    // the assistant's JSON arguments, and back to the page's address in a fixed order
+    eq($S::fromArgs(['max_pe' => 10, 'above_sma200' => true, 'sort' => 'pe', 'x' => null]), ['max_pe' => 10.0, 'above_sma200' => true, 'sort' => 'pe']);
+    eq($S::query(['sort' => 'pe', 'max_pe' => 10.0, 'rsi_below' => 30.5, 'above_sma200' => true, 'below_sma50' => false, 'limit' => 5]),
+       'rsi_below=30.5&max_pe=10&above_sma200=1&sort=pe');
+});
+
+check('screener SQL: filters on named columns with bound numbers, P/E and P/B only for a profit and equity, empty values sorted last', function () {
+    $S = \FinSent\Services\Screener::class;
+    $days = array_map(fn($i) => date('Y-m-d', strtotime("2026-12-17 -$i day")), range(0, 25));
+    [$sql, $p] = $S::sql(['max_pe' => 10.0, 'rsi_below' => 30.0, 'above_sma50' => true, 'kind' => 'bank', 'sort' => 'pe'], $days, '2026-12-16', 701);
+    eq($p, [30.0, 10.0, 'bank']);                                              // in RANGES order, then the kind
+    foreach (['s.rsi < ?', 's.pe <= ?', 's.pct_vs_sma50 > 0', 's.kind = ?', 'ORDER BY s.pe IS NULL, s.pe ASC, s.symbol LIMIT 701',
+              'CASE WHEN fs.net_profit_ttm > 0 THEN', 'CASE WHEN fs.equity > 0 THEN', 'CASE WHEN fs.shares > 0 THEN m.close * fs.shares END',
+              "m5.trade_date = '2026-12-12'", "m20.trade_date = '2026-11-27'", "trade_date >= '2026-11-27' AND trade_date < '2026-12-17'",
+              "fc.as_of = '2026-12-16'", "m.trade_date = '2026-12-17'", 'm.volume_try > 0', 'LEFT JOIN financial_summary fs'] as $part) {
+        eq(str_contains($sql, $part), true, $part);
+    }
+    eq(substr_count($sql, '?'), count($p));
+    // a direction asked for, the symbol sort, a pattern, the limit's bounds, and a database without the financial tables
+    [$sql] = $S::sql(['sort' => 'volume', 'dir' => 'asc'], $days, null, 5);
+    eq(str_contains($sql, 'ORDER BY s.volume_mn_try IS NULL, s.volume_mn_try ASC, s.symbol LIMIT 5'), true);
+    eq(str_contains($sql, "fc.as_of = '1970-01-01'"), true);                  // no forecast day: the join finds nothing
+    [$sql, $p] = $S::sql(['sort' => 'symbol', 'pattern' => 'hammer'], ['2026-12-17'], null, 99999, false);
+    eq([str_contains($sql, 'ORDER BY s.symbol ASC LIMIT ' . ($S::MAX_LIMIT + 1)), str_contains($sql, 'pt.pattern = ?'), $p], [true, true, ['hammer']]);
+    eq([str_contains($sql, 'financial_summary'), str_contains($sql, "m5.trade_date = '1970-01-01'")], [false, true]);   // one day of history: no 5-day change
+    [$sql] = $S::sql([], ["2026-12-17' OR '1"], null, 10);
+    eq(str_contains($sql, "OR '1"), false);
+    eq($S::typed(['symbol' => 'A', 'kind' => null, 'fin_period' => '2026-09', 'close' => '1.50', 'pe' => null]),
+       ['symbol' => 'A', 'kind' => null, 'fin_period' => '2026-09', 'close' => 1.5, 'pe' => null]);
+});
+
+check('screener: the assistant opens the page with a screen, and the page\'s screen reaches the assistant checked', function () {
+    $r = \FinSent\Services\AgentPlans::page(['page' => 'tarayici', 'screen' => ['max_pe' => 10, 'rsi_below' => 30, 'sort' => 'pe'], 'market' => 'us']);
+    eq([$r['opened'], $r['_event']['market']], ['#/tarayici?rsi_below=30&max_pe=10&sort=pe', null]);       // a Borsa İstanbul page
+    eq(\FinSent\Services\AgentPlans::page(['page' => 'tarayici'])['opened'], '#/tarayici');
+    eq(str_starts_with(\FinSent\Services\AgentPlans::page(['page' => 'tarayici', 'screen' => ['bogus' => 1]])['error'] ?? '', 'screen: '), true);
+    $C = \FinSent\Controllers\AgentController::class;
+    eq($C::screenContext(['page' => 'tarayici', 'screen' => 'max_pe=10&above_sma200=1']), ['screen' => ['max_pe' => 10.0, 'above_sma200' => true]]);
+    eq($C::screenContext(['page' => 'tarayici', 'screen' => 'max_pe=abc']), []);
+    eq($C::screenContext(['page' => 'hisse', 'screen' => 'max_pe=10']), []);
+    eq($C::screenContext(['page' => 'tarayici']), []);
+    $tools = array_column(array_filter(\FinSent\Services\AgentTools::definitions(), fn($t) => isset($t['name'])), null, 'name');
+    $props = (array) $tools['screen_stocks']['parameters']['properties'];
+    foreach (['max_pe', 'max_pb', 'min_volume_ratio', 'min_change_20d', 'above_sma50', 'min_rank_20d', 'kind'] as $k) {
+        eq(isset($props[$k]), true, $k);
+    }
+    $page = (array) $tools['open_app_page']['parameters']['properties'];
+    eq(in_array('tarayici', $page['page']['enum'], true), true);
+    eq(in_array(['GET', '/api/screen'], array_map(fn($r) => [$r[0], $r[1]],
+        (fn() => $this->routes)->call(\FinSent\Routes::build())), true), true);
+});
+
 echo "\n$passed passed, $failed failed\n";
 exit($failed ? 1 : 0);

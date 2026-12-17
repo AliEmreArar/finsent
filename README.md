@@ -730,6 +730,7 @@ All have working defaults; `.env.example` describes each.
 | `GET /api/disclosures/{id}` | One disclosure with all provider scores |
 | `GET /api/sentiment/{symbol}/daily` | Daily sentiment aggregate |
 | `GET /api/patterns?symbol&date&from&to&direction&pattern&min_strength` | Detected patterns |
+| `GET /api/screen?max_pe&rsi_below&above_sma200&min_volume_mn&min_rank_20d&kind&sort&dir…` | Stock screener (`#/tarayici`, `Services/Screener.php`; the assistant's `screen_stocks`): every BIST stock on the newest day with 5/20-session changes, volume vs its 20-session average, P/E, P/B, market value, ROE and the forecast rank; unknown filters are refused (400) |
 | `GET /api/event-study` | Mean CAR by label and by event type |
 | `GET /api/pipeline` | Pipeline runs, DQ reports and the latest MLflow evaluation |
 | `POST /api/analyze` `{text, symbol?}` | Real-time sentiment |

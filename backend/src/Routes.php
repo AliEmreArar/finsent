@@ -27,6 +27,7 @@ use FinSent\Controllers\PairController;
 use FinSent\Controllers\PaperController;
 use FinSent\Controllers\PatternController;
 use FinSent\Controllers\ProfileController;
+use FinSent\Controllers\ScreenController;
 use FinSent\Controllers\SocialController;
 use FinSent\Controllers\StrategyController;
 use FinSent\Controllers\TakasController;
@@ -96,6 +97,7 @@ final class Routes
         $router->get('/api/kap-live', [DisclosureController::class, 'fresh']);               // disclosures newer than a page's kept list: they arrive every few minutes, without a data version
         $router->get('/api/news-alert/{symbol}', [DisclosureController::class, 'newsAlert']);   // not kept: a strongly negative disclosure raises the badge when it arrives
         $router->shared('/api/patterns', [PatternController::class, 'list']);
+        $router->shared('/api/screen', [ScreenController::class, 'run']);             // the stock screener (#/tarayici); unknown filters are refused, so only real screens are kept
         $router->shared('/api/pair/{a}/{b}', [PairController::class, 'show']);
         $router->get('/api/drawings/{symbol}', [DrawingController::class, 'show']);
         $router->post('/api/drawings/{symbol}', [DrawingController::class, 'save']);

@@ -23,7 +23,8 @@
   // The invite link (…?davet=CODE) opens on sign-up; any other visit on sign-in.
   const defaultTab = (search) => (/(^|[?&])davet=/.test(String(search ?? '')) ? 'kayit' : 'giris');
   // Where to go once signed in: the app page that was asked for (#/hisse/THYAO), never anything that is not a plain route.
-  const nextUrl = (hash) => (/^#\/[A-Za-z0-9_/.%-]*$/.test(String(hash ?? '')) ? `/${hash}` : '/');
+  // a page's address, with the settings a page keeps after "?" (the screener's filters: names, numbers, = and &)
+  const nextUrl = (hash) => (/^#\/[A-Za-z0-9_/.%-]*(\?[A-Za-z0-9_.%=&-]*)?$/.test(String(hash ?? '')) ? `/${hash}` : '/');
   // The text under a form after a failed request, and a second line when there is something to try.
   function errorFor(where, status, message) {
     if (!status) return { text: 'Sunucuya ulaşılamadı. İnternet bağlantını kontrol edip yeniden dene.', hint: '' };

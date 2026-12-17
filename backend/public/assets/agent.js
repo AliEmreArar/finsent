@@ -69,7 +69,8 @@
 
   // ---------------------------------------------------------------- context
   function context() {
-    const [, page = 'piyasa', a, b] = location.hash.split('/');
+    const [path, query] = location.hash.split('?');
+    const [, page = 'piyasa', a, b] = path.split('/');
     const ctx = { page, market: typeof MARKET === 'string' ? MARKET : 'bist' };      // bist | crypto | us: the market selected in the sidebar
     if (page === 'hisse' && a) {
       Object.assign(ctx, { symbol: a.toUpperCase() }, window.__stock?.st || {});
@@ -77,6 +78,7 @@
       if (dr.length) ctx.drawings = dr;
     }
     if (page === 'cift') ctx.pair = [a, b];
+    if (page === 'tarayici' && query) ctx.screen = query.slice(0, 600);       // the screener's filters (AgentController::screenContext checks them)
     if (page === 'viop' && a && a.toLowerCase() !== 'opsiyon') ctx.symbol = decodeURIComponent(a).toUpperCase();      // the underlying on screen
     if (page === 'portfoy' && /^\d{1,9}$/.test(a || '')) ctx.account_id = Number(a);      // the portfolio on screen: "bu portföy"
     if (page === 'fonlar') {                       // the fund, the management company or the fund basket on screen
