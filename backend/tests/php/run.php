@@ -197,6 +197,14 @@ check('fund changes between two reports: valued at one price, new and closed pos
     eq([$r['cut'][0]['change_value'], $r['cut'][0]['change_pct']], [-2000.0, -100.0]);
 });
 
+check('fund holdings: a line read from the wrong columns (adj 0) tells no change', function () {
+    $F = \FinSent\Controllers\FundController::class;
+    // the pipeline keeps such a line with adj 0 rather than dropping it (dropped, it would read as a sale)
+    eq([$F::misread(0), $F::misread('0'), $F::misread('0.0'), $F::misread(0.0)], [true, true, true, true]);
+    eq([$F::misread(null), $F::misread(''), $F::misread('1'), $F::misread('13.1868'), $F::misread(0.5)], [false, false, false, false, false]);
+    eq($F::restate('13.1868', '0'), 13.1868);                                                  // and adj 0 restates nothing
+});
+
 check('fund reports: which month still counts as a current portfolio', function () {
     $F = \FinSent\Controllers\FundController::class;
     $on = fn(string $d) => new \DateTimeImmutable($d);

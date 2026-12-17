@@ -904,6 +904,7 @@ LIQ_WINDOW = 60             # sessions for a stock's typical traded value
 SPLIT_GAP = 0.10            # a report's unit price this far from an adjusted close, or lots in custody this far from the session before: the share count changed
 EVENT_DAYS = 10             # custody counts a bonus issue's new lots a few sessions after the market prices it: the price step is looked for this far back
 EVENT_FIT = 0.20            # a lot step is a bonus issue or split when a day's close fell by its ratio to this much (log; a third of a small step)
+DAY_BAND = np.log(1.0 / 0.9) + 0.005   # the widest close-to-close move (log) BIST's ±10% daily limit lets an ordinary session make, and a tick
 MISREAD = 50.0              # a line whose unit value is this far from the stock's close (either way) was read from the wrong columns
 
 
@@ -1088,7 +1089,15 @@ def share_events(lots: pd.DataFrame, closes: pd.DataFrame) -> pd.DataFrame:
     from ``EVENT_DAYS`` before the earlier one), the close fell by the same ratio. Lots that
     changed without such a fall are a rights issue or a merger, where a holder's lots do not
     multiply, or closes already adjusted for the event (then a report's own price says it: see
-    ``restated``); neither is an event here."""
+    ``restated``); neither is an event here.
+
+    The fall must also be one no ordinary session can make: beyond the ±10% daily limit
+    (``DAY_BAND``). A step of 10-15% asks for a fall of 9-13%, and two limit-down days in the
+    window would pass the ratio check alone: BRMEN, December 2026, lots +10.2% from a rights issue
+    while the close fell 5.06 -> 4.56 -> 4.11. Taking that for a bonus issue would multiply every
+    older month's lots and invent purchases (or hide sales) for each fund holding the stock. A
+    small genuine bonus issue whose ex-day closed above its adjusted base is missed in exchange;
+    its holders then show a purchase of the issue's size, which is the smaller error."""
     cols = ["symbol", "ex_date", "step", "ratio"]
     rows: list[dict] = []
     if lots.empty or closes.empty:
@@ -1104,6 +1113,7 @@ def share_events(lots: pd.DataFrame, closes: pd.DataFrame) -> pd.DataFrame:
             if abs(step) <= np.log1p(SPLIT_GAP):
                 continue
             window = jump.loc[pd.Timestamp(d0) - pd.Timedelta(days=EVENT_DAYS):pd.Timestamp(d1)]
+            window = window[window.abs() > DAY_BAND]            # a limit-down day is no bonus issue, however well it matches
             miss = (window + step).abs()
             if miss.empty or miss.min() > min(EVENT_FIT, abs(step) / 3):        # a small step needs a close fall to match it closely
                 continue
@@ -1224,8 +1234,11 @@ def look_through(settings: Settings) -> dict:
             index=hold.index, dtype="object"), errors="coerce")
     unit = hold["value"] / hold["nominal"].where(hold["nominal"] > 0)
     # A line worth a fiftieth of its lots at the day's close (or fifty times them) was read from the wrong
-    # columns: a percentage taken for the value, say. It is no holding. When most priced lines of a report
-    # are such, the whole report was read wrong (its columns shifted) and is withheld, as an unread one is.
+    # columns: a percentage taken for the value, say. When most priced lines of a report are such, the whole
+    # report was read wrong (its columns shifted) and is withheld, as an unread one is. A single such line
+    # stays, with no value and adj 0: dropped, it would read as the fund selling the whole position (the
+    # lot comparisons take a missing line for a sale), while adj 0 is what tells them to leave that fund
+    # out of the stock's change (FundController::changes).
     off_by = (unit / hold["close"].where(hold["close"] > 0)).where(hold["nominal"] >= 1.0)     # a fraction of a lot is worth kuruş: no price to judge
     misread = ((off_by < 1.0 / MISREAD) | (off_by > MISREAD)).where(off_by.notna())
     share = misread.groupby([hold["code"], hold["period"]]).agg(["mean", "count"])
@@ -1234,11 +1247,13 @@ def look_through(settings: Settings) -> dict:
         log.warning("fund look-through: %d reports read from the wrong columns, withheld: %s", len(bad_reports),
                     ", ".join(f"{code} {period}" for code, period in bad_reports))
     if misread.fillna(False).any():
-        log.warning("fund look-through: %d lines whose value is not their lots at the close, left out: %s", int(misread.fillna(False).sum()),
+        log.warning("fund look-through: %d lines whose value is not their lots at the close, kept without a value: %s", int(misread.fillna(False).sum()),
                     ", ".join(f"{c} {p} {sym}" for c, p, sym in hold.loc[misread.fillna(False).astype(bool), ["code", "period", "symbol"]].head(20).itertuples(index=False)))
     withheld = pd.Series(list(zip(hold["code"], hold["period"])), index=hold.index).isin(set(bad_reports))
-    keep = ~(misread.fillna(False).astype(bool) | withheld)
+    keep = ~withheld
+    odd_line = misread.fillna(False).astype(bool)[keep].reset_index(drop=True)
     hold, ends = hold[keep].reset_index(drop=True), [e for e, k in zip(ends, keep) if k]
+    hold.loc[odd_line, "value"] = np.nan
     if bad_reports:
         drop = pd.Series(list(zip(rep["code"], rep["period"])), index=rep.index).isin(set(bad_reports))
         rep = rep[~drop].reset_index(drop=True)
@@ -1250,7 +1265,7 @@ def look_through(settings: Settings) -> dict:
     days = pd.Series([e.isoformat() if isinstance(e, date) else None for e in ends], index=hold.index, dtype="object")
     snaps = pd.Series([ctx[e]["custody_day"] if e in ctx and kind == "tr" else None for e, kind in zip(ends, hold["kind"])], index=hold.index, dtype="object")
     later, to_custody = event_factors(hold["symbol"], days, snaps, ctx["events"])
-    hold["adj"] = restated(hold["value"], hold["nominal"], hold["close"], later)
+    hold["adj"] = restated(hold["value"], hold["nominal"], hold["close"], later).mask(odd_line, 0.0)
     # A report's own prices say which day it is of: when most of them are not the close of its period
     # end, the period was read wrong (a weekly file titled with a month, say). Reported, not hidden.
     unit = hold["value"] / hold["nominal"].where(hold["nominal"] > 0)
@@ -1264,7 +1279,7 @@ def look_through(settings: Settings) -> dict:
     hold["days_adv"] = hold["value"] / hold["adv"].where(hold["adv"] > 0)
     # lots and the custody total in the same shares: a report of the day after an ex-date counts the new lots, custody not yet
     custody = hold["nominal"] * to_custody / hold["lots"].where(hold["lots"] > 0) * 100.0
-    hold["custody_pct"] = custody.where(custody <= 100.0)     # more than the whole custody: one of the two counts is wrong
+    hold["custody_pct"] = custody.where((custody <= 100.0) & ~odd_line)     # more than the whole custody: one of the two counts is wrong
     hold["funds_line_pct"] = hold["funds_line"] * 100.0
     stats = pd.DataFrame([{"code": code, "period": period, **fund_stats(g)} for (code, period), g in hold.groupby(["code", "period"])])
     rep = rep.merge(stats, on=["code", "period"], how="left") if not stats.empty else rep
@@ -1456,7 +1471,8 @@ def load_serving_db(settings: Settings, force: bool = False) -> dict:
 # (the always-on server: the history before it was written by the owner's desktop) cannot do
 # that, and should not rewrite five tables a day when one column group moved. Two writes replace
 # it there: the returns table alone, and the report months this store holds, fund by fund.
-HOST_FROM = "2026-11"             # the first report month an additive load writes; earlier months are never touched
+HOST_FROM = "2026-11"             # the first report month an additive load writes; of earlier months only fund_holdings.adj
+                                  # is ever changed, and only by hand (``restate_serving``: the nightly job just reports it)
 RETURNS_WHOLE = 0.9               # a returns table with this share of the funds that have returns now is a whole one
 RETURNS_COLS = ["code", "name", "umbrella", "risk", "on_tefas", *RETURN_COLS, "returns_as_of"]
 # what a fund's row says about its newest report (the rest of the row belongs to the returns table)
@@ -1873,9 +1889,10 @@ def restate_plan(rows: list[tuple], events: pd.DataFrame) -> tuple[list[tuple], 
 
 def restate_serving(settings: Settings, dry_run: bool = False) -> dict:
     """Bring the serving holdings' ``adj`` up to the bonus issues and splits the custody store knows
-    (``restate_plan``): the only column of an older month an additive load touches, and only
-    where a later event changed what its lots are in today's shares. ``dry_run`` reads and
-    reports, and writes nothing."""
+    (``restate_plan``): the only column of an older month this host ever writes, and only where a
+    later event changed what its lots are in today's shares. ``dry_run`` reads and reports, and
+    writes nothing: the nightly job runs only that (``host_funds.reports``), the write is
+    ``finsent funds-restate`` by hand once the listed events are checked."""
     from . import mysql_sink
 
     events = known_events(settings)

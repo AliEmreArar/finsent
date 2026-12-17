@@ -7,6 +7,7 @@
   const BASKET_KEY = 'finsent.funds.basket.v1';
   const none = (v) => v === null || v === undefined || v === '' || isNaN(v);
   const share = (v, d = 1) => (none(v) ? '–' : `%${num(v, d)}`);
+  const tl = (v) => money(none(v) ? null : Number(v));      // a holding read from the wrong columns has no value: '–', not 0 ₺
   const ret = (v, d = 1) => (none(v) ? '<span class="muted">–</span>' : `<span class="num ${dirCls(Number(v))}">${pct(Number(v) / 100, d)}</span>`);
   const days = (v) => (none(v) ? '–' : `${num(v, Number(v) >= 10 ? 0 : 1)} gün`);
   const typeName = (u) => String(u || '').replace(/\s*Şemsiye Fonu$/i, '');
@@ -67,11 +68,11 @@
     const pos = (rows, key) => (rows.length ? `<div class="tbl-wrap"><table class="tbl"><tr><th>Fon</th><th>Hisse</th><th title="Fonun toplam değerindeki payı">Fondaki ağırlık</th><th>Tutar</th>
         <th title="${esc(HELP.custody)}">Takastaki payı</th><th title="${esc(HELP.liq)}">Hacim karşılığı</th></tr>
         ${rows.map((x) => `<tr><td>${fundLink(x.code)} <span class="muted small">${esc(short(firm(x.founder), 22))}</span></td><td>${symLink(x.symbol)}</td><td class="num">${share(x.pct_total)}</td>
-          <td class="num">${money(Number(x.value))}</td><td class="num"${key === 'custody_pct' ? ' style="color:var(--text)"' : ''}>${share(x.custody_pct, 2)}</td>
+          <td class="num">${tl(x.value)}</td><td class="num"${key === 'custody_pct' ? ' style="color:var(--text)"' : ''}>${share(x.custody_pct, 2)}</td>
           <td class="num"${key === 'days_adv' ? ' style="color:var(--text)"' : ''}>${days(x.days_adv)}</td></tr>`).join('')}</table></div>` : empty('Veri yok'));
     const flows = (rows) => (rows.length ? `<div class="rows">${rows.map((x) => `<a class="row" href="#/fonlar/${esc(x.code)}"><span class="sym">${esc(x.code)}</span>
-        <span class="name">${esc(short(x.name, 40))}</span><span class="num small muted" title="Fon büyüklüğü">${money(Number(x.nav))}</span>
-        <span class="num ${dirCls(Number(x.net))}" style="width:104px;text-align:right">${money(Number(x.net))}</span></a>`).join('')}</div>` : empty('Veri yok'));
+        <span class="name">${esc(short(x.name, 40))}</span><span class="num small muted" title="Fon büyüklüğü">${tl(x.nav)}</span>
+        <span class="num ${dirCls(Number(x.net))}" style="width:104px;text-align:right">${tl(x.net)}</span></a>`).join('')}</div>` : empty('Veri yok'));
     const ch = d.changes;
     const chRows = (rows) => `<div class="rows">${rows.map((x) => `<a class="row" href="#/hisse/${esc(x.symbol)}"><span class="sym">${esc(x.symbol)}</span>
         <span class="name muted small">${num(x.adding, 0)} fon artırdı · ${num(x.cutting, 0)} azalttı</span>
@@ -81,8 +82,8 @@
       <div class="stats reveal" style="grid-template-columns:repeat(4,minmax(0,1fr))">
         <div class="stat"><div class="l">Portföyü okunan fon</div><div class="v num">${num(t.reported, 0)} <span class="muted small">/ ${num(t.funds, 0)}</span></div>
           <div class="d">${per ? `en güncel rapor: ${period(per.period)}` : 'rapor bekleniyor'}</div></div>
-        <div class="stat"><div class="l">Bu fonların büyüklüğü</div><div class="v num">${money(Number(t.nav))}</div><div class="d">toplam değer, rapor tarihinde</div></div>
-        <div class="stat"><div class="l">BIST hisselerindeki tutar</div><div class="v num">${money(Number(t.equity))}</div><div class="d">raporlardaki hisse pozisyonları</div></div>
+        <div class="stat"><div class="l">Bu fonların büyüklüğü</div><div class="v num">${tl(t.nav)}</div><div class="d">toplam değer, rapor tarihinde</div></div>
+        <div class="stat"><div class="l">BIST hisselerindeki tutar</div><div class="v num">${tl(t.equity)}</div><div class="d">raporlardaki hisse pozisyonları</div></div>
         <div class="stat"><div class="l">Getiri tablosu</div><div class="v num">${fdate(t.returns_as_of)}</div><div class="d">TEFAS · ${num(t.funds, 0)} fon</div></div>
       </div>
       <div class="grid g-hero" style="margin-top:16px">
@@ -90,7 +91,7 @@
           <div class="tbl-wrap fill-scroll"><table class="tbl"><tr><th>Hisse</th><th>Şirket</th><th>Fon</th><th>Tutar</th><th title="Raporlayan fonların toplam lotunun, saklamadaki lota oranı">Takastaki pay</th>
             <th title="Takasta yatırım fonları satırının payı (tüm yatırım fonları)">Yatırım fonları</th></tr>
             ${d.stocks.map((x) => `<tr><td><a href="#/hisse/${esc(x.symbol)}" class="sym">${esc(x.symbol)}</a></td><td class="muted small">${esc(short(cleanTitle(x.title || ''), 30))}</td>
-              <td class="num">${num(x.funds, 0)}</td><td class="num">${money(Number(x.value))}</td><td class="num">${share(x.custody_pct, 2)}</td>
+              <td class="num">${num(x.funds, 0)}</td><td class="num">${tl(x.value)}</td><td class="num">${share(x.custody_pct, 2)}</td>
               <td class="num">${share(x.funds_line_pct)}${flag(x, d.dense_pct)}</td></tr>`).join('')}</table></div></div>
         <div class="card reveal" style="animation-delay:.05s"><div class="card-head"><h2>Fon türleri</h2><span class="hint">getirilerin ortancası</span></div>
           <div class="tbl-wrap"><table class="tbl"><tr><th>Tür</th><th>Fon</th><th title="Portföyü okunan fon">Okunan</th><th>1 ay</th><th>3 ay</th><th>1 yıl</th></tr>
@@ -119,9 +120,9 @@
         <div id="fd-list">${skel(240)}</div></div>
       <div class="card reveal" style="margin-top:16px"><div class="card-head"><h2>Portföy yönetim şirketleri</h2><span class="hint">portföyü okunan fonlarına göre</span></div>
         <div class="tbl-wrap scroll"><table class="tbl"><tr><th>Şirket</th><th>Fon</th><th>Büyüklük</th><th>BIST hisselerinde</th><th title="Rapor döneminde katılma payı ihracı − iadesi. '–': şirket raporlarında bu satırları doldurmuyor.">Net para girişi</th></tr>
-          ${d.managers.map((x) => `<tr><td>${firmLink(x.founder_key, x.founder)}</td><td class="num">${num(x.funds, 0)}</td><td class="num">${money(Number(x.nav))}</td>
-            <td class="num">${money(Number(x.equity))}</td>${none(x.net_flow) ? '<td class="num muted" title="Şirket raporlarında para girişi ve çıkışı satırlarını doldurmuyor">–</td>'
-              : `<td class="num ${dirCls(Number(x.net_flow))}">${money(Number(x.net_flow))}</td>`}</tr>`).join('')}</table></div>
+          ${d.managers.map((x) => `<tr><td>${firmLink(x.founder_key, x.founder)}</td><td class="num">${num(x.funds, 0)}</td><td class="num">${tl(x.nav)}</td>
+            <td class="num">${tl(x.equity)}</td>${none(x.net_flow) ? '<td class="num muted" title="Şirket raporlarında para girişi ve çıkışı satırlarını doldurmuyor">–</td>'
+              : `<td class="num ${dirCls(Number(x.net_flow))}">${tl(x.net_flow)}</td>`}</tr>`).join('')}</table></div>
         <p class="note" style="margin:10px 2px 0">Net para girişi "–" olan şirketler, raporlarındaki para girişi ve çıkışı satırlarını sıfır bırakıyor; bu "para girmedi" demek değil, bilgi yok demek.</p></div>
       <div class="toolbar" style="margin:16px 2px 0">${ask('Fonların en çok tuttuğu hisseler hangileri, hangilerinde yoğunlaşma riski var?')}${ask('Son bir ayda en çok para çıkan fonlar hangileri, ellerinde ne var?')}</div>
       <p class="note" style="margin:10px 2px 0">${esc(d.note)}</p>`;
@@ -155,7 +156,7 @@
         ${k === 'liq' ? ` title="${esc(HELP.liq)}"` : k === 'risk' ? ' title="TEFAS risk değeri: 1 (düşük) – 7 (yüksek)"' : k === 'top5' ? ' title="En büyük 5 hissenin fondaki payı"' : ''}>${label}${listSort.key === k ? (listSort.dir === 'desc' ? ' ↓' : ' ↑') : ''}</th>`).join('')}<th></th></tr>
       ${d.rows.map((x) => `<tr><td>${fundLink(x.code)}</td><td><a href="#/fonlar/${esc(x.code)}">${esc(short(x.name, 52))}</a>${x.period && d.current_from && x.period < d.current_from
           ? ` <span class="pill" title="Fonun son raporu; sonrasında rapor yok. Rakamlar o tarihe ait.">${esc(period(x.period))}</span>` : ''}<div class="muted small">${firmLink(x.founder_key, x.founder)}</div></td>
-        <td class="muted small">${esc(typeName(x.umbrella))}</td><td class="num">${none(x.nav) ? '–' : money(Number(x.nav))}</td><td>${ret(x.r1m)}</td><td>${ret(x.r3m)}</td><td>${ret(x.r1y, 0)}</td>
+        <td class="muted small">${esc(typeName(x.umbrella))}</td><td class="num">${none(x.nav) ? '–' : tl(x.nav)}</td><td>${ret(x.r1m)}</td><td>${ret(x.r3m)}</td><td>${ret(x.r1y, 0)}</td>
         <td class="num">${x.period ? share(x.equity_pct, 0) : '–'}</td><td class="num">${x.period ? num(x.n_stocks, 0) : '–'}</td><td class="num">${x.period ? share(x.top5_pct, 0) : '–'}</td>
         <td class="num">${days(x.liq_days)}</td><td class="num">${share(x.max_custody_pct, 2)}</td><td class="num">${none(x.risk) ? '–' : num(x.risk, 0)}</td>
         <td><button type="button" class="btn sm" data-add="${esc(x.code)}" title="Fon sepetine ekle"${inBasket.has(x.code) ? ' disabled' : ''}>${inBasket.has(x.code) ? '✓' : '+'}</button></td></tr>`).join('')}</table></div>`;
@@ -266,7 +267,7 @@
     const months = d.monthly.filter((m) => !none(m.price));
     $('#ff').innerHTML = `
       <div class="stats reveal" style="grid-template-columns:repeat(5,minmax(0,1fr))">
-        <div class="stat"><div class="l">Büyüklük</div><div class="v num">${has ? money(Number(f.nav)) : '–'}</div><div class="d">${has ? `toplam değer · ${fdate(f.period_end)}` : 'rapor yok'}</div></div>
+        <div class="stat"><div class="l">Büyüklük</div><div class="v num">${has ? tl(f.nav) : '–'}</div><div class="d">${has ? `toplam değer · ${fdate(f.period_end)}` : 'rapor yok'}</div></div>
         <div class="stat"><div class="l">1 ay</div><div class="v">${ret(f.r1m)}</div><div class="d">tür ortancası ${P ? ret(P.r1m) : '–'}</div></div>
         <div class="stat"><div class="l">1 yıl</div><div class="v">${ret(f.r1y)}</div><div class="d">tür ortancası ${P ? ret(P.r1y) : '–'}${rk ? ` · sıra ${rk}` : ''}</div></div>
         <div class="stat"><div class="l">BIST hisse payı</div><div class="v num">${has ? share(f.equity_pct, 0) : '–'}</div><div class="d">${has ? `${num(f.n_stocks, 0)} hisse · yabancı hisse ${share(f.foreign_pct, 0)}` : ''}</div></div>
@@ -285,7 +286,7 @@
           ${d.monthly.length >= 2 ? `<div class="card reveal" style="animation-delay:.08s"><div class="card-head"><h2>Rapor geçmişi</h2></div><div class="tbl-wrap scroll" style="max-height:360px"><table class="tbl"><tr><th>Rapor tarihi</th><th>Büyüklük</th><th>Birim fiyat</th>
               <th title="Raporun kendi dönemi: aylık raporda ay, haftalık raporda hafta">Dönem getirisi</th><th>BIST payı</th><th>Hisse</th><th title="Katılma payı ihracı − iadesi; '–': rapor bu satırları doldurmuyor">Net para</th></tr>
             ${d.monthly.slice().reverse().map((m) => { const flow = none(m.inflow) && none(m.outflow) ? null : (Number(m.inflow) || 0) - (Number(m.outflow) || 0);
-              return `<tr><td>${esc(fdate(m.period_end))}${m.period_kind === 'week' ? ' <span class="muted small">hafta</span>' : ''}</td><td class="num">${money(Number(m.nav))}</td>
+              return `<tr><td>${esc(fdate(m.period_end))}${m.period_kind === 'week' ? ' <span class="muted small">hafta</span>' : ''}</td><td class="num">${tl(m.nav)}</td>
                 <td class="num">${none(m.price) ? '–' : num(m.price, 4)}</td><td>${ret(m.r_period)}</td><td class="num">${share(m.equity_pct, 0)}</td><td class="num">${none(m.n_stocks) ? '–' : num(m.n_stocks, 0)}</td>
                 <td class="num ${flow === null ? 'muted' : dirCls(flow)}">${flow === null ? '–' : money(flow)}</td></tr>`; }).join('')}</table></div></div>` : ''}
         </div>
@@ -296,7 +297,7 @@
             <th title="${esc(HELP.liq)}">Hacim karşılığı</th><th title="${esc(HELP.custody)}">Takastaki payı</th><th></th></tr>
           ${tr.map((h) => `<tr><td>${symLink(h.symbol)}</td><td class="muted small">${esc(short(cleanTitle(h.title || ''), 30))}</td>
             <td><div class="sharebar"><i style="width:${Math.max(0, Number(h.pct_total)) / maxW * 100}%"></i><span class="num">${share(h.pct_total)}</span></div></td>
-            <td class="num">${money(Number(h.value))}</td><td class="num">${num(h.nominal, 0)}</td>${delta(h)}
+            <td class="num">${tl(h.value)}</td><td class="num">${num(h.nominal, 0)}</td>${delta(h)}
             <td class="num${!none(h.days_adv) && Number(h.days_adv) > 1 ? '' : ' muted'}">${days(h.days_adv)}</td><td class="num">${share(h.custody_pct, 2)}</td><td>${flag(h, d.dense_pct)}</td></tr>`).join('')}</table></div>
           ${tiny > 0 ? `<p class="note" style="margin:8px 0 0">Ayrıca fonun binde birinden küçük ${num(tiny, 0)} kalem var (küsurat lotlar, kapanmakta olan pozisyonlar).</p>` : ''}` : empty('Bu fonun son raporunda BIST hissesi yok')}
         ${d.exited.length ? `<div class="note" style="margin:12px 0 6px">Önceki raporda olup bu raporda olmayanlar</div><div class="chips">${d.exited.filter((x) => x.kind === 'tr').map((x) => `<a class="pill" href="#/hisse/${esc(x.symbol)}">− ${esc(x.symbol)} <span class="muted">${share(x.pct_total)}</span></a>`).join('')}</div>` : ''}
@@ -342,14 +343,14 @@
       <div class="card reveal"><div class="card-head"><h2>Fonları</h2><span class="hint">portföyü okunan ve getirisi bilinen fonlar</span></div>
         <div class="tbl-wrap"><table class="tbl"><tr><th>Kod</th><th>Fon</th><th>Tür</th><th>Büyüklük</th><th>1 ay</th><th>1 yıl</th><th>Hisse payı</th><th>İlk 5</th><th title="${esc(HELP.liq)}">Hacim karşılığı</th></tr>
           ${d.funds.map((x) => `<tr><td>${fundLink(x.code)}</td><td><a href="#/fonlar/${esc(x.code)}">${esc(short(x.name, 56))}</a>${oldTag(x)}</td><td class="muted small">${esc(typeName(x.umbrella))}</td>
-            <td class="num">${none(x.nav) ? '–' : money(Number(x.nav))}</td><td>${ret(x.r1m)}</td><td>${ret(x.r1y, 0)}</td><td class="num">${x.period ? share(x.equity_pct, 0) : '–'}</td>
+            <td class="num">${none(x.nav) ? '–' : tl(x.nav)}</td><td>${ret(x.r1m)}</td><td>${ret(x.r1y, 0)}</td><td class="num">${x.period ? share(x.equity_pct, 0) : '–'}</td>
             <td class="num">${x.period ? share(x.top5_pct, 0) : '–'}</td><td class="num">${days(x.liq_days)}</td></tr>`).join('')}</table></div>
         ${whyNot.length ? `<p class="note" style="margin:10px 2px 0">Güncel raporu olmayan fonlar: ${esc(whyNot.join(' · '))}.</p>` : ''}</div>
       <div class="card reveal" style="margin-top:16px"><div class="card-head"><h2>Fonlarının birlikte tuttuğu hisseler</h2><span class="hint">${more}</span></div>
         ${d.holdings.length ? `<div class="tbl-wrap"><table class="tbl tk-tbl"><tr><th>Hisse</th><th>Şirket</th><th style="width:22%" title="Şirketin fonlarındaki toplam hisse tutarı içindeki payı">Hisse portföyündeki payı</th><th>Tutar</th><th>Fon</th>
             <th title="${esc(HELP.custody)}">Takastaki payı</th><th title="${esc(HELP.liq)}">Hacim karşılığı</th><th></th></tr>
           ${d.holdings.map((h) => `<tr><td>${symLink(h.symbol)}</td><td class="muted small">${esc(short(cleanTitle(h.title || ''), 28))}</td>
-            <td><div class="sharebar"><i style="width:${Number(h.share_pct) / maxS * 100}%"></i><span class="num">${share(h.share_pct)}</span></div></td><td class="num">${money(Number(h.value))}</td>
+            <td><div class="sharebar"><i style="width:${Number(h.share_pct) / maxS * 100}%"></i><span class="num">${share(h.share_pct)}</span></div></td><td class="num">${tl(h.value)}</td>
             <td class="num">${num(h.funds, 0)}</td><td class="num">${share(h.custody_pct, 2)}</td><td class="num${!none(h.days_adv) && Number(h.days_adv) > 1 ? '' : ' muted'}">${days(h.days_adv)}</td><td>${flag(h, d.dense_pct)}</td></tr>`).join('')}</table></div>`
         : empty('Bu şirketin fonlarının raporlarında BIST hissesi yok')}</div>
       <div class="toolbar" style="margin:16px 2px 0">${ask(`${firm(d.founder)} fonlarının birlikte tuttuğu hisselerde yoğunlaşma ve likidite riski var mı?`)}</div>
@@ -383,15 +384,15 @@
       ${top.length ? `<div class="tbl-wrap"><table class="tbl"><tr><th>Fon</th><th>Portföy şirketi</th><th title="Fonun toplam değerindeki payı">Fondaki ağırlık</th><th>Tutar</th><th title="${esc(HELP.custody)}">Takastaki payı</th>
           <th title="${esc(HELP.liq)}">Hacim karşılığı</th><th title="Önceki rapora göre lot değişimi">Değişim</th></tr>
         ${top.map((x) => `<tr><td>${fundLink(x.code)} <span class="muted small">${esc(short(x.name, 34))}</span></td><td class="small">${firmLink(x.founder_key, x.founder)}</td><td class="num">${share(x.pct_total)}</td>
-          <td class="num">${money(Number(x.value))}</td><td class="num">${share(x.custody_pct, 2)}</td><td class="num">${days(x.days_adv)}</td><td>${moved(x)}</td></tr>`).join('')}</table></div>` : ''}
+          <td class="num">${tl(x.value)}</td><td class="num">${share(x.custody_pct, 2)}</td><td class="num">${days(x.days_adv)}</td><td>${moved(x)}</td></tr>`).join('')}</table></div>` : ''}
       ${rest > 0 ? `<p class="note" style="margin:8px 0 0">ve ${num(rest, 0)} fon daha.</p>` : ''}
-      ${d.exited.length ? `<div class="note" style="margin:12px 0 6px">Son raporunda bu hisseden çıkan fonlar</div><div class="chips">${d.exited.slice(0, 16).map((x) => `<a class="pill" href="#/fonlar/${esc(x.code)}">− ${esc(x.code)} <span class="muted">${money(Number(x.value))}</span></a>`).join('')}</div>` : ''}
+      ${d.exited.length ? `<div class="note" style="margin:12px 0 6px">Son raporunda bu hisseden çıkan fonlar</div><div class="chips">${d.exited.slice(0, 16).map((x) => `<a class="pill" href="#/fonlar/${esc(x.code)}">− ${esc(x.code)} <span class="muted">${tl(x.value)}</span></a>`).join('')}</div>` : ''}
       ${gone.length ? `<div class="note" style="margin:16px 0 6px"><b>Rapor vermeyi bırakan fonların son raporlarında</b> · ${num(gone.length, 0)} fon${goneShare > 0 ? `, o tarihte saklamadaki lotların ${share(goneShare)} kadarı` : ''} ·
           yukarıdaki toplamlara dahil değil, bugünkü durum bilinmiyor</div>
         <div class="tbl-wrap"><table class="tbl"><tr><th>Fon</th><th>Portföy şirketi</th><th>Son rapor</th><th title="Fonun o tarihteki toplam değerindeki payı">Fondaki ağırlık</th><th>Tutar</th>
           <th title="Fonun lotu ÷ hissenin o tarihte saklamadaki toplam lotu">Takastaki payı</th><th title="${esc(HELP.liq)}">Hacim karşılığı</th></tr>
         ${gone.slice(0, 12).map((x) => `<tr><td>${fundLink(x.code)} <span class="muted small">${esc(short(x.name, 34))}</span></td><td class="small">${firmLink(x.founder_key, x.founder)}</td><td class="small">${esc(fdate(x.period_end))}</td>
-          <td class="num">${share(x.pct_total)}</td><td class="num">${money(Number(x.value))}</td><td class="num">${share(x.custody_pct, 2)}</td><td class="num">${days(x.days_adv)}</td></tr>`).join('')}</table></div>` : ''}
+          <td class="num">${share(x.pct_total)}</td><td class="num">${tl(x.value)}</td><td class="num">${share(x.custody_pct, 2)}</td><td class="num">${days(x.days_adv)}</td></tr>`).join('')}</table></div>` : ''}
       <p class="note" style="margin:10px 0 0">${esc(d.note)} <a href="#/fonlar" style="color:var(--accent-text)">Tüm fonlar →</a></p>`;
   };
 })();

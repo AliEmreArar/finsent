@@ -282,7 +282,7 @@ def main(argv: list[str] | None = None) -> None:
     fl.add_argument("--returns", action="store_true", help="only the returns table: the rows whose figures moved, nothing else (what the host's funds-returns job writes)")
     fl.add_argument("--months", action="store_true", help="only the report months the store holds, fund by fund; older months and other funds stay (the host's funds-reports job)")
     fl.add_argument("--since", help="with --months: the first month written, YYYY-MM (default: funds.HOST_FROM)")
-    fl.add_argument("--dry-run", action="store_true", help="with --months: compare and say what would be written, write nothing")
+    fl.add_argument("--dry-run", action="store_true", help="only with --months (and without --returns): compare and say what would be written, write nothing")
     fa = sub.add_parser("funds-restate", help="bring the serving holdings' lot restatement (adj) up to the bonus issues and splits seen since their month was loaded")
     fa.add_argument("--dry-run", action="store_true", help="say which rows would change, write nothing")
     sub.add_parser("funds-status", help="what the local fund store holds")
@@ -340,6 +340,10 @@ def main(argv: list[str] | None = None) -> None:
         elif args.cmd == "funds-custody":
             out = funds.fill_custody(settings)
         elif args.cmd == "funds-load":
+            # only the months load knows a dry run: without --months this would be the full rebuild (or the
+            # returns write), a real write under a flag that promises none
+            if args.dry_run and (not args.months or args.returns):
+                ap.error("funds-load --dry-run works only with --months, and not with --returns")
             if args.returns or args.months:           # the additive writes of the always-on host; the full rebuild is the default
                 out = {}
                 if args.returns:

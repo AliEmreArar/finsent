@@ -1765,6 +1765,20 @@ def test_a_bonus_issue_is_a_lot_step_in_custody_that_the_close_fell_by():
     assert funds.share_events(lots, flat).empty and funds.share_events(lots.iloc[:0], closes).empty
 
 
+def test_a_small_lot_step_next_to_limit_down_days_is_no_bonus_issue():
+    # BRMEN, December 2026: lots +10.2% (a rights issue) while the close fell 10% twice in a row; each
+    # fall matches the step to a third of it, but an ordinary session can make it
+    days = pd.bdate_range("2026-11-24", "2026-12-09")
+    px = [5.06 if d < pd.Timestamp("2026-12-03") else 4.56 if d < pd.Timestamp("2026-12-04") else 4.11 for d in days]
+    lots = pd.DataFrame([("BRMEN", "2026-12-04", 62_637_988.0), ("BRMEN", "2026-12-07", 69_042_594.0)], columns=["symbol", "date", "lots"])
+    assert funds.share_events(lots, pd.DataFrame({"BRMEN": px}, index=days)).empty
+    # a 20% bonus issue asks for a fall beyond the daily limit: still found
+    bonus = lots.assign(lots=[62_637_988.0, 62_637_988.0 * 1.2])
+    priced = [5.06 if d < pd.Timestamp("2026-12-03") else 5.06 / 1.2 for d in days]
+    events = funds.share_events(bonus, pd.DataFrame({"BRMEN": priced}, index=days))
+    assert events.to_dict("records") == [{"symbol": "BRMEN", "ex_date": "2026-12-03", "step": "2026-12-07", "ratio": 1.2}]
+
+
 def test_lots_and_custody_shares_are_put_in_the_same_shares_across_a_bonus_issue():
     lots, closes = pkart_stores()
     events = funds.share_events(lots, closes)

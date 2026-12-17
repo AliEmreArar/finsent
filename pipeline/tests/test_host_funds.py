@@ -381,6 +381,22 @@ def test_the_command_line_load_owes_a_data_version_when_it_wrote(monkeypatch):
     assert marks == ["funds-load", "funds-restate"] and dry[-2:] == [True, False]
 
 
+def test_a_load_dry_run_without_months_is_refused_before_anything_runs(monkeypatch):
+    from finsent import cli
+
+    ran = []
+    for name in ("load_serving_db", "load_returns", "load_months"):
+        monkeypatch.setattr(funds, name, lambda *a, _n=name, **k: ran.append(_n) or {"wrote": True})
+    monkeypatch.setattr(host, "mark_pending", lambda settings, reason: ran.append("mark"))
+    # alone it would be the full rebuild, with --returns the returns write: neither knows a dry run
+    for argv in (["funds-load", "--dry-run"], ["funds-load", "--dry-run", "--force"], ["funds-load", "--returns", "--dry-run"],
+                 ["funds-load", "--returns", "--months", "--dry-run"]):
+        with pytest.raises(SystemExit) as stop:
+            cli.main(argv)
+        assert stop.value.code == 2
+    assert ran == []
+
+
 # --------------------------------------------------------------------------- fetching, custody, the job
 def test_fetching_stops_when_its_time_is_up_and_says_why_it_stopped(tmp_path, monkeypatch):
     s = store_at(tmp_path, "host")
@@ -463,10 +479,14 @@ def test_the_reports_job_end_to_end_and_what_counts_as_a_failure(tmp_path, db, m
     assert out["months"] == ["2026-11"] and out["replaced"] == {"2026-11": 2} and out["wrote"] and marks == ["funds-reports"]
     assert (out["month"], out["read"]) == ("2026-11", 3) and freed == ["kap", "feed"]
     assert db.rows("SELECT period, report_status FROM funds WHERE code = 'AB3'") == [("2026-11", "read")]
-    # the next night: nothing new, nothing asked twice, nothing written, no version owed
+    # the next night: nothing new, nothing asked twice, nothing written, no version owed; a bonus issue seen since
+    # October is only reported: an inferred event is not written into the older months unreviewed
     db.statements.clear()
+    events = pd.DataFrame([("BBBBB", "2026-11-27", "2026-12-01", 2.0)], columns=["symbol", "ex_date", "step", "ratio"])
+    monkeypatch.setattr(funds, "known_events", lambda settings: events)
     out = host_funds.reports(here, datetime(2026, 12, 9, 0, 30))
     assert kap.listed == ["2026-12-07", "2026-12-08"] and out["ok"] and out["to_fetch"] == 0 and not out["wrote"] and not wrote(db) and len(marks) == 1
+    assert out["restate_owed"] == 2 and "restated" not in out
     # a store that may not replace what is there: the job did not do its work, and says so
     monkeypatch.setattr(funds, "_custody_day", lambda conn, end: None)
     monkeypatch.setattr(funds, "GUARD_SAMPLE", 5)
@@ -519,7 +539,10 @@ def test_a_report_read_from_the_wrong_columns_is_withheld_and_its_serving_rows_w
     data = funds.look_through(here)
     assert data["status"]["misread"] == ["AB2 2026-11"] and data["status"]["by_code"]["AB2"] == "unread"
     assert set(data["reports"]["code"]) == {"AB1"} and set(data["holdings"]["code"]) == {"AB1"}
-    assert set(data["holdings"].loc[data["holdings"]["kind"] == "tr", "symbol"]) == {"AAAAA", "BBBBB"}     # AB1 keeps its report, not the line
+    # AB1 keeps its report and the line, without a value and with adj 0: dropped, CCC would read as sold whole
+    tr = data["holdings"][data["holdings"]["kind"] == "tr"].set_index("symbol")
+    assert set(tr.index) == {"AAAAA", "BBBBB", "CCC"} and list(tr.loc["CCC", ["adj"]]) == [0.0]
+    assert tr.loc["CCC", ["value", "custody_pct", "days_adv"]].isna().all() and tr.loc[["AAAAA", "BBBBB"], "adj"].ne(0).all()
     # a dry run says so and writes nothing
     out = funds.load_months(here, dry_run=True)
     assert out["dry_run"] and out["would"]["withdrawn"] == {"2026-11": ["AB2"]} and not wrote(db)
@@ -527,6 +550,10 @@ def test_a_report_read_from_the_wrong_columns_is_withheld_and_its_serving_rows_w
     assert out["withdrawn"] == {"2026-11": ["AB2"]} and out["wrote"]
     assert db.rows("SELECT COUNT(*) FROM fund_holdings WHERE code = 'AB2' AND period = '2026-11'") == [(0,)]
     assert db.rows("SELECT period, report_status FROM funds WHERE code = 'AB2'") == [(None, "unread")]       # as drop_unread leaves a fund
+    # in serving the line is there with adj 0, which FundController::changes() takes as "leave this fund out of
+    # the stock's change": no cut of AB1's whole CCC position
+    rows = db.rows("SELECT period, value, adj FROM fund_holdings WHERE code = 'AB1' AND symbol = 'CCC' ORDER BY 1")
+    assert [r[0] for r in rows] == ["2026-10", "2026-11"] and rows[1][1:] == (None, 0.0)
 
 
 def test_the_serving_restatement_writes_only_adj_and_a_dry_run_nothing(tmp_path, db, monkeypatch):

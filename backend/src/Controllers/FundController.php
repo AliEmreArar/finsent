@@ -300,6 +300,10 @@ final class FundController
                     $h['prev_nominal'] = $was;
                     $h['restated'] = abs($restate - 1.0) > 0.001 ? $restate : null;
                     $h['change_pct'] = $was > 0 ? ((float) $h['nominal'] - $was) / $was * 100 : null;      // null: a new position
+                    if (self::misread($h['adj'] ?? null) || (isset($before[$key]) && self::misread($before[$key]['adj'] ?? null))) {
+                        $h['change_pct'] = null;            // a line read from the wrong columns: no change to tell ("–", not "yeni")
+                        $h['restated'] = null;
+                    }
                     unset($before[$key]);
                 }
                 unset($h);
@@ -329,6 +333,12 @@ final class FundController
         return $a / $b;
     }
 
+    /** A holding whose value was read from the wrong columns (fund_holdings.adj 0): its lots say nothing about a change. */
+    public static function misread(mixed $adj): bool
+    {
+        return $adj !== null && $adj !== '' && (float) $adj == 0.0;
+    }
+
     /** GET /api/funds/stock/{symbol}: the funds that hold a stock. @return array<string,mixed> */
     public static function stock(string $symbol): array
     {
@@ -341,12 +351,18 @@ final class FundController
             "SELECT h.code, f.name, f.founder, f.founder_key, f.umbrella, f.nav, h.period, h.nominal, h.value, h.pct_total, h.days_adv,
                     h.custody_pct, h.funds_line_pct, $prev AS prev_period,
                     (SELECT p.nominal * COALESCE(p.adj, 1) / COALESCE(NULLIF(h.adj, 0), 1) FROM fund_holdings p
-                      WHERE p.code = h.code AND p.symbol = h.symbol AND p.kind = h.kind AND p.period = $prev) AS prev_nominal
+                      WHERE p.code = h.code AND p.symbol = h.symbol AND p.kind = h.kind AND p.period = $prev) AS prev_nominal,
+                    h.adj, (SELECT p.adj FROM fund_holdings p
+                             WHERE p.code = h.code AND p.symbol = h.symbol AND p.kind = h.kind AND p.period = $prev) AS prev_adj
                " . self::held() . " WHERE h.kind = 'tr' AND h.symbol = ? ORDER BY h.value DESC", [$symbol]);
         foreach ($rows as &$r) {
             $was = $r['prev_nominal'] !== null ? (float) $r['prev_nominal'] : ($r['prev_period'] !== null ? 0.0 : null);
             $r['change_pct'] = $was === null ? null : ($was > 0 ? ((float) $r['nominal'] - $was) / $was * 100 : null);
             $r['is_new'] = $was === 0.0;
+            if (self::misread($r['adj']) || self::misread($r['prev_adj'])) {      // read from the wrong columns: neither new nor changed
+                [$r['change_pct'], $r['is_new']] = [null, false];
+            }
+            unset($r['adj'], $r['prev_adj']);
         }
         unset($r);
         $exited = Db::all(
