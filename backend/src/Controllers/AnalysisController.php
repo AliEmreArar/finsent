@@ -32,11 +32,11 @@ final class AnalysisController
     public static function analyze(): array
     {
         $body = Http::body();
-        $text = trim((string) ($body['text'] ?? ''));
+        $text = trim(Http::str($body, 'text'));
         if ($text === '' || mb_strlen($text) > 20000) {
             throw new HttpError(400, 'text is required (max 20000 chars)');
         }
-        $symbol = isset($body['symbol']) && $body['symbol'] !== '' ? Http::symbol((string) $body['symbol']) : null;
+        $symbol = isset($body['symbol']) && $body['symbol'] !== '' ? Http::symbol(Http::str($body, 'symbol')) : null;
         $started = microtime(true);
         $result = null;
         $warning = null;

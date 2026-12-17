@@ -23,13 +23,13 @@ final class FeedbackController
     private const PER_DAY = 40;
     private const MAILS_PER_DAY = 30;              // to the owner, from everybody together
     public const KIND_NAMES = ['hata' => 'Hata', 'oneri' => 'Öneri', 'soru' => 'Soru'];
-    private static bool $ensured = false;
-
     public static function ensureTable(): void
     {
-        if (self::$ensured) {
-            return;
-        }
+        \FinSent\Schema::once('feedback', __FILE__, fn() => self::createTable());
+    }
+
+    private static function createTable(): void
+    {
         Db::exec("CREATE TABLE IF NOT EXISTS feedback (
             id         BIGINT AUTO_INCREMENT PRIMARY KEY,
             owner      VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '',
@@ -45,7 +45,6 @@ final class FeedbackController
             KEY idx_feedback_owner (owner, created_at),
             KEY idx_feedback_status (status, created_at)
         ) ENGINE=InnoDB");
-        self::$ensured = true;
     }
 
     /**
@@ -70,7 +69,7 @@ final class FeedbackController
     {
         self::ensureTable();
         $b = Http::body();
-        $message = trim((string) ($b['message'] ?? ''));
+        $message = trim(Http::str($b, 'message'));
         if (mb_strlen($message) < 3 || mb_strlen($message) > 4000) {
             throw new HttpError(400, 'Mesaj 3 ile 4000 karakter arasında olmalı.');
         }
@@ -176,7 +175,7 @@ final class FeedbackController
             Db::exec('UPDATE feedback SET status = ? WHERE id = ?', [$b['status'], (int) $id]);
         }
         if (array_key_exists('reply', $b)) {
-            $reply = trim((string) ($b['reply'] ?? ''));
+            $reply = trim(Http::str($b, 'reply'));
             if (mb_strlen($reply) > 4000) {
                 throw new HttpError(400, 'Yanıt en çok 4000 karakter olabilir.');
             }

@@ -40,7 +40,6 @@ final class PairController
         if (count($rows) < self::WIN + 5) {
             throw new HttpError(404, 'ortak işlem günü yetersiz');
         }
-        $n = count($rows);
         $la = $lb = $ra = $rb = [];
         foreach ($rows as $i => $r) {
             $la[$i] = log((float) $r['ca']);
@@ -48,43 +47,71 @@ final class PairController
             $ra[$i] = $i ? $la[$i] - $la[$i - 1] : null;
             $rb[$i] = $i ? $lb[$i] - $lb[$i - 1] : null;
         }
+        $roll = self::rolling($la, $lb, self::WIN);
         $out = ['dates' => [], 'a' => [], 'b' => [], 'corr' => [], 'z' => []];
         $baseA = $baseB = null;
-        $spreads = [];
-        for ($i = 0; $i < $n; $i++) {
-            $corr = $z = null;
-            if ($i > self::WIN) {
-                $xs = array_slice($rb, $i - self::WIN + 1, self::WIN);
-                $ys = array_slice($ra, $i - self::WIN + 1, self::WIN);
-                [$corr, $beta] = self::corrBeta($ys, $xs);
-                $spreads[$i] = $la[$i] - $beta * $lb[$i];
-                $window = array_filter(array_slice($spreads, -self::WIN, self::WIN, true), fn($k) => $k > $i - self::WIN, ARRAY_FILTER_USE_KEY);
-                if (count($window) >= 20) {
-                    $m = array_sum($window) / count($window);
-                    $sd = sqrt(array_sum(array_map(fn($v) => ($v - $m) ** 2, $window)) / (count($window) - 1));
-                    $z = $sd > 0 ? ($spreads[$i] - $m) / $sd : null;
-                }
-            }
-            if ($rows[$i]['trade_date'] < $from) {
+        $shown = [];                                    // the returns of the charted days: the summary describes those
+        foreach ($rows as $i => $r) {
+            if ($r['trade_date'] < $from) {
                 continue;
             }
-            $baseA ??= (float) $rows[$i]['ca'];
-            $baseB ??= (float) $rows[$i]['cb'];
-            $out['dates'][] = $rows[$i]['trade_date'];
-            $out['a'][] = round((float) $rows[$i]['ca'] / $baseA * 100, 3);
-            $out['b'][] = round((float) $rows[$i]['cb'] / $baseB * 100, 3);
-            $out['corr'][] = $corr !== null ? round($corr, 4) : null;
-            $out['z'][] = $z !== null ? round($z, 3) : null;
+            $baseA ??= (float) $r['ca'];
+            $baseB ??= (float) $r['cb'];
+            $out['dates'][] = $r['trade_date'];
+            $out['a'][] = round((float) $r['ca'] / $baseA * 100, 3);
+            $out['b'][] = round((float) $r['cb'] / $baseB * 100, 3);
+            $out['corr'][] = $roll['corr'][$i] !== null ? round($roll['corr'][$i], 4) : null;
+            $out['z'][] = $roll['z'][$i] !== null ? round($roll['z'][$i], 3) : null;
+            if ($ra[$i] !== null && $rb[$i] !== null) {
+                $shown[] = [$ra[$i], $rb[$i]];
+            }
         }
-        $all = array_values(array_filter(array_map(null, $ra, $rb), fn($p) => $p[0] !== null && $p[1] !== null));
-        [$fullCorr, $fullBeta] = self::corrBeta(array_column($all, 0), array_column($all, 1));
-        $research = Db::one('SELECT payload, updated_at FROM research_results WHERE rkey = ?', ["pairs:$a:$b"]);
+        [$fullCorr, $fullBeta] = self::corrBeta(array_column($shown, 0), array_column($shown, 1));
+        // the stored research is one row per pair, written in its own order (scripts/pairs_analysis.py): either order finds it,
+        // and the card labels it by the pair it names
+        $research = Db::one('SELECT payload, updated_at FROM research_results WHERE rkey IN (?, ?) ORDER BY rkey = ? DESC LIMIT 1',
+            ["pairs:$a:$b", "pairs:$b:$a", "pairs:$a:$b"]);
+        $lastZ = $out['z'] ? end($out['z']) : null;
+        $lastCorr = $out['corr'] ? end($out['corr']) : null;
         return [
             'a' => $a, 'b' => $b, 'range' => $range, 'window' => self::WIN, 'series' => $out,
-            'summary' => ['corr' => $fullCorr, 'beta' => $fullBeta, 'days' => count($all),
-                          'last_z' => end($out['z']) ?: null, 'last_corr' => end($out['corr']) ?: null],
+            'summary' => ['corr' => $fullCorr, 'beta' => $fullBeta, 'days' => count($shown), 'last_z' => $lastZ, 'last_corr' => $lastCorr],
             'research' => $research ? json_decode((string) $research['payload'], true) + ['updated_at' => $research['updated_at']] : null,
         ];
+    }
+
+    /**
+     * The rolling correlation and spread z-score of every day (pure; tested), from the log prices of A and B.
+     *
+     * Day i fits beta on the last `$win` log returns and builds the spread log(A) - beta x log(B) of each of those
+     * days with that one beta; z is where day i's spread sits among them. Building each day's spread with its own
+     * beta, as before, compared spreads made with different betas: log prices are 3 to 6, so a beta that moved by
+     * 0.02 shifted the spread as much as its whole daily spread, and the z-score swung with the beta alone.
+     * @param array<int,float> $la
+     * @param array<int,float> $lb
+     * @return array{corr: array<int,?float>, z: array<int,?float>}
+     */
+    public static function rolling(array $la, array $lb, int $win): array
+    {
+        $n = count($la);
+        $corr = $z = array_fill(0, $n, null);
+        for ($i = $win + 1; $i < $n; $i++) {
+            $ys = $xs = [];
+            for ($k = $i - $win + 1; $k <= $i; $k++) {
+                $ys[] = $la[$k] - $la[$k - 1];
+                $xs[] = $lb[$k] - $lb[$k - 1];
+            }
+            [$c, $beta] = self::corrBeta($ys, $xs);
+            $corr[$i] = $c;
+            $sp = [];
+            for ($k = $i - $win + 1; $k <= $i; $k++) {
+                $sp[] = $la[$k] - $beta * $lb[$k];
+            }
+            $m = array_sum($sp) / $win;
+            $sd = sqrt(array_sum(array_map(fn($v) => ($v - $m) ** 2, $sp)) / ($win - 1));
+            $z[$i] = $sd > 1e-12 ? ($sp[$win - 1] - $m) / $sd : null;
+        }
+        return ['corr' => $corr, 'z' => $z];
     }
 
     /** Pearson correlation and OLS slope of y on x. @return array{0: ?float, 1: float} */

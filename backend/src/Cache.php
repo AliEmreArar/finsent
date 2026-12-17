@@ -32,7 +32,8 @@ final class Cache
     public const WARM_KEY = 'warm_key';
     /** an answer is kept when it is at most this many bytes, compressed (the largest today is about 40 KB) */
     private const MAX_BYTES = 600_000;
-    private const MAX_ROWS = 30_000;
+    /** 27 answers were kept on 2026-12-18; the bound is for the days a crawler walks every symbol and range */
+    private const MAX_ROWS = 5_000;
 
     /** what happened to this request's answer: hit | miss | off (this database has no data version) */
     public static string $state = 'off';
@@ -70,15 +71,23 @@ final class Cache
     public static function code(): string
     {
         if (self::$code === null) {
-            $commit = (string) Config::get('RENDER_GIT_COMMIT', '');
-            $build = preg_match('/^[a-f0-9]{7,40}$/', $commit) ? substr($commit, 0, 12) : self::filesVersion();
+            $build = self::build();
             $shown = Config::llmProvider() . '|' . (Config::llmEnabled() ? Config::llmModel() : '') . '|' . (Config::grokEnabled() ? '1' : '0');
             self::$code = $build . '.' . substr(md5($shown), 0, 6);
         }
         return self::$code;
     }
 
-    /** Without a deploy stamp: the newest change among the served files, looked up once a minute. */
+    /**
+     * The version of the code being served: the deploy's commit, or without one the newest change among the served
+     * files, looked up once a minute (walking every file on each request is what GET /api/me used to do).
+     */
+    public static function build(): string
+    {
+        $commit = (string) Config::get('RENDER_GIT_COMMIT', '');
+        return preg_match('/^[a-f0-9]{7,40}$/', $commit) ? substr($commit, 0, 12) : self::filesVersion();
+    }
+
     private static function filesVersion(): string
     {
         $memo = sys_get_temp_dir() . '/finsent_code_version';
@@ -112,12 +121,27 @@ final class Cache
             Http::kept($kept);
             return;
         }
+        Http::$read = [];
         $json = Http::encode($compute());
         if ($key !== null) {
-            self::put($key, $json);
+            if (!self::unread($_GET, Http::$read)) {
+                self::put($key, $json);
+            }
             header('X-FinSent-Cache: ' . self::$state);
         }
         Http::text($json);
+    }
+
+    /**
+     * The parameters of a request its handler never read (pure; tested). An answer with any is served but not kept:
+     * it is the answer without them, and keeping it under their name would let ?x=1, ?x=2, ... each add a row.
+     * @param array<string|int,mixed> $query
+     * @param array<string,true> $read
+     * @return list<string>
+     */
+    public static function unread(array $query, array $read): array
+    {
+        return array_values(array_map('strval', array_diff(array_keys($query), array_keys($read))));
     }
 
     /** The kept answer to `$key` (gzip-compressed JSON) when it was made from today's data by today's code. */
@@ -188,16 +212,24 @@ final class Cache
     }
 
     /**
-     * Keeps the table within its bound: beyond it the oldest answers go first. The owner's machine
-     * empties the table whenever it has sent new data, and an answer made by older code is
-     * overwritten when it is asked for again; this is for the days in between.
+     * Keeps the table within its bound: beyond it the oldest answers go, down to nine tenths of it, in one statement.
+     * The owner's machine empties the table whenever it has sent new data, and an answer made by older code is
+     * overwritten when it is asked for again; this is for the days in between. Answers with parameters a handler
+     * never read are not kept at all (answer()), so what fills the table is real addresses.
      */
     public static function prune(): void
     {
         $n = (int) (Db::one('SELECT COUNT(*) AS n FROM ' . self::TABLE)['n'] ?? 0);
-        if ($n > self::MAX_ROWS) {
-            Db::exec('DELETE FROM ' . self::TABLE . ' ORDER BY created_at LIMIT 500');
+        $drop = self::overflow($n);
+        if ($drop > 0) {
+            Db::exec('DELETE FROM ' . self::TABLE . ' ORDER BY created_at LIMIT ' . $drop);
         }
+    }
+
+    /** How many of `$n` kept answers prune() deletes (pure; tested): none within the bound, else down to 90 % of it. */
+    public static function overflow(int $n): int
+    {
+        return $n > self::MAX_ROWS ? $n - intdiv(self::MAX_ROWS * 9, 10) : 0;
     }
 
     public static function ensureTables(): void
@@ -263,7 +295,11 @@ final class Cache
         if (self::$version === null) {
             throw new HttpError(409, 'this database has no data version yet: nothing is kept');
         }
+        Http::$read = [];
         $json = Http::encode(Auth::sealed(fn() => $handler(...array_map('urldecode', $args))));
+        if ($unread = self::unread($query, Http::$read)) {
+            throw new HttpError(400, 'parameters this address does not read: ' . implode(', ', $unread));
+        }
         if (!self::put($key, $json)) {
             throw new HttpError(500, 'the answer could not be kept: ' . $path);
         }

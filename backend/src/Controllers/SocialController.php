@@ -199,6 +199,11 @@ final class SocialController
         if (!Config::grokEnabled()) {
             throw new HttpError(503, 'XAI_API_KEY tanımlı değil');
         }
+        // a symbol the app does not know is not searched for: each made-up one would miss the day's row and pay anew
+        $company = Db::one('SELECT title FROM companies WHERE symbol = ?', [$symbol]);
+        if ($company === null) {
+            throw new HttpError(404, "$symbol bulunamadı");
+        }
         $today = (new \DateTimeImmutable('now', new \DateTimeZone('Europe/Istanbul')))->format('Y-m-d');
         $cached = Db::one('SELECT * FROM social_sentiment WHERE symbol = ? AND as_of = ?', [$symbol, $today]);
         // a live X search is the dearest call in the app: a guest gets today's stored one when it exists and cannot force a new one
@@ -207,19 +212,26 @@ final class SocialController
         if ($cached && !$force) {
             return ['cached' => true] + self::decode($cached);
         }
-        // The day's dollar ceiling for X searches, shared with the host's scheduled looks. Asked before the
+        // The day's dollar ceiling for X searches, shared with the host's scheduled looks: the search's reserve is
+        // written before it starts, so searches started at the same moment see each other. Judged before the
         // visitor's own allowance is counted: a search that is not made costs them nothing.
-        $why = SocialBudget::blocked();
-        if ($why !== null) {
-            throw new HttpError(429, $why);
+        $day = SocialBudget::reserve();
+        try {
+            \FinSent\Usage::charge('sosyal');
+        } catch (\Throwable $e) {
+            SocialBudget::settle($day, 0.0, false);
+            throw $e;
         }
-        \FinSent\Usage::charge('sosyal');
         $days = $guest ? 3 : max(1, min(14, (int) ($_GET['days'] ?? 3)));
         $from = (new \DateTimeImmutable($today))->modify("-$days days")->format('Y-m-d');
-        $company = Db::one('SELECT title FROM companies WHERE symbol = ?', [$symbol])['title'] ?? null;
-        $r = (new GrokClient(Config::xaiModel(), Config::xaiModel()))
-            ->social($symbol, $company, $from, $today, !$guest && ($_GET['web'] ?? '') === '1');
-        SocialBudget::record('read', $r['cost_usd']);       // what the API says the search cost, whether or not the row below is written
+        try {
+            $r = (new GrokClient(Config::xaiModel(), Config::xaiModel()))
+                ->social($symbol, $company['title'] ?? null, $from, $today, !$guest && ($_GET['web'] ?? '') === '1');
+        } catch (\Throwable $e) {
+            SocialBudget::settle($day, null);                // failed on the way: the API may have billed it, so the reserve stays
+            throw $e;
+        }
+        SocialBudget::settle($day, $r['cost_usd']);        // what the API says the search cost, whether or not the row below is written
         Db::exec(
             'REPLACE INTO social_sentiment (symbol, as_of, window_start, window_end, label, score, bullish_share,
                  bearish_share, post_volume, summary, themes, notable_posts, citations, provider, model, posts_fetched, cost_usd)

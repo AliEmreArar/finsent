@@ -10,6 +10,26 @@ final class Db
 {
     private static ?PDO $pdo = null;
 
+    /**
+     * Whether a database error means the database cannot be reached or served the request for now, rather than a
+     * statement that is wrong (pure; tested). Only these are answered "database unavailable" (503): calling a bad
+     * value written into a JSON column a database outage sent everybody looking in the wrong place.
+     * SQLSTATE class 08 (connection), and MySQL/TiDB codes: 1040 too many connections, 1045 access denied,
+     * 1053 shutdown, 1205 lock wait timeout, 2002/2003/2005 cannot connect, 2006 gone away, 2013 lost connection,
+     * 2026 TLS, 8027 and 9001-9007 TiDB's own "try again" (schema out of date, PD/TiKV/region unavailable).
+     */
+    public static function unreachable(\PDOException $e): bool
+    {
+        $state = is_string($e->getCode()) ? $e->getCode() : (string) ($e->errorInfo[0] ?? '');
+        $code = (int) ($e->errorInfo[1] ?? (is_int($e->getCode()) ? $e->getCode() : 0));
+        if ($code === 0 && preg_match('/SQLSTATE\[\w+\] \[(\d+)\]/', $e->getMessage(), $m)) {
+            $code = (int) $m[1];                        // a failed connect: "SQLSTATE[HY000] [2002] Connection refused"
+        }
+        return str_starts_with($state, '08')
+            || in_array($code, [1040, 1045, 1053, 1205, 2002, 2003, 2005, 2006, 2013, 2026, 8027], true)
+            || ($code >= 9001 && $code <= 9007);
+    }
+
     public static function pdo(): PDO
     {
         if (self::$pdo === null) {

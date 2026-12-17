@@ -14,6 +14,7 @@ use FinSent\Brand;
 use FinSent\Cache;
 use FinSent\Controllers\AccessController;
 use FinSent\Controllers\JobController;
+use FinSent\Db;
 use FinSent\Http;
 use FinSent\HttpError;
 use FinSent\Routes;
@@ -171,8 +172,19 @@ if (!$isApi) {
 if ($path === '/api/agent' && $method === 'POST') {
     try {
         FinSent\Controllers\AgentController::stream();
-    } catch (HttpError $e) {
-        Http::json(['error' => $e->getMessage()], $e->status);
+    } catch (\Throwable $e) {
+        // before the stream starts the answer is JSON like any other; after it, one more line of the stream
+        $public = $e instanceof HttpError ? $e->getMessage()
+            : ($e instanceof \PDOException && Db::unreachable($e) ? 'Veritabanına şu an ulaşılamıyor.' : 'Asistan şu an yanıt veremiyor; biraz sonra yeniden dene.');
+        if (!$e instanceof HttpError) {
+            error_log('[finsent] agent: ' . $e);
+        }
+        if (headers_sent()) {
+            echo json_encode(['type' => 'error', 'text' => $public], JSON_UNESCAPED_UNICODE), "\n";
+        } else {
+            Http::json(['error' => $public], $e instanceof HttpError ? $e->status
+                : ($e instanceof \PDOException && Db::unreachable($e) ? 503 : 500));
+        }
     }
     return;
 }
@@ -189,7 +201,9 @@ try {
     Http::json(['error' => $e->getMessage()], $e->status);
 } catch (\PDOException $e) {
     error_log('[finsent] db error: ' . $e->getMessage());
-    Http::json(['error' => 'database unavailable'], 503);
+    // the database being away is a 503; a statement it refused (a bad value, a missing column) is this code's fault
+    [$status, $error] = Db::unreachable($e) ? [503, 'database unavailable'] : [500, 'internal error'];
+    Http::json(['error' => $error], $status);
 } catch (\Throwable $e) {
     error_log('[finsent] ' . $e);
     Http::json(['error' => 'internal error'], 500);

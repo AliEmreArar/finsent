@@ -54,6 +54,7 @@ def analyse(itv: str, same_day_only: bool) -> dict:
     gc = grangercausalitytests(r[[A, B]].to_numpy(), maxlag=3)   # does THYAO help predict PGSUS?
     gc_rev = grangercausalitytests(r[[B, A]].to_numpy(), maxlag=3)
     res["granger_thyao_to_pgsus_p"] = {l: float(gc[l][0]["ssr_ftest"][1]) for l in gc}
+    res["granger_b_to_a_p"] = res["granger_thyao_to_pgsus_p"]      # the general name the page reads first (B's past -> A)
     res["granger_pgsus_to_thyao_p"] = {l: float(gc_rev[l][0]["ssr_ftest"][1]) for l in gc_rev}
     # cointegration of log prices (Engle-Granger), hedge ratio by OLS
     t, p, _ = coint(lp[A], lp[B])

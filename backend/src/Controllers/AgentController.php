@@ -315,7 +315,7 @@ TXT;
         if (strlen((string) json_encode($args)) > 20000) {
             throw new HttpError(400, 'plan çok büyük');
         }
-        return AgentPlans::reprice((string) ($b['tool'] ?? ''), $args);
+        return AgentPlans::reprice(Http::str($b, 'tool'), $args);
     }
 
     /**
@@ -413,16 +413,39 @@ TXT;
         flush();
     }
 
+    /** The context line of the model's instructions: memory, the page, the portfolios, drawings, today and how fresh the data is. */
+    private static function context(array $body): string
+    {
+        $ctx = is_array($body['context'] ?? null) ? $body['context'] : [];
+        $now = new \DateTimeImmutable('now', new \DateTimeZone('Europe/Istanbul'));
+        $drawings = is_array($ctx['drawings'] ?? null) ? array_slice($ctx['drawings'], 0, 15) : [];
+        // the portfolio on screen is named by its number only, and only among the visitor's own rows
+        $onScreen = ($ctx['page'] ?? '') === 'portfoy' && is_numeric($ctx['account_id'] ?? null) ? (int) $ctx['account_id'] : null;
+        $memory = MemoryController::promptBlock();
+        return ($memory !== '' ? $memory . "\n" : '') . 'Bağlam: ' . json_encode(array_intersect_key($ctx, array_flip(['page', 'market', 'symbol', 'interval', 'range', 'currency', 'pair'])) + self::fundContext($ctx),
+                JSON_UNESCAPED_UNICODE)
+            . "\n" . self::portfolioLine(self::ownPortfolios(), $onScreen)
+            . ($drawings ? "\nKullanıcının grafikte şu an görünen çizimleri (sayısal anlamıyla): " . json_encode($drawings, JSON_UNESCAPED_UNICODE) : '')
+            . "\nBugün: " . $now->format('Y-m-d') . ' ' . self::DAYS_TR[(int) $now->format('N')]
+            . ' · ' . self::freshness('Borsa İstanbul verisinin son günü', \FinSent\Markets::lastDay('bist'), $now->format('Y-m-d'))
+            . (in_array($ctx['market'] ?? '', ['crypto', 'us'], true)
+                ? ' · ' . self::freshness('Seçili piyasanın son veri günü', \FinSent\Markets::lastDay((string) $ctx['market']), $now->format('Y-m-d'), $ctx['market'] === 'crypto') : '');
+    }
+
     public static function stream(): void
     {
         $body = Http::body();
-        $message = trim((string) ($body['message'] ?? ''));
+        $message = trim(Http::str($body, 'message'));
+        $image = Http::str($body, 'image');
         if ($message === '' || mb_strlen($message) > 4000) {
             throw new HttpError(400, 'mesaj gerekli (en fazla 4000 karakter)');
         }
         if (!Config::grokEnabled()) {
             throw new HttpError(503, 'Yapay zekâ bu kurulumda açık değil (XAI_API_KEY tanımlı değil).');
         }
+        // What the model is told besides the message, built before the call is counted: a database that fails here
+        // (the last trading day) ends the request as an error without spending a guest's call.
+        $context = self::context($body);
         \FinSent\Usage::charge('asistan');        // one message, whatever number of steps it takes; refused when a guest's day is used up
         // stream: no buffering anywhere between PHP and the browser
         @ini_set('zlib.output_compression', '0');
@@ -438,28 +461,13 @@ TXT;
         header('Cache-Control: no-cache');
         header('X-Accel-Buffering: no');
         set_time_limit(300);
-
-        $ctx = is_array($body['context'] ?? null) ? $body['context'] : [];
         $now = new \DateTimeImmutable('now', new \DateTimeZone('Europe/Istanbul'));
-        $drawings = is_array($ctx['drawings'] ?? null) ? array_slice($ctx['drawings'], 0, 15) : [];
-        // the portfolio on screen is named by its number only, and only among the visitor's own rows
-        $onScreen = ($ctx['page'] ?? '') === 'portfoy' && is_numeric($ctx['account_id'] ?? null) ? (int) $ctx['account_id'] : null;
-        $memory = MemoryController::promptBlock();
-        $context = ($memory !== '' ? $memory . "\n" : '') . 'Bağlam: ' . json_encode(array_intersect_key($ctx, array_flip(['page', 'market', 'symbol', 'interval', 'range', 'currency', 'pair'])) + self::fundContext($ctx),
-                JSON_UNESCAPED_UNICODE)
-            . "\n" . self::portfolioLine(self::ownPortfolios(), $onScreen)
-            . ($drawings ? "\nKullanıcının grafikte şu an görünen çizimleri (sayısal anlamıyla): " . json_encode($drawings, JSON_UNESCAPED_UNICODE) : '')
-            . "\nBugün: " . $now->format('Y-m-d') . ' ' . self::DAYS_TR[(int) $now->format('N')]
-            . ' · ' . self::freshness('Borsa İstanbul verisinin son günü', \FinSent\Markets::lastDay('bist'), $now->format('Y-m-d'))
-            . (in_array($ctx['market'] ?? '', ['crypto', 'us'], true)
-                ? ' · ' . self::freshness('Seçili piyasanın son veri günü', \FinSent\Markets::lastDay((string) $ctx['market']), $now->format('Y-m-d'), $ctx['market'] === 'crypto') : '');
         $input = [];
         foreach (array_slice(is_array($body['history'] ?? null) ? $body['history'] : [], -10) as $h) {
             if (in_array($h['role'] ?? '', ['user', 'assistant'], true) && is_string($h['content'] ?? null)) {
                 $input[] = ['role' => $h['role'], 'content' => mb_substr($h['content'], 0, 6000)];
             }
         }
-        $image = (string) ($body['image'] ?? '');
         if ($image !== '' && preg_match('#^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$#', $image) && strlen($image) < 4_000_000) {
             // the user attached a screenshot of the chart they are looking at
             $input[] = ['role' => 'user', 'content' => [
@@ -580,8 +588,13 @@ TXT;
                         try {
                             $out = AgentTools::call($name, $args);
                             $ok = !isset($out['error']);
+                        } catch (HttpError $e) {
+                            $out = ['error' => $e->getMessage()];      // the tool's own words for the model ("geçersiz sembol", "kurum bulunamadı")
+                            $ok = false;
                         } catch (\Throwable $e) {
-                            $out = ['error' => $e->getMessage()];
+                            // anything else (a database error with its table and column names) stays in the log, not with the model
+                            error_log('[finsent] agent tool ' . $name . ': ' . $e);
+                            $out = ['error' => 'Veri şu an okunamadı; bu araç olmadan devam et.'];
                             $ok = false;
                         }
                     }
@@ -609,7 +622,7 @@ TXT;
             self::emit(['type' => 'error', 'text' => 'Çok fazla adım gerekti; soruyu daraltmayı dene.']);
         } catch (\Throwable $e) {
             error_log('[finsent] agent: ' . $e);
-            self::emit(['type' => 'error', 'text' => 'Asistan yanıtı tamamlayamadı: ' . mb_substr($e->getMessage(), 0, 200)]);
+            self::emit(['type' => 'error', 'text' => $e instanceof HttpError ? $e->getMessage() : 'Asistan yanıtı tamamlayamadı; biraz sonra yeniden dene.']);
         }
     }
 }

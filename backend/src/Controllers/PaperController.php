@@ -28,13 +28,16 @@ final class PaperController
 {
     public const DEFAULT_FEE_BPS = 10.0;
     public const MAX_ACCOUNTS = 20;
-    private static bool $ensured = false;
-
+    /** The two tables and the columns added since, made where missing: once per server (Schema::once), not per page. */
     public static function ensureTables(): void
     {
-        if (self::$ensured) {
-            return;
-        }
+        \FinSent\Schema::once('paper', __FILE__, fn() => self::createTables());
+        // ... and to a person (sharing came later; the existing ones are the owner's)
+        Auth::ownerColumn('paper_accounts');
+    }
+
+    private static function createTables(): void
+    {
         Db::exec("CREATE TABLE IF NOT EXISTS paper_accounts (
             id           BIGINT AUTO_INCREMENT PRIMARY KEY,
             name         VARCHAR(120) NOT NULL,
@@ -58,19 +61,15 @@ final class PaperController
             CONSTRAINT fk_paper_acc FOREIGN KEY (account_id) REFERENCES paper_accounts (id) ON DELETE CASCADE
         ) ENGINE=InnoDB");
         // older databases: the account can follow the model basket (pipeline/finsent/basket_follow.py)
-        if (!Db::one("SHOW COLUMNS FROM paper_accounts LIKE 'model_basket'")) {
+        // ... and belongs to a market (crypto and US stocks came later; the existing ones are BIST); one look at the columns for both
+        $have = array_map(fn(array $c): string => strtolower((string) $c['Field']), Db::all('SHOW COLUMNS FROM paper_accounts'));
+        if (!in_array('model_basket', $have, true)) {
             Db::exec('ALTER TABLE paper_accounts ADD COLUMN model_basket TINYINT(1) NOT NULL DEFAULT 0');
         }
-        // ... and belongs to a market (crypto and US stocks came later; the existing ones are BIST)
-        if (!Db::one("SHOW COLUMNS FROM paper_accounts LIKE 'market'")) {
+        if (!in_array('market', $have, true)) {
             Db::exec("ALTER TABLE paper_accounts ADD COLUMN market VARCHAR(8) NOT NULL DEFAULT 'bist'");
         }
-        // ... and to a person (sharing came later; the existing ones are the owner's)
-        Auth::ownerColumn('paper_accounts');
-        self::$ensured = true;
     }
-
-    private static bool $followColumn = false;
 
     /**
      * `basket_signal`: the signal day of the model basket this portfolio was last brought to (NULL: none yet).
@@ -78,11 +77,11 @@ final class PaperController
      */
     public static function ensureFollowColumn(): void
     {
-        if (self::$followColumn) {
-            return;
-        }
         self::ensureTables();
-        if (!Db::one("SHOW COLUMNS FROM paper_accounts LIKE 'basket_signal'")) {
+        \FinSent\Schema::once('paper_follow', __FILE__, function (): void {
+            if (Db::one("SHOW COLUMNS FROM paper_accounts LIKE 'basket_signal'")) {
+                return;
+            }
             try {
                 Db::exec('ALTER TABLE paper_accounts ADD COLUMN basket_signal DATE NULL');
             } catch (\PDOException $e) {
@@ -90,8 +89,7 @@ final class PaperController
                     throw $e;
                 }
             }
-        }
-        self::$followColumn = true;
+        });
     }
 
     // ------------------------------------------------------------------ pure portfolio maths (tested)
@@ -237,9 +235,16 @@ final class PaperController
         $rows = $everyone
             ? Db::all('SELECT * FROM paper_accounts ORDER BY created_at DESC')
             : Db::all('SELECT * FROM paper_accounts WHERE owner = ? ORDER BY created_at DESC', [Auth::owner()]);
+        // three queries whatever the number of portfolios and positions: every trade, then every held symbol's close
+        $trades = self::tradesFor(array_map(fn(array $a): int => (int) $a['id'], $rows));
+        $held = [];
+        foreach ($rows as $a) {
+            $held += self::replay((float) $a['initial_cash'], $trades[(int) $a['id']] ?? [])['positions'];
+        }
+        $last = self::lastCloses(array_map('strval', array_keys($held)));
         $out = [];
         foreach ($rows as $a) {
-            $out[] = self::summary($a, false);
+            $out[] = self::summary($a, false, $trades[(int) $a['id']] ?? [], $last);
         }
         return ['accounts' => $out];
     }
@@ -249,8 +254,8 @@ final class PaperController
     {
         self::ensureTables();
         $b = Http::body();
-        $name = trim((string) ($b['name'] ?? '')) ?: 'Sanal portföy';
-        $market = Markets::valid(isset($b['market']) ? (string) $b['market'] : null);
+        $name = trim(Http::str($b, 'name')) ?: 'Sanal portföy';
+        $market = Markets::valid(isset($b['market']) ? Http::str($b, 'market') : null);
         $cash = (float) ($b['initial_cash'] ?? ($market === 'bist' ? 100000 : 10000));
         $fee = isset($b['fee_bps']) ? (float) $b['fee_bps'] : self::DEFAULT_FEE_BPS;
         if ($cash < 1000 || $cash > 1e10) {
@@ -299,7 +304,47 @@ final class PaperController
     /** @return list<array<string,mixed>> */
     private static function trades(int $id): array
     {
-        return Db::all('SELECT id, symbol, side, shares, price, fee, price_source, note, traded_at FROM paper_trades WHERE account_id = ? ORDER BY traded_at, id', [$id]);
+        return self::tradesFor([$id])[$id] ?? [];
+    }
+
+    /**
+     * The trades of many portfolios in one query, by portfolio, each in the order they were made.
+     * @param list<int> $ids
+     * @return array<int,list<array<string,mixed>>>
+     */
+    private static function tradesFor(array $ids): array
+    {
+        if (!$ids) {
+            return [];
+        }
+        $out = [];
+        foreach (Db::all('SELECT account_id, id, symbol, side, shares, price, fee, price_source, note, traded_at FROM paper_trades
+                           WHERE account_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ') ORDER BY account_id, traded_at, id', $ids) as $t) {
+            $acc = (int) $t['account_id'];
+            unset($t['account_id']);
+            $out[$acc][] = $t;
+        }
+        return $out;
+    }
+
+    /**
+     * The last stored close of many symbols in one query (the market_daily key gives each symbol's newest day).
+     * @param list<string> $syms
+     * @return array<string,array{trade_date:string,close:mixed,pct_change:mixed}>
+     */
+    private static function lastCloses(array $syms): array
+    {
+        if (!$syms) {
+            return [];
+        }
+        $in = implode(',', array_fill(0, count($syms), '?'));
+        $out = [];
+        foreach (Db::all("SELECT m.symbol, m.trade_date, m.close, m.pct_change FROM market_daily m
+                            JOIN (SELECT symbol, MAX(trade_date) AS d FROM market_daily WHERE symbol IN ($in) GROUP BY symbol) x
+                              ON m.symbol = x.symbol AND m.trade_date = x.d", $syms) as $r) {
+            $out[(string) $r['symbol']] = ['trade_date' => (string) $r['trade_date'], 'close' => $r['close'], 'pct_change' => $r['pct_change']];
+        }
+        return $out;
     }
 
     /** @return array<string,mixed> */
@@ -308,16 +353,24 @@ final class PaperController
         return self::summary(self::account($id), true);
     }
 
-    /** A portfolio row as the API shows it: cash, positions valued at the stored closes, totals. @param array<string,mixed> $a @return array<string,mixed> */
-    public static function summary(array $a, bool $full): array
+    /**
+     * A portfolio row as the API shows it: cash, positions valued at the stored closes, totals. `$trades` and `$closes`
+     * (the last close of each held symbol) when the caller has read them for many portfolios at once (list()).
+     * @param array<string,mixed> $a
+     * @param list<array<string,mixed>>|null $trades
+     * @param array<string,array<string,mixed>>|null $closes
+     * @return array<string,mixed>
+     */
+    public static function summary(array $a, bool $full, ?array $trades = null, ?array $closes = null): array
     {
         $id = (int) $a['id'];
-        $trades = self::trades($id);
+        $trades ??= self::trades($id);
         $st = self::replay((float) $a['initial_cash'], $trades);
+        $closes ??= self::lastCloses(array_map('strval', array_keys($st['positions'])));
         $positions = [];
         $value = $st['cash'];
         foreach ($st['positions'] as $sym => $p) {
-            $last = Db::one('SELECT trade_date, close, pct_change FROM market_daily WHERE symbol = ? ORDER BY trade_date DESC LIMIT 1', [$sym]);
+            $last = $closes[(string) $sym] ?? null;
             $px = $last ? (float) $last['close'] : $p['avg_price'];
             $mv = $p['shares'] * $px;
             $value += $mv;
@@ -362,10 +415,10 @@ final class PaperController
         $syms = array_values(array_unique(array_column($trades, 'symbol')));
         $bm = Markets::info((string) ($a['market'] ?? 'bist'))['benchmark'];
         $closes = [];
-        foreach (array_unique(array_merge($syms, [$bm])) as $s) {
-            foreach (Db::all('SELECT trade_date, close FROM market_daily WHERE symbol = ? AND trade_date >= DATE_SUB(?, INTERVAL 45 DAY) ORDER BY trade_date', [$s, $start]) as $r) {
-                $closes[$s][(string) $r['trade_date']] = (float) $r['close'];
-            }
+        $all = array_values(array_unique(array_merge($syms, [$bm])));
+        foreach (Db::all('SELECT symbol, trade_date, close FROM market_daily WHERE symbol IN (' . implode(',', array_fill(0, count($all), '?')) . ')
+                            AND trade_date >= DATE_SUB(?, INTERVAL 45 DAY) ORDER BY symbol, trade_date', [...$all, $start]) as $r) {
+            $closes[(string) $r['symbol']][(string) $r['trade_date']] = (float) $r['close'];
         }
         $bmCloses = $closes[$bm] ?? [];
         $days = array_keys($bmCloses);
@@ -439,8 +492,8 @@ final class PaperController
      */
     public static function orderOf(array $a, array $b): array
     {
-        $symbol = Http::symbol((string) ($b['symbol'] ?? ''));
-        $side = (string) ($b['side'] ?? '');
+        $symbol = Http::symbol(Http::str($b, 'symbol'));
+        $side = Http::str($b, 'side');
         $shares = isset($b['shares']) && $b['shares'] !== '' && $b['shares'] !== null ? (float) $b['shares'] : null;
         $amount = isset($b['amount']) && $b['amount'] !== '' && $b['amount'] !== null ? (float) $b['amount'] : null;
         if ($side === 'buy' && $shares === null && $amount === null) {
@@ -457,7 +510,7 @@ final class PaperController
             throw new HttpError(400, $why . '.');
         }
         return ['symbol' => $symbol, 'side' => $side, 'shares' => $shares, 'amount' => $amount,
-                'note' => isset($b['note']) ? mb_substr((string) $b['note'], 0, 250) : null];
+                'note' => isset($b['note']) ? mb_substr(Http::str($b, 'note'), 0, 250) : null];
     }
 
     /**

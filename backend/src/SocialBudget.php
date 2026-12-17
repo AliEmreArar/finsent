@@ -64,19 +64,44 @@ final class SocialBudget
         return ['total' => round((float) array_sum($by), 4), 'web' => round((float) ($by['web'] ?? 0), 4)];
     }
 
-    /** Why this visitor may not start a search now, or null. Counts nothing. */
-    public static function blocked(): ?string
+    /**
+     * Sets READ_RESERVE aside in the day's ledger for one search of the page before it is made, or refuses it (429).
+     *
+     * The search takes several seconds and its cost was written only after it, so searches started meanwhile did
+     * not see each other and could all pass the ceiling. Now the reserve is written first and the day's sum is
+     * judged with it in (refusal() of the sum before it); over a limit, it is taken back. settle() replaces the
+     * reserve with what the API reports. Returns the day the reserve was written on, for settle().
+     */
+    public static function reserve(): string
     {
-        $s = self::spent(Usage::today());
-        return self::refusal($s['total'], $s['web'], self::cap(), !Auth::isOwner());
+        $day = Usage::today();
+        self::add($day, self::READ_RESERVE);
+        $s = self::spent($day);
+        $why = self::refusal($s['total'] - self::READ_RESERVE, $s['web'] - self::READ_RESERVE, self::cap(), !Auth::isOwner());
+        if ($why !== null) {
+            self::settle($day, 0.0, false);
+            throw new HttpError(429, $why);
+        }
+        return $day;
     }
 
-    /** Adds one paid search of the page to the day's ledger. */
-    public static function record(string $kind, ?float $usd): void
+    /**
+     * Puts what one reserved search really cost in place of its reserve; `$made` false: no search was made, so it
+     * is not counted as one either. An unknown cost (null) keeps the reserve: the API may have billed it.
+     */
+    public static function settle(string $day, ?float $usd, bool $made = true): void
     {
-        $sql = "INSERT INTO social_spend (day, who, kind, calls, usd) VALUES (?, 'web', ?, 1, ?)
+        $cost = $usd === null ? self::READ_RESERVE : max(0.0, $usd);
+        Db::exec("UPDATE social_spend SET usd = GREATEST(usd - ? + ?, 0), calls = GREATEST(calls - ?, 0)
+                   WHERE day = ? AND who = 'web' AND kind = 'read'", [self::READ_RESERVE, $cost, $made ? 0 : 1, $day]);
+    }
+
+    /** One search of the page and its cost into the day's ledger (the table is made on a database older than it). */
+    private static function add(string $day, float $usd): void
+    {
+        $sql = "INSERT INTO social_spend (day, who, kind, calls, usd) VALUES (?, 'web', 'read', 1, ?)
                 ON DUPLICATE KEY UPDATE calls = calls + 1, usd = usd + VALUES(usd)";
-        $args = [Usage::today(), mb_substr($kind, 0, 16), max(0.0, (float) ($usd ?? 0))];
+        $args = [$day, $usd];
         try {
             Db::exec($sql, $args);
         } catch (\PDOException $e) {
