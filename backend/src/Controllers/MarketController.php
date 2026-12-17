@@ -383,7 +383,7 @@ final class MarketController
         'USDTRY' => 'Dolar / TL', 'EURTRY' => 'Euro / TL', 'XU100' => 'BIST 100 endeksi', 'SPX' => 'S&P 500 endeksi',
     ];
     public const OZ = 31.1034768;       // grams in a troy ounce
-    /** How long the source's "nothing for this ticker" is believed. */
+    /** How long the source's 404 for a ticker (unknown or delisted) is believed. */
     private const NO_DATA_SECONDS = 600;
 
     public static function isInstrument(string $symbol): bool
@@ -412,7 +412,7 @@ final class MarketController
         if (is_file($cache) && time() - filemtime($cache) < $ttl && ($kept = self::readJson($cache)) !== null) {
             return $kept;
         }
-        // what the source said it has nothing for (an unknown or delisted ticker, a range with no bars) is not asked again for a while
+        // a ticker the source does not know (its 404: unknown or delisted) is not asked again for a while
         $miss = $cache . '.none';
         if (is_file($miss) && time() - (int) @filemtime($miss) < self::NO_DATA_SECONDS) {
             throw new HttpError(404, "$ticker için veri yok");
@@ -433,7 +433,9 @@ final class MarketController
         }
         $res = json_decode((string) $resp->getBody(), true)['chart']['result'][0] ?? null;
         if (!$res || empty($res['timestamp'])) {
-            @touch($miss);
+            // No mark here: an empty answer for a real ticker (a day before its first delayed bar, a one-off) passes
+            // within a minute, and the quote's 5m/1d request shares this file; ten minutes without a price would
+            // leave paper orders and alerts with nothing at the open.
             throw new HttpError(404, "$ticker için gün içi veri yok");
         }
         $q = $res['indicators']['quote'][0];

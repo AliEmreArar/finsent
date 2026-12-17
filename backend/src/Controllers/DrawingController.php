@@ -75,7 +75,7 @@ final class DrawingController
         }
         if (!Db::one('SELECT 1 FROM drawings WHERE owner = ? AND symbol = ?', [$owner, $symbol])
             && (int) Db::one('SELECT COUNT(*) AS n FROM drawings WHERE owner = ?', [$owner])['n'] >= self::MAX_SYMBOLS) {
-            throw new HttpError(400, 'En çok ' . self::MAX_SYMBOLS . ' sembolde çizim tutulabilir; önce birinin çizimlerini silin.');
+            throw new HttpError(400, 'En çok ' . self::MAX_SYMBOLS . ' sembolde çizim tutulabilir; önce birinin çizimlerini sil.');
         }
         Db::exec('REPLACE INTO drawings (owner, symbol, payload) VALUES (?, ?, ?)', [$owner, $symbol, Http::encode($clean)]);
         return ['symbol' => $symbol, 'saved' => count($clean)];

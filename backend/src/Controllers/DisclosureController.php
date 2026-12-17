@@ -32,8 +32,8 @@ final class DisclosureController
     public const SEARCH_MIN = 3;
     public const SEARCH_MAX = 60;
     public const SEARCH_YEARS = 2;
-    /** How deep the pages of a search may go. */
-    private const SEARCH_MAX_OFFSET = 2000;
+    /** How deep the pages of a search may go: no page starts past it (see searchMore). */
+    public const SEARCH_MAX_OFFSET = 2000;
 
     /** @return array<string,mixed> */
     public static function list(): array
@@ -91,15 +91,28 @@ final class DisclosureController
             // No count for a search: it would read every row in reach a second time (6 s on the cloud copy for a
             // common word). One row more than the page says whether there is another page.
             $rows = Db::all('SELECT ' . self::ROW . " $sql ORDER BY d.published_at DESC LIMIT " . ($limit + 1) . " OFFSET $offset", $params);
-            $more = count($rows) > $limit;
+            [$more, $capped] = self::searchMore(count($rows), $limit, $offset);
             $rows = array_slice($rows, 0, $limit);
-            return ['total' => null, 'more' => $more, 'limit' => $limit, 'offset' => $offset, 'searched_from' => $searchedFrom,
-                    'items' => array_map([self::class, 'row'], $rows)];
+            return ['total' => null, 'more' => $more, 'capped' => $capped, 'limit' => $limit, 'offset' => $offset,
+                    'searched_from' => $searchedFrom, 'items' => array_map([self::class, 'row'], $rows)];
         }
         $total = (int) Db::one("SELECT COUNT(*) AS n $sql", $params)['n'];
         $rows = Db::all('SELECT ' . self::ROW . " $sql ORDER BY d.published_at DESC LIMIT $limit OFFSET $offset", $params);
         return ['total' => $total, 'more' => $offset + count($rows) < $total, 'limit' => $limit, 'offset' => $offset,
                 'items' => array_map([self::class, 'row'], $rows)];
+    }
+
+    /**
+     * Whether a search has another page, from the rows one page read with one row more (pure; tested). A next page
+     * is offered only while it starts at or before SEARCH_MAX_OFFSET: the offset is clamped there, so a page past
+     * it would answer the same rows again and again. `capped`: there are more rows, but no page goes to them.
+     * @return array{0:bool,1:bool} [more, capped]
+     */
+    public static function searchMore(int $found, int $limit, int $offset): array
+    {
+        $beyond = $found > $limit;
+        $more = $beyond && $offset + $limit <= self::SEARCH_MAX_OFFSET;
+        return [$more, $beyond && !$more];
     }
 
     /**
@@ -114,7 +127,7 @@ final class DisclosureController
             return null;
         }
         if (mb_strlen($q) < self::SEARCH_MIN) {
-            throw new HttpError(400, 'Aramak için en az ' . self::SEARCH_MIN . ' harf yazın.');
+            throw new HttpError(400, 'Aramak için en az ' . self::SEARCH_MIN . ' harf yaz.');
         }
         return '%' . addcslashes(mb_substr($q, 0, self::SEARCH_MAX), '%_\\') . '%';
     }

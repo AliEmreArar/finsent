@@ -1503,7 +1503,11 @@ function pairVerdict(an, TF) {
   const SCALE = { '1d': 'günlük', '60m': 'saatlik', '15m': '15 dakikalık' }, name = (k) => SCALE[k] || TF[k].toLowerCase();
   const frames = Object.keys(TF).filter((k) => an[k]);
   const day = an['1d'] || an[frames[0]] || {};
-  const together = day.corr > 0.7 ? 'çok güçlü' : day.corr > 0.5 ? 'güçlü' : day.corr > 0.3 ? 'orta güçte' : 'zayıf';
+  // the same day's moves: how strongly they go the same way, or the opposite way when the correlation is negative
+  const c = day.corr, s = Math.abs(c), strength = s > 0.7 ? 'çok güçlü biçimde' : s > 0.5 ? 'güçlü biçimde' : s > 0.3 ? 'orta düzeyde' : 'zayıf biçimde';
+  const together = !Number.isFinite(c) || s < 0.1 ? 'İki hissenin <b>aynı andaki</b> hareketleri arasında belirgin bir bağ yok.'
+    : c > 0 ? `İki hissenin <b>aynı andaki</b> hareketleri ${strength} birbirine bağlı.`
+    : `İki hisse <b>aynı anda</b> ${strength} ters yönde hareket ediyor.`;
   const lagged = frames.filter((k) => grangerP(an[k]) !== null && grangerP(an[k]) < 0.05).map(name);
   const tested = frames.filter((k) => grangerP(an[k]) !== null).map(name);
   const reverting = frames.filter((k) => Number.isFinite(an[k].coint_p) && an[k].coint_p < 0.05).map(name);
@@ -1513,7 +1517,7 @@ function pairVerdict(an, TF) {
   const revText = reverting.length
     ? `Makas ${reverting.join(', ')} ölçekte ortalamasına dönme eğiliminde; yine de bu geçmişe dair bir bulgu, garanti değil.`
     : 'Makas uzun vadede ortalamasına dönmüyor, yani "açılan makas kapanır" varsayımı bu çift için güvenilir değil.';
-  return `İki hisse <b>aynı anda</b> ${together} birlikte hareket ediyor. ${lagText} ${revText}`;
+  return `${together} ${lagText} ${revText}`;
 }
 
 function renderPairResearch(d) {
@@ -1671,17 +1675,23 @@ async function pageNewsFeed(v, says = () => {}) {
   // SEARCH_MIN letters, 600 ms after typing stops, and a newer one takes back the one still running. It comes
   // without a total ("25+ sonuç"): counting would read them all a second time.
   const SEARCH_MIN = 3;
-  let offset = 0, label = '', live = null, total = 0, asked = 0, more = false, searching = null, ctrl = null;
+  // `hint`: a search too short to send. It stays in the header (the live feed's minute count would otherwise write
+  // the old list's number over it), and the old list is dimmed: it is not what the box asks for.
+  let offset = 0, label = '', live = null, total = 0, asked = 0, more = false, capped = false, searching = null, ctrl = null, hint = '';
   const page = Live.page;
   const count = (f) => {
     const n = f ? KapLive.arrived(f) : '';
-    const head = searching ? `${num(offset, 0)}${more ? '+' : ''} sonuç · ${searching}` : `${num(total, 0)} bildirim`;
-    if ($('#n-total')) $('#n-total').textContent = `${head}${n ? ` · ${n}` : ''}`;
+    // past the server's page cap there are more, but no page goes to them: "İlk 2.025 sonuç" says so without a button
+    const head = !searching ? `${num(total, 0)} bildirim`
+      : `${capped ? 'İlk ' : ''}${num(offset, 0)}${more ? '+' : ''} sonuç · ${searching}`;
+    if ($('#n-total')) $('#n-total').textContent = hint || `${head}${n ? ` · ${n}` : ''}`;
   };
   const load = async (reset) => {
     const want = { label, symbol: $('#n-sym').value.trim().toUpperCase(), q: $('#n-q').value.trim() };
-    if (want.q && [...want.q].length < SEARCH_MIN) {        // nothing is asked; a search still running is not wanted either
-      ctrl?.abort(); asked++; $('#n-total').textContent = `Aramak için en az ${SEARCH_MIN} harf yazın`; return;
+    hint = want.q && [...want.q].length < SEARCH_MIN ? `Aramak için en az ${SEARCH_MIN} harf yaz` : '';
+    $('#n-list').style.opacity = hint ? '.4' : '';
+    if (hint) {                                           // nothing is asked; a search still running is not wanted either
+      ctrl?.abort(); asked++; $('#n-more').style.display = 'none'; count(); return;
     }
     if (reset) { offset = 0; $('#n-list').innerHTML = skel(400); }
     const p = new URLSearchParams({ limit: 25, offset }), turn = ++asked;
@@ -1695,9 +1705,10 @@ async function pageNewsFeed(v, says = () => {}) {
       const items = reset || !live ? r.items : r.items.filter((d) => !live.has(d.disclosure_id));      // a row that arrived meanwhile is listed once
       const html = items.map((d) => newsItem(d)).join('');
       if (reset) $('#n-list').innerHTML = html || '<div class="empty">Sonuç yok</div>'; else $('#n-list').insertAdjacentHTML('beforeend', html);
-      offset += r.items.length;
+      offset = (r.offset ?? offset) + r.items.length;           // where the server really read from: it clamps a deep search
       total = r.total ?? 0;
       more = r.more ?? offset < total;
+      capped = !!r.capped;
       searching = want.q ? (r.searched_from ? `${fdate(r.searched_from)} sonrası` : 'tüm dönem') : null;
       $('#n-more').style.display = more ? '' : 'none';
       // the rows that arrived after this kept list go on top of it, with the same filters

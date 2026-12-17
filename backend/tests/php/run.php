@@ -2088,6 +2088,9 @@ check('db: only a database that cannot be reached is a 503; a statement it refus
     eq($U($e('SQLSTATE[HY000]: General error: 2006 MySQL server has gone away', 'HY000', ['HY000', 2006, 'gone away'])), true);
     eq($U($e('SQLSTATE[08S01]: Communication link failure', '08S01', ['08S01', 2013, 'lost'])), true);
     eq($U($e('SQLSTATE[HY000]: General error: 9005 Region is unavailable', 'HY000', ['HY000', 9005, 'x'])), true);
+    foreach ([[1213, '40001'], [8022, 'HY000'], [8028, 'HY000'], [1317, '70100'], [3024, 'HY000']] as [$code, $state]) {
+        eq($U($e("SQLSTATE[$state]: $code", $state, [$state, $code, 'x'])), true);           // passes when sent again
+    }
     eq($U($e("SQLSTATE[22032]: Invalid JSON text", '22032', ['22032', 3140, 'x'])), false);     // false written into a JSON column
     eq($U($e("SQLSTATE[42S02]: Base table or view not found", '42S02', ['42S02', 1146, 'x'])), false);
     eq($U($e('SQLSTATE[23000]: Integrity constraint violation', '23000', ['23000', 1062, 'dup'])), false);
@@ -2098,6 +2101,11 @@ check('KAP search: at least three letters, at most sixty, % _ and \\ searched as
     eq([$D::like(null), $D::like(''), $D::like('   ')], [null, null, null]);
     throwsHttp(fn() => $D::like('a'), 400);
     throwsHttp(fn() => $D::like(' ab '), 400);
+    try {
+        $D::like('ab');
+    } catch (\FinSent\HttpError $x) {
+        eq($x->getMessage(), 'Aramak için en az 3 harf yaz.');                            // sen, as the rest of the page
+    }
     eq($D::like('kâr'), '%kâr%');                                                         // letters, not bytes
     eq($D::like('%%%'), '%\\%\\%\\%%');                                                      // '%' alone matched every row
     eq($D::like('a_b\\c'), '%a\\_b\\\\c%');
@@ -2119,6 +2127,30 @@ check('alerts: one check asks the source for ten symbols at most, those never as
     eq(count($A::toAsk($ages, $A::QUOTES_PER_CHECK)), 10);
     eq($A::toAsk($ages, 3), ['S30', 'S29', 'S28']);
     eq($A::toAsk(['1234' => null], 5), ['1234']);                                          // a numeric symbol stays text
+    // a symbol the source never answers has no quote file, but its last ask counts: it waits behind older ones
+    eq([$A::turnAge(null, null), $A::turnAge(null, 20), $A::turnAge(400, 20), $A::turnAge(30, null)], [null, 20, 20, 30]);
+    eq($A::toAsk(['BAD' => $A::turnAge(null, 40), 'GARAN' => $A::turnAge(400, null), 'NEW' => null], 2), ['NEW', 'GARAN']);
+    // Binance down does not stop the Yahoo symbols, and the reverse
+    eq([$A::sourceOf('BTCUSDT'), $A::sourceOf('THYAO'), $A::sourceOf('AAPL')], ['binance', 'yahoo', 'yahoo']);
+    $src = (string) file_get_contents((string) (new \ReflectionClass($A))->getFileName());
+    eq(preg_match('/\$sourceUp|break;/', $src), 0);
+});
+
+check('quote: only the source\'s own 404 marks a ticker as unknown; an empty answer is asked again next time', function () {
+    $src = (string) file_get_contents((string) (new \ReflectionClass(\FinSent\Controllers\MarketController::class))->getFileName());
+    eq(substr_count($src, '@touch($miss)'), 1);
+    eq(preg_match('/getStatusCode\(\) === 404\) \{\s*@touch\(\$miss\)/', $src), 1);
+});
+
+check('KAP search: no next page past the offset cap, so "Daha fazla" never answers the same rows again', function () {
+    $D = \FinSent\Controllers\DisclosureController::class;
+    $cap = $D::SEARCH_MAX_OFFSET;
+    eq($D::searchMore(26, 25, 0), [true, false]);
+    eq($D::searchMore(25, 25, 0), [false, false]);                                        // exactly one page: nothing after it
+    eq($D::searchMore(26, 25, $cap - 25), [true, false]);                                 // the next page starts at the cap
+    eq($D::searchMore(26, 25, $cap), [false, true]);                                      // more rows, but no page goes there
+    eq($D::searchMore(3, 25, $cap), [false, false]);
+    eq($D::searchMore(26, 25, $cap - 10), [false, true]);                                 // its next page would be clamped back
 });
 
 check('pair: one hedge ratio per window, so a beta that drifts does not move the z-score', function () {

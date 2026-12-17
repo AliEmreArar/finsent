@@ -110,3 +110,16 @@ test('a narrow chart gets three dates along the bottom, never more than it was g
   assert.equal(xTicks(900, 4), 4);
   assert.equal(xTicks(0), 6);          // not laid out yet: the wide answer, corrected on the first resize
 });
+
+test('the pair research verdict says how the same day moves together, and the opposite way when it is negative', () => {
+  const { pairVerdict } = cut('const grangerP = ', 'function renderPairResearch(', 'pairVerdict');
+  const TF = { '1d': 'Günlük', '60m': 'Saatlik', '15m': '15 dakika' };
+  const frame = (corr) => ({ corr, coint_p: 0.4, granger_b_to_a_p: { 1: 0.3, 2: 0.2 } });
+  assert.match(pairVerdict({ '1d': frame(0.82) }, TF), /^İki hissenin <b>aynı andaki<\/b> hareketleri çok güçlü biçimde birbirine bağlı\./);
+  assert.match(pairVerdict({ '1d': frame(0.2) }, TF), /zayıf biçimde birbirine bağlı\./);
+  assert.match(pairVerdict({ '1d': frame(0.4) }, TF), /orta düzeyde birbirine bağlı\./);
+  assert.match(pairVerdict({ '1d': frame(-0.6) }, TF), /^İki hisse <b>aynı anda<\/b> güçlü biçimde ters yönde hareket ediyor\./);
+  assert.match(pairVerdict({ '1d': frame(0.03) }, TF), /belirgin bir bağ yok\./);
+  assert.doesNotMatch(pairVerdict({ '1d': frame(-0.6) }, TF), /birlikte hareket/);
+  assert.match(pairVerdict({ '1d': frame(0.8) }, TF), /hiçbir ölçekte \(günlük\) görülmüyor/);
+});

@@ -8,6 +8,7 @@ use FinSent\Auth;
 use FinSent\Db;
 use FinSent\Http;
 use FinSent\HttpError;
+use FinSent\Markets;
 
 /**
  * Price / indicator alerts. Created from the UI or by the agent; evaluated by
@@ -162,7 +163,9 @@ final class AlertController
      * calls a minute from one tab, and a 429 then stops Yahoo for everybody for five minutes. So, in order:
      *   1. a quote file younger than QUOTE_FRESH (any request may have written it);
      *   2. the source, for QUOTES_PER_CHECK symbols at most, the longest-unasked first, so every symbol has its turn
-     *      within a few polls; once the source fails (502: it is marked down), it is not asked again in this check;
+     *      within a few polls. An ask is noted even when it fails (a 404, no data), so a symbol the source never
+     *      answers does not stay "never asked" and take the first slots on every poll. Once a source fails (502: it
+     *      is marked down), its symbols are not asked again in this check; the other source's still are;
      *   3. the always-on host's market_live row, when it was fetched within LIVE_FRESH.
      * A symbol none of these answers is skipped this time, as before.
      * @param list<string> $symbols
@@ -178,18 +181,22 @@ final class AlertController
             if ($kept !== null) {
                 $out[$sym] = $kept;
             } else {
-                $ages[$sym] = $age;
+                $ages[$sym] = self::turnAge($age, self::fileAge(self::askedFile($sym)));
             }
         }
-        $sourceUp = true;
+        $down = [];
         foreach (self::toAsk($ages, self::QUOTES_PER_CHECK) as $sym) {
-            if (!$sourceUp) {
-                break;
+            $source = self::sourceOf($sym);
+            if (isset($down[$source])) {
+                continue;
             }
+            @touch(self::askedFile($sym));
             try {
                 $out[$sym] = MarketController::quote($sym);
             } catch (HttpError $e) {
-                $sourceUp = $e->status !== 502;
+                if ($e->status === 502) {
+                    $down[$source] = true;
+                }
             } catch (\Throwable) {
                 // this one symbol; the next may still answer
             }
@@ -211,6 +218,30 @@ final class AlertController
             }
         }
         return $out;
+    }
+
+    /** Which source a symbol's quote comes from (pure; tested): a failure at one does not stop asking the other. */
+    public static function sourceOf(string $symbol): string
+    {
+        return Markets::of($symbol) === 'crypto' ? 'binance' : 'yahoo';
+    }
+
+    /** A symbol's place in the turn order (pure; tested): seconds since it was last asked or answered, whichever is later. */
+    public static function turnAge(?int $quoteAge, ?int $askedAge): ?int
+    {
+        $known = array_filter([$quoteAge, $askedAge], fn(?int $a): bool => $a !== null);
+        return $known ? min($known) : null;
+    }
+
+    private static function askedFile(string $symbol): string
+    {
+        return sys_get_temp_dir() . '/finsent_alert_asked_' . preg_replace('/[^A-Za-z0-9]/', '_', $symbol);
+    }
+
+    private static function fileAge(string $file): ?int
+    {
+        $at = is_file($file) ? @filemtime($file) : false;
+        return $at === false ? null : max(0, time() - $at);
     }
 
     /**
