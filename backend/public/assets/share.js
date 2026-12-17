@@ -183,6 +183,7 @@
       if (!mark) { mark = document.createElement('span'); mark.className = 'nav-n'; nav.appendChild(mark); }
       mark.textContent = waiting || ''; mark.classList.toggle('on', waiting > 0);
       nav.title = waiting ? `${waiting} kişi erişim bekliyor` : '';
+      window.Tabbar?.sync();                            // on a phone the mark shows on the "Menü" tab
     }
     if (waiting > badge.seen) toast(`${waiting} kişi erişim bekliyor · Sistem sayfasından onayla`);
     badge.seen = waiting;
