@@ -1455,7 +1455,8 @@ class Daemon:
         prices = self.core.bot_prices(bot)
         out = await asyncio.to_thread(self.trader.decide, bot, data, iso(t), prices, datetime.now(timezone.utc), context)
         if out is not None:
-            row = mark_row(bot, prices, int(self.clock() * 1000), "ai", out)   # when the prices were read and Grok decided
+            # when the prices were read and Grok decided; a bar the gate kept from Grok is marked as 'gate'
+            row = mark_row(bot, prices, int(self.clock() * 1000), "gate" if out.get("gated") else "ai", out)
             if row is not None:
                 await self._write_marks([row])
         return out
@@ -1657,7 +1658,9 @@ def make_trader(settings: Settings, data_dir: Path):
 
     (data_dir / "status").mkdir(parents=True, exist_ok=True)
     counter = ai_trader.CallCounter(data_dir / "status" / "ai-bot-calls.json", ai_trader.daily_cap())
-    return ai_trader.AiTrader(settings, counter=counter)
+    # FINSENT_AI_BOT_GATES: the quiet-bar gates ({bot id: gate}, ai_trader.GateConfig); no file, no gate
+    gates = ai_trader.GateConfig(Path(os.environ.get("FINSENT_AI_BOT_GATES") or data_dir / "status" / "ai-bot-gates.json"))
+    return ai_trader.AiTrader(settings, counter=counter, gates=gates)
 
 
 def wire_recall(trader, copy: "Copy") -> None:

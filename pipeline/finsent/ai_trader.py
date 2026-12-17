@@ -372,6 +372,201 @@ def validate(answer, symbols: list[str]) -> tuple[dict | None, str | None]:
     return out, None
 
 
+# --------------------------------------------------------------------------- the quiet-bar gate (opt-in, per bot)
+# A bot that holds nothing, whose last answer was "all cash", and whose rules cannot fire on this bar does not need
+# Grok: the answer would be "all cash" again. The owner (or whoever runs the host) says per bot, in a JSON file, which
+# conditions could make the strategy act ("wake"); while none of them holds for any coin, and no newer bar of the
+# chosen longer timeframe has closed since Grok last answered, the bar is not sent to Grok. Its "all cash" stands, and
+# the host still marks the bar (bot_marks kind 'gate'). Nothing changes for a bot that is not in the file.
+#
+#   {"1": {"wake": [[["1h.rsi14", "<", 33]],
+#                   [["1d.close", ">", "1d.sma200", 0.98], ["1h.close", ">", "1h.high_prev20", 0.99]]],
+#          "every_new": "1h", "max_quiet_minutes": 240}}
+#
+# "wake": a list of groups; a group holds when every comparison in it holds for one coin. A comparison is
+# [field, op, field-or-number, factor?]: op one of < <= > >=, the right side multiplied by the factor (default 1; a
+# factor that moves the threshold toward the price wakes Grok a little BEFORE the rule's own threshold). Fields are
+# "bar.<x>" (the bot's own bars, as ai_trader.indicators gives them) and "<1h|4h|1d>.<x>" (as trend_view gives them).
+# A field that is missing makes its comparison TRUE: an unknown is a reason to ask, never to skip.
+# "every_new": ask anyway once a newer bar of this timeframe has closed (null: only the wake conditions decide).
+# "max_quiet_minutes": ask anyway after this long without a call (default 240).
+GATE_OPS = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b, ">=": lambda a, b: a >= b}
+GATE_QUIET_MINUTES = 240
+
+
+def clean_gate(cfg) -> dict | None:
+    """One bot's gate, checked; None when it is not usable (then the bot is always asked)."""
+    if not isinstance(cfg, dict) or not isinstance(cfg.get("wake"), list):
+        return None
+    groups = []
+    for g in cfg["wake"]:
+        if not isinstance(g, list) or not g:
+            return None
+        group = []
+        for c in g:
+            if not isinstance(c, list) or len(c) not in (3, 4) or not isinstance(c[0], str) or c[1] not in GATE_OPS:
+                return None
+            if not (isinstance(c[2], str) or _num(c[2])) or (len(c) == 4 and not _num(c[3])):
+                return None
+            group.append((c[0], c[1], c[2], float(c[3]) if len(c) == 4 else 1.0))
+        groups.append(group)
+    every = cfg.get("every_new", "1h")
+    if every is not None and every not in HIGHER:
+        return None
+    quiet = cfg.get("max_quiet_minutes", GATE_QUIET_MINUTES)
+    if not _num(quiet) or quiet <= 0:
+        return None
+    return {"wake": groups, "every_new": every, "max_quiet_minutes": float(quiet)}
+
+
+class GateConfig:
+    """The gates of the bots, read from a JSON file ({bot id: gate}) and read again when the file changes, so a gate
+    is switched on or off without restarting the host. No file: no gate."""
+
+    def __init__(self, path: Path | None):
+        self.path = path
+        self.stamp = None
+        self.gates: dict[int, dict] = {}
+
+    def get(self, bot_id: int) -> dict | None:
+        if self.path is None:
+            return None
+        try:
+            st = self.path.stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            self.stamp, self.gates = None, {}
+            return None
+        if stamp != self.stamp:
+            self.stamp, self.gates = stamp, {}
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                log.warning("ai: gates not read from %s: %s", self.path, exc)
+                raw = {}
+            for k, v in (raw.items() if isinstance(raw, dict) else ()):
+                gate = clean_gate(v)
+                if gate is None or not str(k).isdigit():
+                    log.warning("ai: the gate of bot %s is not usable; that bot is always asked", k)
+                    continue
+                self.gates[int(k)] = gate
+        return self.gates.get(bot_id)
+
+
+def gate_view(bot: dict, data: dict, context: dict | None) -> dict[str, dict]:
+    """{coin: {"bar.rsi14": .., "1h.close": .., ...}}: the figures Grok would get, flat, for the wake conditions."""
+    out = {}
+    for s in bot.get("symbols") or []:
+        v = {}
+        if s in data:
+            v.update({f"bar.{k}": x for k, x in indicators(data[s]).items()})
+        for iv, bars in ((context or {}).get(s) or {}).items():
+            if iv in HIGHER and isinstance(bars, dict) and bars.get("close"):
+                v.update({f"{iv}.{k}": x for k, x in trend_view(bars).items()})
+        out[s] = v
+    return out
+
+
+def wakes(gate: dict, view: dict[str, dict]) -> list[str]:
+    """The wake groups that hold, as "COIN#group" (empty: nothing could make the rules act on this bar)."""
+    hits = []
+    for s, v in view.items():
+        for gi, group in enumerate(gate["wake"]):
+            ok = True
+            for field_, op, rhs, factor in group:
+                a = v.get(field_)
+                b = v.get(rhs) if isinstance(rhs, str) else rhs
+                if not _num(a) or not _num(b):
+                    continue                                   # unknown: this comparison does not keep Grok quiet
+                if not GATE_OPS[op](a, b * factor):
+                    ok = False
+                    break
+            if ok:
+                hits.append(f"{s}#{gi + 1}")
+    return hits
+
+
+def closed_stamp(context: dict | None, every: str | None) -> tuple | None:
+    """The open time of the last closed ``every`` bar of each coin (what makes a newer bar visible)."""
+    if every is None:
+        return ()
+    out = []
+    for s in sorted(context or {}):
+        bars = (context[s] or {}).get(every) or {}
+        dates = bars.get("date") or []
+        out.append((s, dates[-1] if dates else None))
+    return tuple(out)
+
+
+def gate_says(gate: dict | None, bot: dict, last: dict | None, view, stamp, now: datetime) -> tuple[bool, str]:
+    """(skip this bar, why) for a bot with a gate. ``last``: what the gate kept of Grok's last real answer
+    ({"at", "cash", "stamp"}) or None (no answer since this host started: ask)."""
+    if gate is None:
+        return False, "no gate"
+    if bot.get("news"):
+        return False, "news bot"
+    if any(q and q > 0 for q in (bot.get("positions") or {}).values()):
+        return False, "holds a coin"
+    if not last or not last.get("cash"):
+        return False, "last answer was not all cash"
+    if (now - last["at"]).total_seconds() >= gate["max_quiet_minutes"] * 60:
+        return False, "quiet too long"
+    if stamp is None or any(d is None for _, d in stamp) or stamp != last.get("stamp"):
+        return False, f"a newer {gate['every_new']} bar closed"
+    hits = wakes(gate, view() if callable(view) else view)
+    if hits:
+        return False, "wake: " + ",".join(hits[:5])
+    return True, "no rule can fire"
+
+
+# --------------------------------------------------------------------------- what a call costs
+# USD per million tokens (input, cached input, output) of the models a bot may use, from xAI's model page
+# (docs.x.ai, read 2026-12-18; prompts under 200k tokens). FINSENT_AI_BOT_PRICES='{"model": [in, cached, out]}'
+# adds or replaces prices without a release. Reasoning tokens are billed as output.
+PRICES = {"grok-4.7": (2.00, 0.50, 6.00)}
+
+
+def prices_for(model: str, env: dict | None = None) -> tuple[float, float, float] | None:
+    env = os.environ if env is None else env
+    table = dict(PRICES)
+    try:
+        extra = json.loads(env.get("FINSENT_AI_BOT_PRICES") or "{}")
+        for k, v in (extra.items() if isinstance(extra, dict) else ()):
+            if isinstance(v, list) and len(v) == 3 and all(_num(x) and x >= 0 for x in v):
+                table[str(k)] = tuple(float(x) for x in v)
+    except ValueError:
+        pass
+    return table.get(model)
+
+
+def call_cost(usage: dict | None, model: str, env: dict | None = None) -> float | None:
+    """USD of one call: xAI's own count when the answer has it (cost_in_usd_ticks, 1e10 a dollar), else the tokens
+    at the model's price; None when neither is known."""
+    usage = usage or {}
+    ticks = usage.get("cost_in_usd_ticks")
+    if _num(ticks) and ticks > 0:
+        return ticks / 1e10
+    price = prices_for(model, env)
+    prompt = usage.get("prompt_tokens", usage.get("input_tokens"))
+    if price is None or not _num(prompt):
+        return None
+    details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details") or {}
+    cached = details.get("cached_tokens") if isinstance(details, dict) else None
+    cached = min(prompt, cached) if _num(cached) else 0
+    out = usage.get("completion_tokens", usage.get("output_tokens"))
+    out = out if _num(out) else 0
+    total = usage.get("total_tokens")
+    cdet = usage.get("completion_tokens_details") or usage.get("output_tokens_details") or {}
+    reasoning = cdet.get("reasoning_tokens") if isinstance(cdet, dict) else None
+    # xAI counts reasoning apart from completion_tokens (total = prompt + completion + reasoning); a provider that
+    # counts it inside completion_tokens gives total = prompt + completion: either way output = total - prompt
+    if _num(total) and total >= prompt + out:
+        out = total - prompt
+    elif _num(reasoning):
+        out += reasoning
+    return ((prompt - cached) * price[0] + cached * price[1] + out * price[2]) / 1e6
+
+
 # --------------------------------------------------------------------------- the daily call cap
 class CallCounter:
     """Calls per bot per UTC day, kept in a small JSON file (``{"day": "2026-12-06", "calls": {"12": 37}}``) so a
@@ -430,7 +625,7 @@ class AiTrader:
     """Asks Grok for one bot's weights. ``decide`` is blocking (the daemon runs it in a thread)."""
 
     def __init__(self, settings=None, client=None, counter: CallCounter | None = None, model: str | None = None,
-                 news_minutes: float | None = None, recall=None):
+                 news_minutes: float | None = None, recall=None, gates: GateConfig | None = None):
         self.model = model or os.environ.get("FINSENT_AI_BOT_MODEL") or getattr(settings, "xai_model", None) or "grok-4.7"
         self._client = client
         self.counter = counter or CallCounter(None, daily_cap())
@@ -450,6 +645,10 @@ class AiTrader:
         self.entries: dict[int, dict[str, dict]] = {}
         self.exits: dict[int, dict[str, datetime]] = {}
         self.pending: dict[int, dict[str, dict]] = {}
+        # the quiet-bar gate (opt-in per bot, see GateConfig): what it kept of each bot's last real answer
+        self.gates = gates
+        self.gate_last: dict[int, dict] = {}
+        self.skipped = 0
 
     def available(self) -> tuple[bool, str | None]:
         if self._client is not None or os.environ.get("XAI_API_KEY"):
@@ -538,7 +737,8 @@ class AiTrader:
     def forget(self, keep: set[int]) -> None:
         """Drops what is kept of bots no longer in the plan."""
         with self.lock:
-            for store in (self.history, self.news_at, self.news_seen, self.entries, self.exits, self.pending):
+            for store in (self.history, self.news_at, self.news_seen, self.entries, self.exits, self.pending,
+                          self.gate_last):
                 for bot in [b for b in store if b not in keep]:
                     store.pop(bot, None)
             self.recalled &= set(keep)                     # a bot that comes back is read from bot_marks again
@@ -560,12 +760,23 @@ class AiTrader:
                 return {"ok": False, "error": why}
             if not symbols or not str(bot.get("prompt") or "").strip():
                 return {"ok": False, "error": "botun stratejisi ya da coinleri yok"}
+            self._recall(bot_id)
+            held = self.held(bot_id, bot.get("positions") or {}, now)
+            gate = self.gates.get(bot_id) if self.gates is not None else None
+            stamp = closed_stamp(context, gate["every_new"]) if gate is not None else None
+            if gate is not None:
+                skip, why = gate_says(gate, bot, self.gate_last.get(bot_id), lambda: gate_view(bot, data, context),
+                                      stamp, now)
+                if skip:
+                    self.skipped += 1
+                    log.info("ai: bot %s at %s: not asked (%s)", bot_id, bar_at, why)
+                    return {"ok": True, "targets": {}, "confidence": None, "gated": True,
+                            "reason": "Grok'a sorulmadı: coin yok, son karar nakitti ve bu mumda hiçbir kural "
+                                      "tetiklenmeye yakın değil; nakitte kalınıyor."}
             if not self.counter.take(bot_id, now):
                 return {"ok": False, "error": f"bugünkü Grok çağrı sınırına ulaşıldı ({self.counter.cap})"}
             mono = time.monotonic()
             search = bool(bot.get("news")) and (mono - self.news_at.get(bot_id, -1e12)) >= self.news_minutes * 60
-            self._recall(bot_id)
-            held = self.held(bot_id, bot.get("positions") or {}, now)
             with self.lock:
                 history = list(self.history.get(bot_id, ()))
             system, user = build_messages(bot, data, bar_at, prices, history, now, news=search,
@@ -584,10 +795,12 @@ class AiTrader:
                 else:
                     answer, usage = self.client().chat_json(self.model, system, user, schema, "bot_decision", temperature=0)
             except Exception as exc:  # noqa: BLE001 - GrokError, a timeout, a bad JSON body: the bar trades nothing
+                self.gate_last.pop(bot_id, None)
                 log.warning("ai: bot %s: Grok did not answer: %s", bot_id, str(exc)[:200])
                 return {"ok": False, "error": "Grok yanıt vermedi: " + type(exc).__name__}
             decision, why = validate(answer, symbols)
             if decision is None:
+                self.gate_last.pop(bot_id, None)
                 log.info("ai: bot %s: answer refused: %s", bot_id, why)
                 return {"ok": False, "error": why}
             if decision.get("news"):
@@ -597,11 +810,17 @@ class AiTrader:
                     {"bar_at": bar_at, "targets": decision["targets"], "reason": decision["reason"][:200],
                      "confidence": decision["confidence"]})
             self._followed(bot_id, now, decision["targets"], decision["reason"])
-            # chat completions report tokens but (unlike the responses API) usually no cost: "?" rather than a false 0
-            ticks = (usage or {}).get("cost_in_usd_ticks")
-            log.info("ai: bot %s at %s: %s (confidence %s, %s tokens, cost %s USD)", bot_id, bar_at, decision["targets"],
-                     decision["confidence"], (usage or {}).get("total_tokens", "?"), round(ticks / 1e10, 4) if ticks else "?")
-            return {"ok": True, **decision}
+            self.gate_last[bot_id] = {"at": now, "cash": not decision["targets"], "stamp": stamp}
+            # chat completions report tokens but (unlike the responses API) usually no cost: priced from the tokens
+            # (call_cost), "?" when the model's price is not known rather than a false 0
+            u = usage or {}
+            cost = call_cost(u, self.model)
+            log.info("ai: bot %s at %s: %s (confidence %s, %s tokens: %s in, %s cached, %s out; cost %s USD)", bot_id,
+                     bar_at, decision["targets"], decision["confidence"], u.get("total_tokens", "?"),
+                     u.get("prompt_tokens", "?"), (u.get("prompt_tokens_details") or {}).get("cached_tokens", "?")
+                     if isinstance(u.get("prompt_tokens_details"), dict) else "?",
+                     u.get("completion_tokens", "?"), round(cost, 5) if cost is not None else "?")
+            return {"ok": True, **decision, **({"cost_usd": round(cost, 6)} if cost is not None else {})}
         finally:
             with self.lock:
                 self.busy.discard(bot_id)

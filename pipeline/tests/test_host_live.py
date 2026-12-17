@@ -1014,6 +1014,49 @@ def test_a_grok_bot_gets_the_longer_timeframes_and_its_decision_is_marked(tmp_pa
     asyncio.run(go())
 
 
+def test_a_bar_the_gate_kept_from_grok_is_still_marked_and_decided_as_cash(tmp_path):
+    written = []
+
+    class Trader:
+        recall = None
+
+        def is_busy(self, bot):
+            return False
+
+        def forget(self, keep):
+            pass
+
+        def decide(self, bot, data, bar_at, prices, now, context):
+            return {"ok": True, "targets": {}, "confidence": None, "gated": True, "reason": "Grok'a sorulmadı"}
+
+    class Copy(FakeCopy):
+        def write_marks(self, rows):
+            written.extend(rows)
+
+    def fetch(network, sym, interval, limit):
+        step = hl.HIGHER_MS[interval]
+        return rest_rows((T0 // step) * step - step, 30, step)
+
+    async def go():
+        d = hl.Daemon(object(), copy=Copy({"bots": []}), command=None, fetch=fetch, data_dir=tmp_path, trader=Trader(),
+                      clock=lambda: (T0 + 5000) / 1000)
+        d.core.apply_plan(hl.clean_plan({"bots": [plan_bot(1, mode="ai", interval="1h", symbols=("BTCUSDT",))]}))
+        d.core.buffers[("testnet", "BTCUSDT", "1h")].merge(bars(50, start=T0 - 50 * H, step=H))
+        d.core.prices[("testnet", "BTCUSDT")] = 100.0
+        out = await d._run_ai(d.core.bots[1], T0 - H)
+        assert out["gated"]
+        assert [(r[0], r[2], json.loads(r[6]), r[7], r[8]) for r in written] == [(1, "gate", {}, "Grok'a sorulmadı", None)]
+    asyncio.run(go())
+
+
+def test_the_trader_reads_its_gates_from_the_status_folder_or_the_environment(tmp_path, monkeypatch):
+    monkeypatch.delenv("FINSENT_AI_BOT_GATES", raising=False)
+    t = hl.make_trader(object(), tmp_path)
+    assert t.gates.path == tmp_path / "status" / "ai-bot-gates.json" and t.gates.get(1) is None
+    monkeypatch.setenv("FINSENT_AI_BOT_GATES", str(tmp_path / "g.json"))
+    assert hl.make_trader(object(), tmp_path).gates.path == tmp_path / "g.json"
+
+
 def test_recall_reads_the_bots_last_decisions_oldest_first():
     from datetime import datetime as dt
 

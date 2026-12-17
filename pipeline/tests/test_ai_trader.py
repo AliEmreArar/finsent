@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -141,7 +141,7 @@ def test_a_decision_is_asked_checked_and_remembered():
     client = FakeClient()
     t = ai.AiTrader(client=client, model="grok-test", counter=ai.CallCounter(None, 5))
     out = t.decide(_bot(), _data(), "2026-12-06T10:00:00Z", {"BTCUSDT": 249.0}, NOW)
-    assert out == {"ok": True, "targets": {"BTCUSDT": 0.5}, "reason": "RSI 28", "confidence": 0.8}
+    assert out == {"ok": True, "targets": {"BTCUSDT": 0.5}, "reason": "RSI 28", "confidence": 0.8, "cost_usd": 0.001}
     assert client.chat[0]["model"] == "grok-test" and client.chat[0]["temperature"] == 0 and not client.search
     t.note(7, "2026-12-06T10:00:00Z", "traded")
     t.decide(_bot(), _data(), "2026-12-06T10:15:00Z", {}, NOW)
@@ -300,3 +300,149 @@ def test_the_peak_comes_only_from_the_bots_own_market():
     assert ai.own_1h(ctx, "BTCUSDT", "testnet") == {}
     assert ai.own_1h(ctx, "BTCUSDT", "live")["close"] == [999.0]
     assert ai.own_1h({"BTCUSDT": {"1h": {"close": [1.0]}}}, "BTCUSDT", "testnet") == {"close": [1.0]}
+
+
+# --------------------------------------------------------------------------- the quiet-bar gate
+G5_WAKE = {"wake": [[["1h.rsi14", "<", 33]], [["1h.close", ">", "1h.high_prev20", 0.99], ["bar.volume_vs_avg20", ">=", 1.1]]],
+           "every_new": "1h", "max_quiet_minutes": 240}
+CALM = [100.0 + (i % 2) for i in range(60)]                     # 1h RSI about 50, no breakout
+
+
+def _ctx(hour_closes, last_hour="2026-12-06T09:00:00Z", coins=("BTCUSDT", "ETHUSDT")):
+    """1h bars whose last closed one opened at ``last_hour``."""
+    n = len(hour_closes)
+    dates = [f"2026-12-0{1 + i // 24}T{i % 24:02d}:00:00Z" for i in range(n - 1)] + [last_hour]
+    s = {"date": dates, "open": hour_closes, "high": [c * 1.001 for c in hour_closes],
+         "low": [c * 0.999 for c in hour_closes], "close": hour_closes}
+    return {c: {"1h": s} for c in coins}
+
+
+def _quiet_data():
+    data = {"BTCUSDT": _series([10.0] * 150), "ETHUSDT": _series([10.0] * 150)}
+    for s in data.values():
+        s["volume"] = [10.0] * 150                                              # no volume spike on the bot's own bar
+    return data
+
+
+class CashClient(FakeClient):
+    def __init__(self):
+        super().__init__(answer={"targets": {"BTCUSDT": 0.0, "ETHUSDT": 0.0}, "reason": "R3, G5 yok", "confidence": 0.9})
+
+
+class Gates:
+    def __init__(self, gate):
+        self.gate = ai.clean_gate(gate)
+
+    def get(self, bot_id):
+        return self.gate
+
+
+def _flat(**kw):
+    return _bot(cash=100.0, positions={}, **kw)
+
+
+def test_the_gate_skips_only_a_flat_bot_whose_last_answer_was_cash_while_no_rule_can_fire():
+    client = CashClient()
+    t = ai.AiTrader(client=client, model="m", counter=ai.CallCounter(None, 99), gates=Gates(G5_WAKE))
+    data = _quiet_data()
+    out = t.decide(_flat(), data, "2026-12-06T10:00:00Z", {}, NOW, _ctx(CALM))
+    assert out["ok"] and not out.get("gated") and len(client.chat) == 1        # no answer yet: asked
+    out = t.decide(_flat(), data, "2026-12-06T10:15:00Z", {}, NOW, _ctx(CALM))
+    assert out == {"ok": True, "targets": {}, "confidence": None, "gated": True, "reason": out["reason"]}
+    assert "sorulmadı" in out["reason"] and len(client.chat) == 1 and t.skipped == 1
+    assert t.counter.used(7, NOW) == 1                                          # a skipped bar costs no call
+    assert t.history[7][-1]["bar_at"] == "2026-12-06T10:00:00Z"                 # nor a place among Grok's decisions
+    t.decide(_flat(), data, "2026-12-06T10:30:00Z", {}, NOW, _ctx(CALM, "2026-12-06T10:00:00Z"))
+    assert len(client.chat) == 2                                                # a newer closed 1h bar: asked
+    fall = [100.0 - i for i in range(60)]
+    t.decide(_flat(), data, "2026-12-06T10:45:00Z", {}, NOW, _ctx(fall, "2026-12-06T10:00:00Z"))
+    assert len(client.chat) == 3                                                # 1h RSI under 33: a rule is near
+    t.decide(_bot(), data, "2026-12-06T11:00:00Z", {"BTCUSDT": 10.0}, NOW, _ctx(CALM, "2026-12-06T10:00:00Z"))
+    assert len(client.chat) == 4                                                # holds a coin: always asked
+    t.decide(_flat(), data, "b1", {}, NOW, _ctx(CALM, "2026-12-06T10:00:00Z"))
+    n = len(client.chat)
+    t.decide(_flat(), data, "b2", {}, NOW + timedelta(minutes=239), _ctx(CALM, "2026-12-06T10:00:00Z"))
+    assert len(client.chat) == n
+    t.decide(_flat(), data, "b3", {}, NOW + timedelta(minutes=241), _ctx(CALM, "2026-12-06T10:00:00Z"))
+    assert len(client.chat) == n + 1                                            # quiet too long: asked
+
+
+def test_the_gate_wakes_on_the_bots_own_bar():
+    client = CashClient()
+    t = ai.AiTrader(client=client, model="m", counter=ai.CallCounter(None, 99), gates=Gates(G5_WAKE))
+    near = [90.0 + (i % 2) for i in range(59)] + [91.5]                         # the last 1h close breaks the 20-bar high
+    data = _quiet_data()
+    t.decide(_flat(), data, "a", {}, NOW, _ctx(near))
+    assert t.decide(_flat(), data, "b", {}, NOW, _ctx(near))["gated"]           # breakout but no volume: quiet
+    data["BTCUSDT"]["volume"][-1] = 30.0                                        # the bot's own bar: 3x volume
+    assert not t.decide(_flat(), data, "c", {}, NOW, _ctx(near)).get("gated") and len(client.chat) == 2
+
+
+def test_the_gate_asks_after_a_failure_a_non_cash_answer_a_news_bot_and_a_missing_figure():
+    data = _quiet_data()
+    client = FakeClient()                                                       # answers BTC 0.5: not cash
+    t = ai.AiTrader(client=client, model="m", counter=ai.CallCounter(None, 99), gates=Gates(G5_WAKE))
+    t.decide(_flat(), data, "a", {}, NOW, _ctx(CALM))
+    t.decide(_flat(), data, "b", {}, NOW, _ctx(CALM))
+    assert len(client.chat) == 2                                                # the last answer wanted a coin
+    client.answer = {"targets": {}, "reason": "nakit", "confidence": 1}
+    t.decide(_flat(), data, "c", {}, NOW, _ctx(CALM))
+    client.fail = True
+    t.decide(_flat(), data, "d", {}, NOW, _ctx(CALM, "2026-12-06T10:00:00Z"))   # a new bar: asked, and it fails
+    client.fail = False
+    t.decide(_flat(), data, "e", {}, NOW, _ctx(CALM, "2026-12-06T10:00:00Z"))
+    assert len(client.chat) == 5                                                # after a failure: asked
+    assert t.decide(_flat(), data, "f", {}, NOW, _ctx(CALM, "2026-12-06T10:00:00Z"))["gated"]
+    t.decide(_flat(news=True), data, "g", {}, NOW, _ctx(CALM, "2026-12-06T10:00:00Z"))
+    assert len(client.chat) + len(client.search) == 6                          # a news bot is always asked
+    t.decide(_flat(), data, "h", {}, NOW, _ctx(CALM, "2026-12-06T10:00:00Z", coins=("BTCUSDT",)))
+    assert len(client.chat) + len(client.search) == 7                          # ETH's 1h bars missing: asked
+    no_gate = ai.AiTrader(client=CashClient(), model="m", counter=ai.CallCounter(None, 99))
+    for b in ("a", "b", "c"):
+        assert not no_gate.decide(_flat(), data, b, {}, NOW, _ctx(CALM)).get("gated")
+
+
+def test_wake_conditions_compare_fields_numbers_and_factors_and_an_unknown_wakes():
+    gate = ai.clean_gate({"wake": [[["1h.close", ">", "1h.high_prev20", 0.99]], [["1h.rsi14", "<", 30]]]})
+    assert gate["every_new"] == "1h" and gate["max_quiet_minutes"] == 240
+    assert ai.wakes(gate, {"X": {"1h.close": 99.5, "1h.high_prev20": 100.0, "1h.rsi14": 50}}) == ["X#1"]
+    assert ai.wakes(gate, {"X": {"1h.close": 98.0, "1h.high_prev20": 100.0, "1h.rsi14": 50}}) == []
+    assert ai.wakes(gate, {"X": {"1h.close": 98.0, "1h.high_prev20": 100.0, "1h.rsi14": 29}}) == ["X#2"]
+    assert ai.wakes(gate, {"X": {"1h.close": 98.0, "1h.rsi14": 50}}) == ["X#1"]      # no 20-bar high: unknown wakes
+    for bad in (None, {}, {"wake": [[["1h.x", "=", 1]]]}, {"wake": [[]]}, {"wake": [], "every_new": "2h"},
+                {"wake": [], "max_quiet_minutes": 0}, {"wake": [[["1h.x", "<", "y", "z"]]]}):
+        assert ai.clean_gate(bad) is None
+    assert ai.clean_gate({"wake": [], "every_new": None})["every_new"] is None
+
+
+def test_gates_are_read_from_a_file_and_again_when_it_changes(tmp_path):
+    import os
+
+    path = tmp_path / "gates.json"
+    g = ai.GateConfig(path)
+    assert g.get(1) is None                                                     # no file: no gate
+    path.write_text(json.dumps({"1": G5_WAKE, "2": {"wake": "x"}, "x": G5_WAKE}))
+    assert g.get(1)["every_new"] == "1h" and g.get(2) is None and g.get(3) is None
+    path.write_text("{}")
+    os.utime(path, ns=(1, 10**18))
+    assert g.get(1) is None
+    path.write_text("not json at all")
+    assert ai.GateConfig(path).get(1) is None
+    path.unlink()
+    assert g.get(1) is None
+
+
+# --------------------------------------------------------------------------- the cost of a call
+def test_a_calls_cost_is_xais_count_or_the_tokens_at_the_models_price():
+    assert ai.call_cost({"cost_in_usd_ticks": 2_000_000_000}, "x") == pytest.approx(0.2)
+    u = {"prompt_tokens": 14000, "completion_tokens": 300, "total_tokens": 14900,
+         "prompt_tokens_details": {"cached_tokens": 4000}, "completion_tokens_details": {"reasoning_tokens": 600}}
+    # 10,000 new input at $2, 4,000 cached at $0.50, 900 out (300 + 600 reasoning) at $6, per million
+    assert ai.call_cost(u, "grok-4.7") == pytest.approx((10000 * 2 + 4000 * 0.5 + 900 * 6) / 1e6)
+    assert ai.call_cost({"prompt_tokens": 1000, "completion_tokens": 100,
+                         "completion_tokens_details": {"reasoning_tokens": 50}}, "grok-4.7") == pytest.approx((1000 * 2 + 150 * 6) / 1e6)
+    assert ai.call_cost({"prompt_tokens": 1000}, "unknown-model") is None
+    assert ai.call_cost({}, "grok-4.7") is None
+    env = {"FINSENT_AI_BOT_PRICES": json.dumps({"unknown-model": [1, 0.1, 3], "bad": [1, 2]})}
+    assert ai.call_cost({"prompt_tokens": 1_000_000, "completion_tokens": 0}, "unknown-model", env) == pytest.approx(1.0)
+    assert ai.prices_for("bad", env) is None and ai.prices_for("grok-4.7", {"FINSENT_AI_BOT_PRICES": "{"}) == (2.0, 0.5, 6.0)

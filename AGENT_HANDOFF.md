@@ -1994,3 +1994,34 @@ v2 satırları (eski günler) hâlâ okunabiliyor.
   Üretimde fiyat + `price_extra` kullanılıyor. Bloklar depoda, veri biriktikçe yeniden denenecek.
 - **Model sepeti** (`alpha.py`, §20) değişmedi. v3'ün 20 günlük hgb'si sınamada sepet fazlasını +%16,2'ye çıkardı
   (alpha +%12,4). Sepeti v3'e geçirmek ayrı bir karar; sanal portföy bağlı olduğu için yapılmadı.
+
+## 39. Grok botunun geriye dönük testi, sessiz mum geçidi, çağrı maliyeti (2026-12-18, kullanıcı isteği)
+
+- **Geriye dönük test** (`bot_backtest.py`, `bot_backtest_data.py`, `scripts/bot_backtest_lab.py`): botun yazılı kuralları
+  (R/B/G/Ç/Y) kod olarak; 5 coinin 2019-05'ten bugüne gerçek 15 dk Binance spot mumları (data.binance.vision arşivi +
+  data-api son ay; önbellek `~/finsent-dev/data/bt`). Üst zaman dilimleri aynı mumlardan; değerleri `ai_trader.trend_view`
+  ile birebir (test). Kopyanın yürütmesi: önce satış, coin başına tek alım ≤ max_order, %1 bant, sonraki mumun açılışı,
+  %0,1 ücret + %0,05 kayma, botun %15 stop'u (bot durur), günde 40 emir. Varyantlar 2020–2023'te seçildi, 2024–bugün
+  yalnız raporlandı. Canlı dönemin (12-16 15:45→) yeniden oynatması da R3'ü ve Grok'un gerekçesindeki 1h RSI'ları buldu.
+- **Sonuç:** yazıldığı haliyle strateji para kaybediyor (2020–23 −%4/yıl, 2024– −%5,4/yıl; iki dönemde de botun %15 stop'u
+  devreye giriyor; stop'suz 2020–bugün en büyük düşüş −%55). Kaybın kaynağı G5 (tepki alımı: işlem başı −%0,4) ve 1 saatlik
+  ATR'li dar stoplar (G1'lerin %44'ü Ç2 ile zararda kapanıyor). G5 kaldırılıp stoplar 4 saatlik ATR'yle ölçülünce ve
+  rejim 1d SMA50'ye bakınca (v2): 2020–23 +%25,2/yıl (Sharpe 1,77, düşüş −%11,7), 2024– +%5,8/yıl (Sharpe 0,55,
+  −%11,6) — aynı dönemde eşit ağırlıklı al-tut −%0,3/yıl (−%72), BTC al-tut +%2,6 (−%67). Rapor:
+  `~/finsent-dev/reports/bot-backtest.md`. Önerilen metin oturumun `night/strategy_v2.txt` dosyasında; botun satırı değişmedi.
+- **Sessiz mum geçidi** (`ai_trader.GateConfig`, isteğe bağlı, bot başına): `FINSENT_AI_BOT_GATES` (yoksa
+  `<data_dir>/status/ai-bot-gates.json`) `{bot id: {"wake": [[[alan, op, alan|sayı, çarpan?], ...], ...], "every_new":
+  "1h"|"4h"|"1d"|null, "max_quiet_minutes": 240}}`. Bot coin tutmuyorsa, Grok'un son gerçek yanıtı "tamamen nakit" ise,
+  seçilen zaman diliminde yeni mum kapanmamışsa, 240 dk dolmamışsa ve hiçbir coin için hiçbir "wake" grubu tutmuyorsa
+  Grok'a sorulmuyor; karar "nakit" olarak kalıyor ve mum `bot_marks`'a `kind='gate'` olarak yazılıyor (sayfanın karar
+  listesi yalnız `ai` okuyor; değer grafiği her türü okuyor). Bilinmeyen alan uyandırır; haber botu, hata ya da
+  geçersiz yanıt sonrası her zaman sorulur. Dosya değişince yeniden okunur (yeniden başlatma gerekmez). Örnekler:
+  `scripts/server/ai-bot-gates.v1.json` (bugünkü metin), `.v2.json` (v2). 2020–bugün tekrar oynatmada geçit, stratejinin
+  giriş yaptığı hiçbir mumu atlamadı (ihlal 0); son 30 günde v1 için çağrı/gün 96 → ~46, v2 + `every_new: "4h"` ile ~7.
+- **Maliyet:** model `grok-4.7` (XAI_MODEL, effort low). Fiyat (docs.x.ai, 2026-12-18): girdi $2, önbellekli girdi $0,50,
+  çıktı $6 / 1M token (200k altı). `ai_trader.call_cost`: xAI `cost_in_usd_ticks` verirse onu, yoksa token × fiyatı
+  kullanıyor; günlükte artık girdi/önbellek/çıktı tokenları ve USD yazıyor (`FINSENT_AI_BOT_PRICES` ile fiyat eklenebilir).
+  Çağrı başı ~14,4k token ≈ $0,03 → 96 çağrı/gün ≈ $2,8–3,6/gün.
+- **Bulgular (değiştirilmedi):** Grok 12-16'da G4 ile Y4'ü çelişki sayıp uygun G5 girişlerini atladı (v2 metninde G4
+  açıklandı). Üst zaman dilimleri saat başında bir mum geç geliyor (`higher_stale` 5 sn payı, çağrı ~3 sn'de); testte
+  etkisi yok. max_order 2.500 tek emirle sınırlı; hedef daha büyükse kalan alınmıyor (host aynı hedefi tekrar göndermiyor).

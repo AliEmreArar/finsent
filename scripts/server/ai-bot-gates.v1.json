@@ -1,0 +1,9 @@
+{"1": {"wake": [
+  [["1d.close", ">", "1d.sma200", 0.98], ["1h.ema20", ">", "1h.ema50", 0.998], ["1h.close", ">", "1h.high_prev20", 0.995], ["bar.volume_vs_avg20", ">=", 1.0]],
+  [["4h.ema20", ">", "4h.ema50", 0.995], ["1h.ema20", ">", "1h.ema50", 0.998], ["1h.close", ">", "1h.high_prev20", 0.995], ["bar.volume_vs_avg20", ">=", 1.0]],
+  [["1d.close", ">", "1d.sma200", 0.98], ["1h.ema20", ">", "1h.ema50", 0.998], ["bar.close", ">", "1h.high_prev20", 0.995], ["bar.volume_vs_avg20", ">=", 1.0]],
+  [["4h.ema20", ">", "4h.ema50", 0.995], ["1h.ema20", ">", "1h.ema50", 0.998], ["bar.close", ">", "1h.high_prev20", 0.995], ["bar.volume_vs_avg20", ">=", 1.0]],
+  [["1d.close", ">", "1d.sma200", 0.98], ["4h.ema20", ">", "4h.ema50", 0.995], ["1h.close", ">", "1h.ema50", 0.995], ["bar.rsi14", "<", 35]],
+  [["1h.rsi14", "<", 33]]
+ ],
+ "every_new": "1h", "max_quiet_minutes": 240}}
