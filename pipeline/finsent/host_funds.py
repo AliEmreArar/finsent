@@ -12,8 +12,10 @@ funds-reports   Tuesday to Saturday 00:30, when the day before is over and KAP i
                 the days not listed yet (one request a day, only inside a month's filing
                 window), the reports not stored yet at KAP's pace, OCR for the files that are
                 pictures of pages, the period end's custody snapshot of the held stocks, then
-                the report months from ``funds.HOST_FROM`` on, fund by fund. Fetching stops when
-                its time is up; what is left is fetched the next night.
+                the report months from ``funds.HOST_FROM`` on, fund by fund, and last the lot
+                restatement (``adj``) of any older month a later bonus issue or split changed
+                (``funds.restate_serving``: that one column, never the month's rows). Fetching
+                stops when its time is up; what is left is fetched the next night.
 
 Neither leaves a data version: a job that wrote says so (``host.mark_pending``) and the next of
 evening / morning / daily-world leaves one for everything that waited.
@@ -194,6 +196,17 @@ def reports(settings: Settings, now: datetime) -> dict:
     except Exception as exc:  # noqa: BLE001 - the local store is the source of truth; the next run loads it
         log.exception("fund reports: the serving load failed")
         out |= {"ok": False, "serving_error": _error(exc)}
+    # 5. the older months' lot restatement, after a bonus issue or split since they were loaded
+    try:
+        restate = funds.restate_serving(settings)
+        if restate.get("updated"):
+            out["restated"] = restate["updated"]
+            host.mark_pending(settings, "funds-reports")
+        if restate.get("left"):
+            out["restate_left"] = len(restate["left"])
+    except Exception as exc:  # noqa: BLE001 - comparisons across a bonus issue stay off until the next run
+        log.exception("fund reports: restating the older months' lots failed")
+        out |= {"ok": False, "restate_error": _error(exc)}
     try:
         out |= month_facts(settings)
     except Exception as exc:  # noqa: BLE001 - facts for the status line only

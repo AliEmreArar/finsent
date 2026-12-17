@@ -366,13 +366,19 @@ def test_a_month_whose_file_reads_no_more_is_taken_out_of_the_serving_tables(tmp
 def test_the_command_line_load_owes_a_data_version_when_it_wrote(monkeypatch):
     from finsent import cli
 
-    marks, wrote_now = [], {"wrote": True}
-    monkeypatch.setattr(funds, "load_months", lambda settings, since: dict(wrote_now))
+    marks, wrote_now, dry = [], {"wrote": True}, []
+    monkeypatch.setattr(funds, "load_months", lambda settings, since, dry_run=False: dry.append(dry_run) or dict(wrote_now, wrote=wrote_now["wrote"] and not dry_run))
     monkeypatch.setattr(host, "mark_pending", lambda settings, reason: marks.append(reason))
     cli.main(["funds-load", "--months"])
+    cli.main(["funds-load", "--months", "--dry-run"])         # a dry run writes nothing and owes nothing
     wrote_now["wrote"] = False
     cli.main(["funds-load", "--months"])
-    assert marks == ["funds-load"]
+    assert marks == ["funds-load"] and dry == [False, True, False]
+    restated = {"updated": 2}
+    monkeypatch.setattr(funds, "restate_serving", lambda settings, dry_run=False: dry.append(dry_run) or dict(restated, updated=0 if dry_run else 2))
+    cli.main(["funds-restate", "--dry-run"])
+    cli.main(["funds-restate"])
+    assert marks == ["funds-load", "funds-restate"] and dry[-2:] == [True, False]
 
 
 # --------------------------------------------------------------------------- fetching, custody, the job
@@ -489,3 +495,50 @@ def test_the_time_limit_pauses_the_fetch_without_failing_the_job(tmp_path, db, m
     out = host_funds.reports(here, datetime(2026, 12, 16, 0, 30))
     assert out["ok"] and (out["to_fetch"], out["fetched"], out["left"], out["paused"]) == (1, 0, 1, "the time limit") and kap.asked == []
     assert out["pending"] == 1                                  # the store's month: one report listed and not fetched yet
+
+
+# --------------------------------------------------------------------------- a report read from the wrong columns
+def prices(monkeypatch, units):
+    """Closes equal to the sample report's unit values on every session, and some traded value."""
+    def wide(settings, start, end):
+        days = pd.bdate_range(start, end)
+        close = pd.DataFrame({sym: [u] * len(days) for sym, u in units.items()}, index=days)
+        return {"close": close, "volume_try": close * 1e6}
+    monkeypatch.setattr(alpha, "load_wide", wide)
+
+
+def test_a_report_read_from_the_wrong_columns_is_withheld_and_its_serving_rows_withdrawn(tmp_path, db, monkeypatch):
+    here = two_machines(tmp_path, db)
+    prices(monkeypatch, {"AAAAA": 100.0, "BBBBB": 5.0, "CCC": 40.0})
+    conn = funds.connect(here)
+    # AB2: every value a percentage (a few liras for hundreds of thousands of lots), as a stray "%" left them
+    conn.execute("UPDATE holding SET value = pct_total / 100 WHERE code = 'AB2' AND kind = 'tr'")
+    conn.execute("UPDATE holding SET value = 0.27 WHERE code = 'AB1' AND symbol = 'CCC'")       # AB1: one such line
+    conn.commit()
+    conn.close()
+    data = funds.look_through(here)
+    assert data["status"]["misread"] == ["AB2 2026-11"] and data["status"]["by_code"]["AB2"] == "unread"
+    assert set(data["reports"]["code"]) == {"AB1"} and set(data["holdings"]["code"]) == {"AB1"}
+    assert set(data["holdings"].loc[data["holdings"]["kind"] == "tr", "symbol"]) == {"AAAAA", "BBBBB"}     # AB1 keeps its report, not the line
+    # a dry run says so and writes nothing
+    out = funds.load_months(here, dry_run=True)
+    assert out["dry_run"] and out["would"]["withdrawn"] == {"2026-11": ["AB2"]} and not wrote(db)
+    out = funds.load_months(here)
+    assert out["withdrawn"] == {"2026-11": ["AB2"]} and out["wrote"]
+    assert db.rows("SELECT COUNT(*) FROM fund_holdings WHERE code = 'AB2' AND period = '2026-11'") == [(0,)]
+    assert db.rows("SELECT period, report_status FROM funds WHERE code = 'AB2'") == [(None, "unread")]       # as drop_unread leaves a fund
+
+
+def test_the_serving_restatement_writes_only_adj_and_a_dry_run_nothing(tmp_path, db, monkeypatch):
+    here = two_machines(tmp_path, db)
+    events = pd.DataFrame([("BBBBB", "2026-11-27", "2026-12-01", 2.0)], columns=["symbol", "ex_date", "step", "ratio"])
+    monkeypatch.setattr(funds, "known_events", lambda settings: events)
+    before = db.rows("SELECT code, period, symbol, adj FROM fund_holdings WHERE symbol = 'BBBBB' ORDER BY 1, 2")
+    out = funds.restate_serving(here, dry_run=True)
+    assert out["to_update"] == ["AB1 2026-10 BBBBB -> 2", "AB2 2026-10 BBBBB -> 2"] and out["updated"] == 0 and not wrote(db)
+    out = funds.restate_serving(here)
+    assert out["updated"] == 2 and all(s.lstrip().upper().startswith("UPDATE FUND_HOLDINGS SET ADJ") for s in wrote(db))
+    after = db.rows("SELECT code, period, symbol, adj FROM fund_holdings WHERE symbol = 'BBBBB' ORDER BY 1, 2")
+    assert [r[3] for r in after] == [2.0 if r[1] == "2026-10" else r[3] for r in before]
+    db.statements.clear()
+    assert funds.restate_serving(here)["updated"] == 0 and not wrote(db)

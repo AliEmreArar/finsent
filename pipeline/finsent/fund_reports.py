@@ -306,6 +306,7 @@ def _strip_code(name: str, code: str) -> str:
 def _issuer(tokens: list[str]) -> str:
     """An issuer's name from its tokens. Overlapping print turns some names into single letters
     ("YA A T T IR A I M G A"): such a name says nothing and is dropped."""
+    tokens = [t for t in tokens if t != "%"]           # a percent sign is a column's, never part of a name
     short = sum(1 for t in tokens if len(t.strip(".")) <= 2)
     return "" if len(tokens) >= 4 and short > 0.6 * len(tokens) else " ".join(tokens)
 
@@ -374,7 +375,7 @@ def parse_report(text: str, code: str | None = None, period: str | None = None, 
     used only where the file itself does not say (see the module docstring). ``tickers`` are the BIST symbols the caller knows and ``isins``
     the ticker of each ISIN it has seen in other reports: a report read from pictures is held to
     the first and helped by the second where a ticker did not come out of the picture."""
-    lines = [ln.strip() for ln in unicodedata.normalize("NFC", text).translate(_GLYPHS).splitlines() if ln.strip()]
+    lines = [_percent_signs(ln.strip()) for ln in unicodedata.normalize("NFC", text).translate(_GLYPHS).splitlines() if ln.strip()]
     if len(lines) < 10:
         raise ValueError("empty report")
     folded = [fold(ln) for ln in lines]
@@ -407,6 +408,18 @@ def parse_report(text: str, code: str | None = None, period: str | None = None, 
             return done(_picture_layout(hints, lines[max(0, k - 4):k], lines[k:]))
         break
     raise ValueError(f"not a known report layout; first line: {lines[0][:40]!r}")
+
+
+_LOOSE_PERCENT = re.compile(r"(?<=\d)\s+%(?=\s|$)")
+
+
+def _percent_signs(line: str) -> str:
+    """"0,29 % 0,27 %" -> "0,29% 0,27%". One company's software began in November 2026 to print a
+    blank before every percent sign; every row reader takes a percentage to be one token with its
+    sign, so the stray "%" shifted the columns: a fund's last percentage was read as the value of
+    its holding (a few liras for millions) and the leading "0,00 %" ran into the issuer's name.
+    Only a sign standing alone after a number is joined to it: "-%10.02" and "%1.31" are left be."""
+    return _LOOSE_PERCENT.sub("%", line)
 
 
 def _dated(out: dict, hints: dict) -> dict:
