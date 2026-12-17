@@ -25,7 +25,7 @@ def upto(days: list[date], day: date) -> list[date]:
 
 BIST = hw.Daily("session", time(18, 50), time(21, 30), runs=hw.MON_FRI)
 TAKAS = hw.Daily("session", time(8, 45), time(12, 0), lag=1, runs=hw.TUE_SAT)
-US = hw.Daily("weekday", time(3, 20), time(6, 0), lag=1, slack=1)
+US = next(r for k, *_, r in hw.SETS if k == "us")
 
 
 def test_a_day_is_due_when_its_job_starts():
@@ -66,10 +66,24 @@ def test_a_set_that_comes_the_morning_after():
 
 
 def test_a_source_whose_holidays_are_unknown_gets_a_day_of_slack():
+    metals = next(r for k, *_, r in hw.SETS if k == "metals")
     days = upto(WEEKDAYS, TUE2)
-    assert hw.daily_state(FRI, at(TUE2, 14, 0), days, US) == (hw.WAITING, MON2)           # New York may have been closed on Monday
-    assert hw.daily_state(THU, at(TUE2, 14, 0), days, US) == (hw.LATE, MON2)
-    assert hw.daily_state(MON2, at(TUE2, 14, 0), days, US) == (hw.OK, MON2)
+    assert hw.daily_state(FRI, at(TUE2, 14, 0), days, metals) == (hw.WAITING, MON2)       # the exchange may have been closed on Monday
+    assert hw.daily_state(THU, at(TUE2, 14, 0), days, metals) == (hw.LATE, MON2)
+    assert hw.daily_state(MON2, at(TUE2, 14, 0), days, metals) == (hw.OK, MON2)
+
+
+def test_a_missed_new_york_session_is_late_the_next_morning():
+    """16 Dec 2026 was skipped by the US daily run; with a day of slack (New York's holidays were
+    not known here) the status page said "waiting" all of the 17th."""
+    from finsent import world
+    assert US.days == "nyse" and US.slack == 0
+    every = [date(2026, 12, 1) + timedelta(days=n) for n in range(30)]
+    nyse = [d for d in every if world.us_session(d)]
+    assert hw.daily_state(date(2026, 12, 15), at(date(2026, 12, 17), 7, 0), upto(nyse, date(2026, 12, 17)), US) == (hw.LATE, date(2026, 12, 16))
+    assert hw.daily_state(date(2026, 12, 15), at(date(2026, 12, 17), 4, 0), upto(nyse, date(2026, 12, 17)), US) == (hw.WAITING, date(2026, 12, 16))
+    # Christmas is New York's holiday: on the 26th (03:20 brings the 25th's day, which was none) the 24th is current
+    assert hw.daily_state(date(2026, 12, 24), at(date(2026, 12, 26), 7, 0), upto(nyse, date(2026, 12, 26)), US) == (hw.OK, date(2026, 12, 24))
 
 
 def test_quotes_are_current_while_their_market_trades():
@@ -96,6 +110,19 @@ def test_fund_reports_follow_the_month():
     assert hw.month_state(None, date(2026, 12, 3)) == (hw.LATE, "2026-11")
 
 
+def test_a_weekly_run_that_rightly_skipped_a_young_study_is_not_late():
+    """The study made by hand on Saturday 6 Dec afternoon was skipped by the next Saturday's run
+    (134 hours old): its date alone made the weekly set "late" from the 15th on."""
+    now = at(date(2026, 12, 16), 12, 0)
+    calendars = {"every": upto(EVERY, FRI), "weekday": upto(WEEKDAYS, FRI), "session": upto(WEEKDAYS, FRI), "nyse": upto(WEEKDAYS, FRI)}
+    facts = {"weekly": datetime(2026, 12, 6, 14, 44)}
+    weekly = lambda jobs: {s["key"]: s for s in hw.data_sets(facts, jobs, calendars, now, "cloud")}["weekly"]  # noqa: E731
+    assert weekly({})["state"] == hw.LATE
+    ran = {"research-weekly": {"job": "research-weekly", "start": "2026-12-13 04:30:01", "result": "ok"}}
+    assert weekly(ran)["state"] == hw.OK and weekly(ran)["newest"] == "2026-12-06 14:44"           # the newest is still the study's own date
+    assert weekly({"research-weekly": ran["research-weekly"] | {"result": "failed"}})["state"] == hw.LATE
+
+
 def test_a_weekly_study_and_the_followers():
     week = timedelta(days=7, hours=12)
     assert hw.age_state(at(SAT, 4, 40), at(FRI + timedelta(days=7), 12, 0), week, timedelta(days=1)) == hw.OK
@@ -113,7 +140,7 @@ def test_a_weekly_study_and_the_followers():
 
 def test_every_data_set_gets_a_turkish_row_with_a_state():
     now = at(FRI, 23, 5)
-    calendars = {"every": upto(EVERY, FRI), "weekday": upto(WEEKDAYS, FRI), "session": upto(WEEKDAYS, FRI)}
+    calendars = {"every": upto(EVERY, FRI), "weekday": upto(WEEKDAYS, FRI), "session": upto(WEEKDAYS, FRI), "nyse": upto(WEEKDAYS, FRI)}
     facts = {"bist": FRI, "us": THU, "crypto": THU, "metals": THU, "patterns": FRI, "takas": THU, "akd": THU, "social": FRI, "brief": FRI,
              "trending": FRI, "forecasts": FRI, "basket": "2026-12-04", "gold": THU, "kap": at(FRI, 21, 58), "fund_returns": FRI,
              "fund_reports": "2026-11", "weekly": at(MON - timedelta(days=2), 4, 41), "live_bist": at(FRI, 18, 46), "live_crypto": at(FRI, 23, 0),

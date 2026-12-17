@@ -52,7 +52,11 @@ os.environ.setdefault("OMP_NUM_THREADS", "8")
 KEEP_DAYS = 30                 # forecasts made longer ago than this before the newest one are removed (every reader takes the newest)
 BARS_BY = clock(18, 30)        # after this hour a session's bars should be in the local stores (daily-bist starts at 18:50)
 LOOK_BACK = 15                 # days back in which the newest stored session is looked for (a long holiday)
-TOPICS_FRESH_HOURS = 6 * 24    # the KAP topic study is redone once it is older than this (weekly)
+# The KAP topic study is redone by every weekly run unless it is younger than this: the skip is
+# only for a second run soon after a fresh study. It was six days, and a study made by hand on a
+# Saturday afternoon was 134 hours old at the next Saturday's 04:30 run: skipped, then two weeks
+# old and "late" on the status page for days.
+TOPICS_FRESH_HOURS = 2 * 24
 GOLD_STUDY_LATE = 10           # the weekly job redoes the gold study itself when the gold job left it this many days behind
 PROBES = 5                     # how many of the day's most traded stocks are asked for, to learn whether the day has its forecasts
 

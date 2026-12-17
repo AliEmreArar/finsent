@@ -495,7 +495,10 @@ async function pageMarket(v) {
   const drawHero = (first = false) => {
     if (idx.length < 2) return;
     const last = idxLive ? idxLive.price : Number(idx.at(-1).v);
-    const ch = idxLive ? Live.change(idxLive) : last / Number(idx.at(-2).v) - 1;
+    // the live row is of a later day than the last daily close (Live.of), so that close is the session
+    // before: measured from it, the change is the one the line below draws (the source's own previous
+    // close of BIST 100 has been a session or two old)
+    const ch = last / Number(idx.at(idxLive ? -1 : -2).v) - 1;
     const val = $('#idx-val');
     if (first) countUp(val, last, 2); else { val._count = (val._count || 0) + 1; val.textContent = num(last, 2); }
     const b = live ? live.breadth : (m.breadth || {});

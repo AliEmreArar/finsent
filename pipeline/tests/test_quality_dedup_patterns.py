@@ -66,3 +66,25 @@ def test_event_returns_after_close_moves_to_next_day(market_df):
     days = sorted(market_df["trade_date"].unique())
     assert ev.loc[0, "event_date"] == days[days.index(d) + 1]
     assert pd.notna(ev.loc[0, "car_1d"])
+
+
+def test_no_patterns_are_found_on_a_jump_no_split_explains():
+    """PKART 27 Nov 2026: a 1:13 bonus issue the prices were not adjusted for gave rsi_oversold,
+    bollinger_breakout_down and macd_bearish_cross, shown as strong signals."""
+    import numpy as np
+    import pandas as pd
+    from finsent.market import compute_indicators
+
+    days = pd.bdate_range("2026-01-01", periods=260).date
+    rng = np.random.default_rng(3)
+    close = 80 * np.cumprod(1 + rng.normal(0, 0.01, len(days)))
+    close[-20:] /= 13.19                                                  # the unadjusted ex-day, 20 sessions back
+    df = pd.DataFrame({"symbol": "KKK", "trade_date": days, "close": close, "open": close, "high": close * 1.01, "low": close * 0.99,
+                       "volume_try": 1e6, "open_is_estimated": False})
+    out = patterns.detect_patterns(compute_indicators(df))
+    after = out[pd.to_datetime(out["trade_date"]).dt.date >= days[-20]]
+    assert not after["category"].isin(["momentum", "trend"]).any()       # their windows still straddle the jump
+    assert not (pd.to_datetime(out["trade_date"]).dt.date == days[-20]).any()     # nothing at all on the day itself
+    assert len(out[pd.to_datetime(out["trade_date"]).dt.date < days[-20]])          # the days before it are as they were
+    adjusted = df.assign(close=80 * np.cumprod(1 + rng.normal(0, 0.01, len(days))))
+    assert patterns._after_jumps(adjusted, out).equals(out.reset_index(drop=True))  # no jump: nothing is taken out

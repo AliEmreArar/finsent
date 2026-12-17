@@ -84,6 +84,14 @@ def _add_estimated_open(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def _adjusted(settings: Settings, df: pd.DataFrame, symbols: list[str] | None) -> pd.DataFrame:
+    """The stores' rows on the scale of today's shares: the prices of the days before a recorded
+    split or bonus issue divided by its factor (``adjustments``; the stores keep each day's own)."""
+    from . import adjustments
+
+    return adjustments.apply(df, adjustments.load(settings.market_updates_path, symbols))
+
+
 def load_from_sqlite(settings: Settings, start: date, end: date,
                      symbols: list[str] | None = None) -> pd.DataFrame:
     # Pull a short look-back so the first requested day still gets an estimated open.
@@ -100,6 +108,7 @@ def load_from_sqlite(settings: Settings, start: date, end: date,
         df = _read_sql(sql, conn, params)
     df = df.rename(columns=_SQLITE_COLUMN_MAP)
     df["trade_date"] = pd.to_datetime(df["trade_date"]).dt.date
+    df = _adjusted(settings, df, symbols)
     df = _add_estimated_open(df)
     df["source"] = "sqlite"
     df = df[(df["trade_date"] >= start) & (df["trade_date"] <= end)]
@@ -123,6 +132,7 @@ def load_from_updates(settings: Settings, start: date, end: date,
         df = _read_sql(sql, conn, params)
     df = df.rename(columns=_SQLITE_COLUMN_MAP)
     df["trade_date"] = pd.to_datetime(df["trade_date"]).dt.date
+    df = _adjusted(settings, df, symbols)
     df["open_is_estimated"] = False
     df["source"] = "yahoo"
     log.info("yahoo update rows %s..%s: %d", start, end, len(df))
@@ -155,7 +165,7 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     def per_symbol(g: pd.DataFrame) -> pd.DataFrame:
         g = g.sort_values("trade_date").copy()
         close = g["close"]
-        g["pct_change"] = close.pct_change()
+        g["pct_change"] = close.pct_change(fill_method=None)       # a missing close is no base: never the last one before it
         delta = close.diff()
         gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
         loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()

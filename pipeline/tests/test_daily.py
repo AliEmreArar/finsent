@@ -13,8 +13,12 @@ from datetime import date, datetime, timedelta, timezone
 import pandas as pd
 import pytest
 
-from finsent import daily, instruments, market_refresh, world
+from finsent import adjustments, daily, instruments, market_refresh, world
+from finsent import mysql_sink
 from finsent.config import get_settings
+from finsent.market import load_auto
+
+from .serving import Serving
 
 
 def utc(text: str) -> datetime:
@@ -292,13 +296,216 @@ def test_a_market_whose_last_finished_day_is_stored_is_not_asked_about_again(tmp
     assert daily.nothing_new(s, "crypto", utc("2026-12-05 23:00")) is True         # the 5th (UTC) is not over: the 4th is the last finished day
     assert daily.nothing_new(s, "crypto", utc("2026-12-06 00:10")) is False        # now it is
 
-    index = lambda days: Http({"^GSPC": chart(days, "2026-12-07", zone="America/New_York", offset=-18000, at="14:30", period=("14:30", "21:00"))})  # noqa: E731
-    weekend = index([("2026-12-03", 7000.0), ("2026-12-04", 7100.0)])
-    assert daily.nothing_new(s, "us", utc("2026-12-06 09:00"), weekend) is True and weekend.calls == ["^GSPC"]     # one request, not five hundred
-    monday = [("2026-12-04", 7100.0), ("2026-12-07", 7150.0)]
-    assert daily.nothing_new(s, "us", utc("2026-12-07 22:00"), index(monday)) is False                            # a session has closed since
-    assert daily.nothing_new(s, "us", utc("2026-12-07 20:00"), index(monday)) is True                             # it is still open: nothing finished
+    # New York by the exchange's calendar, no request at all: the store's last day is Friday the 4th
+    assert daily.nothing_new(s, "us", utc("2026-12-06 09:00")) is True                                  # the weekend
+    assert daily.nothing_new(s, "us", utc("2026-12-07 20:00")) is True                                  # Monday's session is still open
+    assert daily.nothing_new(s, "us", utc("2026-12-07 21:20")) is True                                  # 16:20 in New York: not settled yet
+    assert daily.nothing_new(s, "us", utc("2026-12-08 00:20")) is False                                 # the 03:20 run: Monday has closed
 
     with world.connect(s) as conn:                                                 # a run that was stopped: three symbols have the 5th
         conn.executemany("INSERT INTO bar (market, symbol, date, close) VALUES ('crypto', ?, '2026-12-05', 1.0)", [(f"C{i}USDT",) for i in range(3)])
     assert daily.nothing_new(s, "crypto", utc("2026-12-06 12:00")) is False        # the newest day is not whole: the update runs
+
+
+def test_a_us_day_is_not_skipped_because_the_index_bar_lacks_its_close(tmp_path):
+    """17 Dec 2026: the store's last day was the 15th, Yahoo's ^GSPC bar of the 16th had no close
+    yet, and the one-request probe read that as "nothing new": the 16th was skipped without a word.
+    The calendar needs no answer from the source."""
+    s = replace(get_settings(), world_db_path=str(tmp_path / "world.db"))
+    with world.connect(s) as conn:
+        conn.executemany("INSERT INTO bar (market, symbol, date, close) VALUES ('us', ?, ?, 1.0)",
+                         [(f"U{i}", d) for i in range(10) for d in ("2026-12-14", "2026-12-15")])
+    assert daily.nothing_new(s, "us", utc("2026-12-17 00:20")) is False             # Wednesday the 16th has closed
+    assert daily.nothing_new(s, "us", utc("2026-12-16 00:20")) is True              # on the 16th at 03:20 the 15th is the newest
+
+
+def test_new_yorks_calendar_knows_the_exchanges_holidays():
+    assert sorted(world.us_holidays(2026)) == [date(2026, 1, 1), date(2026, 1, 19), date(2026, 2, 16), date(2026, 4, 3), date(2026, 5, 25),
+                                              date(2026, 6, 19), date(2026, 7, 3), date(2026, 9, 7), date(2026, 11, 26), date(2026, 12, 25)]
+    assert date(2027, 12, 31) not in world.us_holidays(2027) and date(2028, 1, 1) not in world.us_holidays(2028)   # New Year on a Saturday is not moved back
+    assert date(2027, 12, 24) in world.us_holidays(2027) and date(2027, 7, 5) in world.us_holidays(2027)          # Christmas on a Saturday: the Friday
+    assert world.last_us_session(utc("2026-11-27 12:00")) == date(2026, 11, 25)     # Thanksgiving is no session, Friday's is open
+    assert world.last_us_session(utc("2026-12-28 03:00")) == date(2026, 12, 24)     # Christmas, then the weekend
+    assert world.last_us_session(utc("2026-04-04 00:20")) == date(2026, 4, 2)       # Good Friday
+
+
+# --------------------------------------------------------------------------- splits, bonus issues, filler bars
+def bars_chart(days: list[tuple], today: str) -> dict:
+    """A daily chart answer with volumes: days are (date, close, volume). A day without volume is a
+    filler bar (no range), unless its volume is None: a real bar whose volume the source lacks."""
+    out = chart([(d, c) for d, c, _ in days], today)
+    q = out["chart"]["result"][0]["indicators"]["quote"][0]
+    q["volume"] = [v or 0 for _, _, v in days]
+    for i, (_, c, v) in enumerate(days):
+        if v == 0:
+            q["open"][i] = q["high"][i] = q["low"][i] = c
+    return out
+
+
+@pytest.fixture
+def full(tmp_path):
+    """A history with every column, ending on Friday 20 Nov 2026: 30 sessions of KKK at 82 and of FFF at 109.10."""
+    history = tmp_path / "bist_model_ready.db"
+    days = [d for d in (date(2026, 10, 1) + timedelta(days=n) for n in range(51)) if d.weekday() < 5][-30:]
+    with sqlite3.connect(history) as conn:
+        market_refresh._ensure_table(conn)
+        conn.executemany('INSERT INTO model_data (symbol, date, close, volume_try, "BIST", usd_kur_price) VALUES (?, ?, ?, ?, 9000, 40)',
+                         [(s, d.isoformat(), c, 1e6) for s, c in (("KKK", 82.0), ("FFF", 109.10)) for d in days])
+    s = replace(get_settings(), market_sqlite_path=str(history), market_updates_path=str(tmp_path / "bist_updates.db"),
+                takas_db_path=str(tmp_path / "takas.db"))
+    return s, [d.isoformat() for d in days]
+
+
+def store_rows(settings, symbol: str) -> dict:
+    with sqlite3.connect(settings.market_updates_path) as conn:
+        return {d: (c, p) for d, c, p in conn.execute("SELECT date, close, pct_change FROM model_data WHERE symbol = ? ORDER BY date", (symbol,))}
+
+
+def world_charts(stocks: dict, today: str) -> Http:
+    rate = chart([("2026-11-23", 50.0), ("2026-11-24", 50.0)], today, zone="Europe/London", offset=0, at="00:00", period=("00:00", "23:59"))
+    index = bars_chart([("2026-11-20", 9000.0, 1), ("2026-11-23", 9100.0, 1), ("2026-11-24", 9200.0, 1)], today)
+    return Http({f"{s}.IS": bars_chart(d, today) for s, d in stocks.items()} | {"XU100.IS": index, "USDTRY=X": rate})
+
+
+def test_a_filler_bar_is_neither_stored_nor_the_base_of_the_next_change(full):
+    """DUNYH: Yahoo filled weeks of a code it had lost with 109.10 at volume 0, and every new day's
+    change was measured from it (-87 % to -89 % daily, the top of the losers' list for two weeks)."""
+    settings, hist = full
+    filler = [(d, 109.10, 0) for d in hist[-5:]] + [("2026-11-23", 109.10, 0)]
+    http = world_charts({"FFF": filler + [("2026-11-24", 110.0, 5000)],
+                         "KKK": [(d, 82.0, 100) for d in hist[-5:]] + [("2026-11-23", 84.0, None), ("2026-11-24", 83.0, 100)]}, "2026-11-24")
+    market_refresh.refresh(settings, end=date(2026, 11, 24), http=http, now=utc("2026-11-24 16:00"))
+    got = store_rows(settings, "FFF")
+    assert list(got) == ["2026-11-24"]                                             # the filler day is not a session of FFF
+    assert got["2026-11-24"][1] == pytest.approx(110.0 / 109.10 - 1)               # from the last traded close in the store
+    assert store_rows(settings, "KKK")["2026-11-23"][0] == 84.0                    # a bar with a range but no volume (SASA) is a session
+
+
+def test_a_split_yahoo_has_adjusted_for_is_recorded_and_the_old_prices_read_on_the_new_scale(full):
+    """ONCSM, BUCIM: Yahoo's series was split-adjusted, the store's older days were not; the
+    new day's change came from Yahoo's series, the chart from the store's: -92 % on the page."""
+    settings, hist = full
+    http = world_charts({"KKK": [(d, 41.0, 200) for d in hist] + [("2026-11-23", 41.0, 200), ("2026-11-24", 41.82, 200)],
+                         "FFF": [(d, 109.10, 10) for d in hist] + [("2026-11-23", 109.10, 10), ("2026-11-24", 109.10, 10)]}, "2026-11-24")
+    out = market_refresh.refresh(settings, end=date(2026, 11, 24), http=http, now=utc("2026-11-24 16:00"))
+    assert out["rows"] == 4
+    adj = adjustments.load(settings.market_updates_path)
+    assert adj[["symbol", "ex_date", "source"]].values.tolist() == [["KKK", date(2026, 11, 23), "yahoo"]]
+    assert adj["factor"].iloc[0] == pytest.approx(2.0)
+    got = store_rows(settings, "KKK")
+    assert got["2026-11-23"][0] == 41.0 and got["2026-11-23"][1] == pytest.approx(0.0)        # the ex-day: 82 then, 41 on today's scale
+    assert got["2026-11-24"][1] == pytest.approx(0.02)
+    read = load_auto(settings, date(2026, 11, 19), date(2026, 11, 24), ["KKK"]).set_index("trade_date")["close"]
+    assert read[date(2026, 11, 20)] == pytest.approx(41.0) and read[date(2026, 11, 24)] == pytest.approx(41.82)
+    assert adjustments.pending(settings.market_updates_path) == {"KKK": date(2026, 11, 23)}          # the serving rows are due
+
+    # the serving database gets KKK's whole history written over, and its patterns from the ex_date found again
+    cols = ", ".join(f"{c}" for c in mysql_sink.MARKET_COLS)
+    db = Serving(f"CREATE TABLE market_daily ({cols}, PRIMARY KEY (symbol, trade_date));"
+                 "CREATE TABLE patterns (symbol, trade_date, pattern, category, direction, strength, detail, PRIMARY KEY (symbol, trade_date, pattern));")
+    db.db.executemany("INSERT INTO market_daily (symbol, trade_date, close, source) VALUES (?, ?, 82.0, 'sqlite')", [("KKK", d) for d in hist])
+    db.db.executemany("INSERT INTO patterns (symbol, trade_date, pattern) VALUES (?, '2026-11-23', 'rsi_oversold')", [("KKK",), ("FFF",)])
+    out = daily.rewrite_adjusted(settings, db, date(2026, 11, 24))
+    assert out["symbols"] == ["KKK"] and out["left"] == 0
+    assert db.rows("SELECT close FROM market_daily WHERE symbol = 'KKK' AND trade_date = ?", (hist[-1],)) == [(41.0,)]
+    assert db.rows("SELECT symbol FROM patterns WHERE pattern = 'rsi_oversold'") == [("FFF",)]     # KKK's is gone, another symbol's stays
+    assert db.rows("SELECT COUNT(*) FROM patterns WHERE symbol = 'KKK'") == [(out["patterns"],)]
+    assert adjustments.pending(settings.market_updates_path) == {} and daily.rewrite_adjusted(settings, db, date(2026, 11, 24)) == {}
+    # the next day nothing more is found: the store, read on today's scale, and Yahoo agree
+    again = world_charts({"KKK": [(d, 41.0, 200) for d in hist] + [("2026-11-23", 41.0, 200), ("2026-11-24", 41.82, 200), ("2026-11-25", 42.0, 200)],
+                          "FFF": [(d, 109.10, 10) for d in hist] + [("2026-11-23", 109.10, 10), ("2026-11-24", 109.10, 10), ("2026-11-25", 109.10, 10)]}, "2026-11-25")
+    market_refresh.refresh(settings, end=date(2026, 11, 25), http=again, now=utc("2026-11-25 16:00"))
+    assert len(adjustments.load(settings.market_updates_path)) == 1
+
+
+def test_a_bonus_issue_yahoo_has_not_adjusted_for_waits_for_the_custody_data(full):
+    """PKART: 82.00, then 5.83 with Yahoo's history left as it was: a -93 % day. The custody
+    totals show the 13.19-fold share count a few days later; until then the change is empty."""
+    settings, hist = full
+    stocks = lambda extra: {"KKK": [(d, 82.0, 200) for d in hist] + extra, "FFF": [(d, 109.10, 10) for d in hist] + [(e[0], 109.10, 10) for e in extra]}  # noqa: E731
+    market_refresh.refresh(settings, end=date(2026, 11, 23), http=world_charts(stocks([("2026-11-23", 5.83, 9000)]), "2026-11-23"), now=utc("2026-11-23 16:00"))
+    assert store_rows(settings, "KKK")["2026-11-23"] == (5.83, None)               # no -93 % day
+    assert [j[:2] for j in adjustments.open_jumps(settings.market_updates_path, date(2026, 11, 23))] == [("KKK", date(2026, 11, 23))]
+
+    with sqlite3.connect(settings.takas_db_path) as conn:                         # the custody data catches up two days later
+        conn.execute("CREATE TABLE snapshot (symbol TEXT, date TEXT, price REAL, total REAL, lots REAL, holders INTEGER, fetched_at TEXT)")
+        conn.executemany("INSERT INTO snapshot VALUES ('KKK', ?, 0, ?, ?, 1, '')", [("2026-11-19", 11048496.5, 0), ("2026-11-20", 11048496.5, 0),
+                                                                                  ("2026-11-23", 11048496.5, 0), ("2026-11-25", 145694453.88, 0)])
+    market_refresh.refresh(settings, end=date(2026, 11, 25), http=world_charts(stocks([("2026-11-23", 5.83, 9000), ("2026-11-24", 5.90, 9000), ("2026-11-25", 5.85, 9000)]), "2026-11-25"),
+                           now=utc("2026-11-25 16:00"))
+    adj = adjustments.load(settings.market_updates_path)
+    assert adj[["symbol", "ex_date", "source"]].values.tolist() == [["KKK", date(2026, 11, 23), "takas"]]
+    got = store_rows(settings, "KKK")
+    assert got["2026-11-23"][1] == pytest.approx(5.83 * 145694453.88 / 11048496.5 / 82.0 - 1)     # the day's own move, stored again
+    assert got["2026-11-24"][1] == pytest.approx(5.90 / 5.83 - 1)
+    assert adjustments.open_jumps(settings.market_updates_path, date(2026, 11, 25)) == []
+
+
+def test_a_step_in_the_ratio_of_closes_is_a_split_and_a_single_odd_close_is_not():
+    d = [date(2026, 12, 1) + timedelta(days=n) for n in range(10)]
+    assert adjustments.yahoo_breaks([(x, 13.0) for x in d[:7]] + [(x, 1.0) for x in d[7:9]], d[9]) == [(d[7], 13.0)]   # ONCSM: adjusted on a stored day
+    assert adjustments.yahoo_breaks([(x, 2.0) for x in d[:9]], d[9]) == [(d[9], 2.0)]                                    # adjusted on the new day
+    assert adjustments.yahoo_breaks([(x, 1.0) for x in d[:8]] + [(d[8], 1.04)], d[9]) == []                              # a corrected close
+    assert adjustments.yahoo_breaks([(x, 1.0) for x in d[:4]] + [(d[4], 1.3)] + [(x, 1.0) for x in d[5:9]], d[9]) == []
+    assert adjustments.yahoo_breaks([(x, 1.005) for x in d[:9]], d[9]) == []                                             # rounding
+    assert adjustments.yahoo_breaks([], d[9]) == []
+    assert adjustments.takas_factor([(d[0], 100.0), (d[4], 200.0)], d[2], 0.52) == pytest.approx(2.0)
+    assert adjustments.takas_factor([(d[0], 100.0), (d[4], 100.0)], d[2], 0.52) is None                                 # the lots did not change (yet)
+    assert adjustments.takas_factor([(d[0], 100.0), (d[4], 200.0)], d[2], 0.2) is None                                  # and do not explain the move
+
+
+def test_indicators_that_still_reach_over_an_unexplained_jump_are_left_empty():
+    """DUNYH after a year of filler bars: 114.80, then 14.36; its RSI stayed near 21 and its SMA 50 near 100 for weeks."""
+    import numpy as np
+    from finsent.market import compute_indicators
+    days = [date(2026, 1, 1) + timedelta(days=n) for n in range(300)]
+    close = np.r_[np.linspace(100, 115, 240), np.linspace(14.4, 12.0, 60)]
+    out, jumps = market_refresh._blank_after_jumps(compute_indicators(pd.DataFrame({"symbol": "DDD", "trade_date": days, "close": close})))
+    assert [(s, d) for s, d, _ in jumps] == [("DDD", days[240])] and jumps[0][2] == pytest.approx(14.4 / 115)
+    row = lambda n: out.iloc[n]  # noqa: E731
+    assert np.isnan(row(240)["pct_change"]) and row(241)["pct_change"] == pytest.approx(close[241] / close[240] - 1)
+    assert np.isnan(row(259)["rsi_14"]) and np.isnan(row(270)["sma_50"]) and not np.isnan(row(265)["bb_mid"])
+    assert np.isnan(row(299)["sma_200"]) and not np.isnan(row(239)["sma_200"])        # before the jump nothing changes
+    calm = compute_indicators(pd.DataFrame({"symbol": "C", "trade_date": days, "close": np.linspace(10, 12, 300)}))
+    assert market_refresh._blank_after_jumps(calm)[1] == []
+
+
+def test_the_one_off_repair_reads_only_until_asked_and_then_mends_both_sides(full, monkeypatch):
+    from finsent import bist_repair
+    settings, hist = full
+    new = ["2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26"]
+    with sqlite3.connect(settings.market_updates_path) as conn:
+        market_refresh._ensure_table(conn)
+        rows = [("KKK", d, c, c, c * 1.01, c * 0.99, 100.0, 1e6, -0.93 if d == new[0] else 0.0) for d, c in zip(new, (5.83, 5.90, 5.85, 5.80))]
+        rows += [("FFF", d, 109.10, 109.10, 109.10, 109.10, 0.0, 0.0, 0.0) for d in new[:3]] + [("FFF", new[3], 14.36, 14.36, 14.5, 14.2, 9e3, 1e5, -0.87)]
+        conn.executemany("INSERT INTO model_data (symbol, date, close, open, high, low, volume, volume_try, pct_change) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    with sqlite3.connect(settings.takas_db_path) as conn:
+        conn.execute("CREATE TABLE snapshot (symbol TEXT, date TEXT, price REAL, total REAL, lots REAL, holders INTEGER, fetched_at TEXT)")
+        conn.executemany("INSERT INTO snapshot VALUES ('KKK', ?, 0, ?, 0, 1, '')", [(new[0], 11048496.5), (new[2], 145694453.88)])
+    yahoo = Http({"KKK.IS": bars_chart([(d, 82.0, 100) for d in hist] + [(d, c, 100) for d, c in zip(new, (5.83, 5.90, 5.85, 5.80))], "2026-11-27"),
+                  "FFF.IS": bars_chart([(d, 109.10, 100) for d in hist] + [(d, 109.10, 0) for d in new], "2026-11-27")})
+    monkeypatch.setattr(world, "Http", lambda *a, **k: yahoo)
+    cols = ", ".join(mysql_sink.MARKET_COLS)
+    db = Serving(f"CREATE TABLE market_daily ({cols}, PRIMARY KEY (symbol, trade_date));"
+                 "CREATE TABLE patterns (symbol, trade_date, pattern, category, direction, strength, detail, PRIMARY KEY (symbol, trade_date, pattern));")
+    db.db.executemany("INSERT INTO market_daily (symbol, trade_date, close, volume_try, source) VALUES ('FFF', ?, 109.10, 0, 'yahoo')", [(d,) for d in new[:3]])
+    db.db.execute("INSERT INTO patterns (symbol, trade_date, pattern) VALUES ('KKK', '2026-11-23', 'rsi_oversold')")
+    monkeypatch.setattr(mysql_sink, "connect", db.connect)
+
+    dry = bist_repair.run(settings, None, [], apply=False)
+    assert dry["actions"] == [["KKK", "2026-11-23", pytest.approx(13.1868, abs=1e-4), "takas"]]
+    assert dry["unexplained"] == [["FFF", "2026-11-26", pytest.approx(round(14.36 / 109.10, 4))]] and dry["fillers"] == {"FFF": 3}
+    assert dry["serving_now"] == {"filler_rows": 3, "patterns_after": 1}
+    assert adjustments.load(settings.market_updates_path).empty and len(store_rows(settings, "FFF")) == 4          # nothing was written
+    assert not [s for s in db.statements if s.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))]
+
+    out = bist_repair.run(settings, None, [], apply=True)
+    assert out["local"] == {"actions": 1, "fillers_removed": 3, "rows_recomputed": 5}
+    assert list(store_rows(settings, "FFF")) == ["2026-11-26"] and store_rows(settings, "FFF")["2026-11-26"][1] is None
+    assert store_rows(settings, "KKK")["2026-11-23"][1] == pytest.approx(5.83 * 13.1868 / 82.0 - 1, abs=1e-4)
+    assert db.rows("SELECT COUNT(*) FROM market_daily WHERE symbol = 'FFF' AND volume_try = 0") == [(0,)]
+    assert db.rows("SELECT close FROM market_daily WHERE symbol = 'KKK' AND trade_date = ?", (hist[-1],))[0][0] == pytest.approx(82.0 / 13.1868, abs=1e-4)
+    assert db.rows("SELECT COUNT(*) FROM patterns WHERE pattern = 'rsi_oversold'") == [(0,)]
+    assert adjustments.pending(settings.market_updates_path) == {}
+    again = bist_repair.run(settings, None, [], apply=False)                      # a second run finds nothing more to do
+    assert again["actions"] == [] and again["fillers"] == {} and [u[0] for u in again["unexplained"]] == ["FFF"]

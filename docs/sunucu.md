@@ -167,6 +167,22 @@ Bilmen gerekenler:
 - **Alınamayan hisse.** Bir hissenin fiyat isteği başarısız olursa o hisse borç olarak kaydedilir
   (`bist_updates.db`, `owed` tablosu) ve sonraki koşuda o günden itibaren yeniden sorulur.
   `daily-bist` o gün "HATA" yazar ve notunda "N hisse alınamadı, yeniden sorulacak" der.
+- **Bölünme ve bedelsiz (BIST).** Depolar her günün kendi fiyatını tutar; bölünme ve bedelsizler
+  `bist_updates.db`'nin `adjustment` tablosuna yazılır ve okurken önceki günlerin fiyatı (SMA,
+  Bollinger, MACD ile birlikte) o kata bölünür. `daily-bist` bunu iki yoldan bulur: Yahoo
+  geçmişi düzelttiyse depodaki günlerle karşılaştırarak; düzeltmediyse günün ±%25'i aşan
+  hareketini takas deposundaki toplam lot artışıyla açıklayarak (takas birkaç gün geç gelir, o
+  zamana kadar günün değişimi boş kalır ve sıçramanın uzandığı göstergeler yazılmaz). Yeni
+  bulunan hissenin bütün geçmişi aynı koşuda veritabanına yeniden yazılır, formasyonları o
+  günden itibaren yeniden bulunur (koşu başına en çok 20 hisse). İşlemsiz ve aralıksız dolgu
+  çubukları (Yahoo'nun kaybettiği kodlarda donmuş fiyat, hacim 0) saklanmaz. Bu kurallardan önce
+  yazılmış satırlar için bir kerelik onarım: `python -m finsent.bist_repair` (önce kuru koşu,
+  sonra `--apply`).
+- **ABD günü takvimle.** `daily-world` ABD'yi New York borsasının takviminden (tatiller dahil)
+  bilir: depodaki son gün biten son seanstan eskiyse güncelleme çalışır. Önceden endeksin tek
+  çubuğuna bakılıyordu; kapanışı henüz dolmamış bir çubuk "yeni seans yok" sayılıp gün sessizce
+  atlanıyordu (16 Aralık 2026). Veri tazeliğinde ABD artık ertesi sabah 06:00'da kaçan günü
+  "gecikmiş" gösterir.
 - **Aynı iş iki kez başlamaz; aynı kaynağa iki iş birden gitmez.** İş başına bir kilit, kaynak
   başına (Yahoo, Binance, KAP, takas servisi) ortak bir kilit vardır. Her işin bir süre sınırı
   vardır (canlı fiyatlar 2–5 dakika, `kap-now` 14 dakika, `daily-bist` 30 dakika, `daily-world`

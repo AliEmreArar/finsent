@@ -34,7 +34,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import cloud, host, mysql_sink
+from . import cloud, host, mysql_sink, world
 from .config import Settings
 
 log = logging.getLogger(__name__)
@@ -53,7 +53,7 @@ ISTANBUL = ZoneInfo("Europe/Istanbul")      # the host's clock, and the app's
 @dataclass(frozen=True)
 class Daily:
     """A data set that gains one day at a time. ``days``: which days have data (session = Borsa
-    İstanbul sessions, weekday, every). The job that brings day d runs on the first of ``runs``
+    İstanbul sessions, nyse = New York's, weekday, every). The job that brings day d runs on the first of ``runs``
     (weekdays, Monday 0) that is ``lag`` days after d or later, at ``start``; by ``late`` the same
     day it should be done, second try included. ``slack``: days that may be missing before the set
     is called late (a holiday at a source whose calendar this host does not know)."""
@@ -171,7 +171,7 @@ EVENING = Daily("session", time(19, 10), time(23, 0), runs=MON_FRI)
 SETS: tuple[tuple[str, str, str, str, str, Daily | None], ...] = (
     ("bist", "Fiyatlar", "BIST günlük fiyatlar", "daily-bist", "iş günleri 18:50'den sonra", Daily("session", time(18, 50), time(21, 30), runs=MON_FRI)),
     ("live_bist", "Fiyatlar", "BIST anlık fiyat (15 dk gecikmeli)", "live-bist", "seans boyunca 15 dakikada bir", None),
-    ("us", "Fiyatlar", "ABD günlük fiyatlar", "daily-world", "her gün 03:20'de, önceki günün verisi", Daily("weekday", time(3, 20), time(6, 0), lag=1, slack=1)),
+    ("us", "Fiyatlar", "ABD günlük fiyatlar", "daily-world", "her gün 03:20'de, önceki günün verisi", Daily("nyse", time(3, 20), time(6, 0), lag=1)),
     ("live_us", "Fiyatlar", "ABD anlık fiyat", "live-us", "New York seansı boyunca 15 dakikada bir", None),
     ("crypto", "Fiyatlar", "Kripto günlük fiyatlar", "daily-world", "her gün 03:20'de, önceki günün verisi", Daily("every", time(3, 20), time(6, 0), lag=1)),
     ("live_crypto", "Fiyatlar", "Kripto anlık fiyat", "live-crypto", "15 dakikada bir", None),
@@ -253,7 +253,12 @@ def data_sets(facts: dict, jobs: dict[str, dict], calendars: dict[str, list[date
                 continue                       # at home the copy is not driven by this host
             state, newest = follow_state(facts.get("basket_signal"), facts.get("followed"), now)
         elif key == "weekly":
-            state = age_state(_when(newest), now, timedelta(days=7, hours=12), timedelta(days=1))
+            # the study's own date, or the weekly job's last good run if that is newer: a run that
+            # rightly skipped a study made by hand a few days before has done the week's work
+            run = jobs.get("research-weekly") or {}
+            looked = _when(run.get("start")) if run.get("result") == "ok" else None
+            made = _when(newest)
+            state = age_state(max((t for t in (made, looked) if t is not None), default=None), now, timedelta(days=7, hours=12), timedelta(days=1))
         elif key == "financials":
             # reports come in filing windows, so the newest period says little about this host: what must be
             # regular is the evening look (a run that asked nothing is a good run)
@@ -305,7 +310,9 @@ def calendars(settings: Settings, now: datetime, conn=None, back: int = CALENDAR
             known = host.calendar_day(d)
         if known:
             sessions.append(d)
-    return {"every": every, "weekday": weekdays, "session": sessions}
+    # New York's sessions by the exchange's calendar: with them a missed US day is late the next
+    # morning (the weekday list needed a day of slack for New York's holidays, and so hid one)
+    return {"every": every, "weekday": weekdays, "session": sessions, "nyse": [d for d in weekdays if world.us_session(d)]}
 
 
 def read_facts(conn) -> dict:

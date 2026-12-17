@@ -165,3 +165,72 @@ def test_symbols_are_asked_twenty_at_a_time_and_a_slow_down_answer_ends_the_aski
     down = Http([RuntimeError("no route")] * 3 + [spark("S60.IS", "2026-12-07", [1.0], 1.0)])
     quotes, stats = live.fetch_spark(down, [f"S{i:02d}.IS" for i in range(80)])
     assert quotes == {} and stats["failed_calls"] == 3 and "stopped" in stats and len(down.calls) == 3
+
+
+def test_a_pair_whose_last_trade_is_hours_old_is_not_a_live_quote():
+    """PNUTUSDT: halted on Binance, still in the 24-hour ticker with its frozen -58 %, written
+    over every 15 minutes with a fresh fetched_at, so the week-old rule never removed it."""
+    from finsent.live import STALE_S
+    now = ts("2026-12-18 01:45")
+    tickers = [ticker("BTCUSDT", "105.0", "100.0", close_ms=now * 1000), ticker("PNUTUSDT", "0.0082", "0.0195", close_ms=ts("2026-12-16 15:00") * 1000),
+               ticker("SLOWUSDT", "1.0", "1.0", close_ms=(now - STALE_S + 60) * 1000)]
+    rows, info = live.crypto_rows(tickers, {"BTCUSDT", "PNUTUSDT", "SLOWUSDT"}, now)
+    assert [r["symbol"] for r in rows] == ["BTCUSDT", "SLOWUSDT"] and info["n"] == 2
+
+
+class Cursor:
+    def __init__(self, log):
+        self.log = log
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, args=()):
+        self.log.append((sql, args))
+
+    def executemany(self, sql, rows):
+        self.log.append((sql, list(rows)))
+
+    def fetchone(self):
+        return ('{}',)
+
+
+class Conn:
+    def __init__(self):
+        self.log = []
+
+    def cursor(self):
+        return Cursor(self.log)
+
+    def commit(self):
+        pass
+
+
+def test_a_crypto_run_removes_every_pair_it_did_not_write_and_the_others_keep_a_week():
+    now = ts("2026-12-18 01:45")
+    row = {"symbol": "BTCUSDT", "market": "crypto", "price": 1.0, "prev_close": 1.0, "change_pct": 0.0, "day_high": 1.0, "day_low": 1.0,
+           "volume": 1.0, "bar_time": live.istanbul(now), "fetched_at": live.istanbul(now)}
+    for market, keep in (("crypto", live.istanbul(now)), ("bist", live.istanbul(now) - live.timedelta(days=live.KEEP_DAYS))):
+        conn = Conn()
+        live.write(conn, market, [row | {"market": market}], {"n": 1}, now)
+        deletes = [args for sql, args in conn.log if sql.startswith("DELETE")]
+        assert deletes == [(market, keep)], market
+
+
+def test_bist_100s_previous_close_is_the_stored_close_of_the_session_before():
+    """17 Dec 2026: Yahoo's previous close of XU100.IS was the 14th's (10888.30), so the day's
+    +1.72 % from the 16th's 10707.80 read +0.03 % in the hero and the tiles."""
+    from datetime import date
+    stale = spark("XU100.IS", "2026-12-17", [10850.0, 10891.46], 10888.30)
+    quotes = live.parse_spark(stale)
+    q = {"XU100": quotes["XU100.IS"]}
+    rows, _ = live.instrument_rows(q, ts("2026-12-17 15:30"), {"XU100": 10707.80})
+    assert rows[0]["prev_close"] == 10707.80 and rows[0]["change_pct"] == pytest.approx(1.7149, abs=1e-3)
+    assert live.instrument_rows(q, ts("2026-12-17 15:30"))[0][0]["change_pct"] == pytest.approx(0.029, abs=1e-3)      # without it: the source's
+    day = date(2026, 12, 16)
+    assert live.pick_prev("XU100", 10888.30, (day, 10707.80), day) == 10707.80
+    assert live.pick_prev("XU100", 10888.30, (date(2026, 12, 15), 10896.60), day) == 10888.30       # the stored day is behind: the source's
+    assert live.pick_prev("XU100", 10888.30, None, day) == 10888.30 and live.pick_prev("XU100", None, (day, 10707.80), None) is None

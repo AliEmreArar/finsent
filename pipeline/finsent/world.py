@@ -136,6 +136,66 @@ def _zone(name: str | None):
     return _ZONES[name]
 
 
+# --------------------------------------------------------------------------- New York's calendar
+US_CLOSE_SETTLED = (16, 30)       # New York time: the regular session ends at 16:00, the day's bar is at the source well before this
+
+
+def _easter(year: int) -> date:
+    """Easter Sunday (the Gregorian computus): Good Friday is two days before it."""
+    a, b, c = year % 19, year // 100, year % 100
+    d, e = divmod(b, 4)
+    g = (8 * b + 13) // 25
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    l = (32 + 2 * e + 2 * i - h - k) % 7       # noqa: E741 - the algorithm's own name
+    m = (a + 11 * h + 22 * l) // 451
+    month, day = divmod(h + l - 7 * m + 114, 31)
+    return date(year, month, day + 1)
+
+
+def _nth(year: int, month: int, weekday: int, n: int) -> date:
+    """The n-th given weekday of a month (n = -1: the last one)."""
+    if n > 0:
+        first = date(year, month, 1)
+        return first + timedelta(days=(weekday - first.weekday()) % 7 + 7 * (n - 1))
+    last = (date(year, month + 1, 1) if month < 12 else date(year + 1, 1, 1)) - timedelta(days=1)
+    return last - timedelta(days=(last.weekday() - weekday) % 7)
+
+
+def us_holidays(year: int) -> set[date]:
+    """The New York Stock Exchange's full-day holidays of a year, by the exchange's own rules: a
+    fixed holiday on a Saturday is taken on the Friday before, on a Sunday on the Monday after
+    (except New Year's Day on a Saturday, which is not moved into the old year). Closings for an
+    event (a national day of mourning) are not in any rule: such a day costs one needless update."""
+    def observed(d: date, back: bool = True) -> date | None:
+        if d.weekday() == 5:
+            return d - timedelta(days=1) if back else None
+        return d + timedelta(days=1) if d.weekday() == 6 else d
+
+    days = {observed(date(year, 1, 1), back=False), _nth(year, 1, 0, 3), _nth(year, 2, 0, 3), _easter(year) - timedelta(days=2),
+            _nth(year, 5, 0, -1), observed(date(year, 7, 4)), _nth(year, 9, 0, 1), _nth(year, 11, 3, 4), observed(date(year, 12, 25))}
+    if year >= 2022:
+        days.add(observed(date(year, 6, 19)))
+    return {d for d in days if d is not None}
+
+
+def us_session(d: date) -> bool:
+    """Whether New York trades on a day (weekends and the exchange's holidays do not)."""
+    return d.weekday() < 5 and d not in us_holidays(d.year)
+
+
+def last_us_session(now: datetime) -> date:
+    """The newest New York session that has ended by ``now`` (aware): today's once it is half past
+    four there, else the session day before."""
+    from zoneinfo import ZoneInfo
+
+    ny = now.astimezone(ZoneInfo("America/New_York"))
+    d = ny.date() if (ny.hour, ny.minute) >= US_CLOSE_SETTLED else ny.date() - timedelta(days=1)
+    while not us_session(d):
+        d -= timedelta(days=1)
+    return d
+
+
 class RateLimited(RuntimeError):
     """The source said to slow down (HTTP 418 / 429). The run stops; the request is not retried."""
 

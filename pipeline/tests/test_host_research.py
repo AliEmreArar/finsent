@@ -367,3 +367,19 @@ def test_the_dispatcher_knows_the_three_jobs():
     assert host.MODULE_JOBS["gold"] == ("host_research", "gold")
     for name in ("nightly", "weekly", "gold"):
         assert list(inspect.signature(getattr(hr, name)).parameters)[:2] == ["settings", "now"]
+
+
+def test_a_study_made_by_hand_days_before_the_weekly_run_is_redone(monkeypatch):
+    """Made on Saturday 6 Dec at 14:44, it was 134 hours old at the next Saturday's 04:30 run and
+    skipped (the rule was six days): two weeks old by the run after."""
+    monkeypatch.setattr(kt, "stored", lambda conn: {"n_events": 85_041, "prices": kt.PRICES, "age_hours": 134})
+    monkeypatch.setattr(kt, "run", lambda s: {"rows": 87})
+
+    @contextmanager
+    def connect(settings):
+        yield object()
+
+    monkeypatch.setattr(mysql_sink, "connect", connect)
+    assert hr._topics(None) == {"wrote": True, "rows": 87}
+    monkeypatch.setattr(kt, "stored", lambda conn: {"n_events": 85_041, "prices": kt.PRICES, "age_hours": 5})
+    assert "skipped" in hr._topics(None)                                                  # a second run the same day still skips it

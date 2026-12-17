@@ -104,7 +104,34 @@ def detect_symbol(g: pd.DataFrame) -> pd.DataFrame:
                          ["volume_ratio"]))
 
     frames = [f for f in out if not f.empty]
-    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=PATTERN_COLUMNS)
+    if not frames:
+        return pd.DataFrame(columns=PATTERN_COLUMNS)
+    return _after_jumps(g, pd.concat(frames, ignore_index=True))
+
+
+# A close this far from the one before is not a session's move at Borsa İstanbul (the limit is
+# ±10 %): a split or bonus issue whose factor is not known yet (adjustments.py). The windows of
+# the indicators that straddle it measure the jump, not the market: a category's patterns are not
+# emitted until its longest window has passed it (sessions).
+JUMP = 0.25
+AFTER_JUMP = {"candlestick": 2, "volume": 1, "volatility": 20, "momentum": 35, "trend": 200}
+
+
+def _after_jumps(g: pd.DataFrame, found: pd.DataFrame) -> pd.DataFrame:
+    """``found`` without the patterns of the sessions an unexplained jump still reaches (``AFTER_JUMP``)."""
+    c = g["close"].to_numpy(dtype="float64")
+    with np.errstate(divide="ignore", invalid="ignore"):
+        move = np.abs(c[1:] / c[:-1] - 1)
+    jumps = np.flatnonzero(np.nan_to_num(move, nan=0.0) > JUMP) + 1
+    if not len(jumps):
+        return found
+    pos = np.arange(len(g))
+    k = np.searchsorted(jumps, pos, side="right") - 1
+    since = np.where(k >= 0, pos - jumps[np.clip(k, 0, None)], np.iinfo(np.int64).max)
+    by_day = dict(zip(g["trade_date"].tolist(), since))
+    days = found["trade_date"].map(by_day).to_numpy(dtype="float64")
+    spans = found["category"].map(AFTER_JUMP).fillna(0).to_numpy(dtype="float64")
+    return found[~(days < spans)].reset_index(drop=True)
 
 
 def detect_patterns(df: pd.DataFrame, only_from=None) -> pd.DataFrame:

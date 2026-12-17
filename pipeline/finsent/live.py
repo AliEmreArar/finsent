@@ -70,6 +70,14 @@ US_YAHOO = {"BRKB": "BRK-B", "BFB": "BF-B"}  # backend/src/Markets.php: class le
 UNIVERSE_DAYS = 10                # a symbol with a daily bar this recently is asked about
 FRESH_S = 45 * 60                 # instruments trade at different hours: "open" = a bar this fresh
 KEEP_DAYS = 7                     # a row nothing has written for this long (a delisted symbol) is removed
+# A crypto pair whose last trade is older than this is not trading (halted, delisted): Binance's
+# ticker still lists such a pair, with its last 24 hours frozen (PNUTUSDT: -58 % for days).
+STALE_S = 2 * 3600
+# Instruments whose previous close is taken from the serving database's daily bars instead of the
+# source's: Yahoo's previous close of BIST 100 can be a session or two old (17 Dec 2026: the 14th's,
+# so the day's +1.7 % read +0.03 %). Only where the bar's day is the exchange's own calendar day.
+DB_PREV = {"XU100": "Europe/Istanbul"}
+PREV_GAP = 0.005                  # a source's previous close this far from the stored one is logged
 COLS = ["symbol", "market", "price", "prev_close", "change_pct", "day_high", "day_low", "volume", "bar_time", "fetched_at"]
 DDL = f"""CREATE TABLE IF NOT EXISTS {TABLE} (
     symbol     VARCHAR(12)    NOT NULL PRIMARY KEY,
@@ -185,11 +193,12 @@ def gram(ounce: dict, rate: dict) -> dict:
             "start": None, "end": None, "points": []}
 
 
-def instrument_rows(quotes: dict[str, dict], now: float) -> tuple[list[dict], dict]:
+def instrument_rows(quotes: dict[str, dict], now: float, prev: dict[str, float] | None = None) -> tuple[list[dict], dict]:
     """The rows of the instruments from the quotes of the sourced ones ({symbol: quote}); the gram
     prices are derived. Every instrument keeps its own time: they trade at different hours, so
-    none is left out for being older than another. Pure."""
-    quotes = dict(quotes)
+    none is left out for being older than another. ``prev``: previous closes that replace the
+    source's ({symbol: close}, ``stored_prev``). Pure."""
+    quotes = {s: (q | {"prev_close": prev[s]} if prev and s in prev else q) for s, q in quotes.items()}
     for sym, spec in INSTRUMENTS.items():
         if "derived" in spec:
             oz, fx = spec["derived"]
@@ -209,7 +218,8 @@ def instrument_rows(quotes: dict[str, dict], now: float) -> tuple[list[dict], di
 def crypto_rows(tickers: list, pairs: set[str], now: float) -> tuple[list[dict], dict]:
     """The rows of the pairs the app carries from Binance's 24-hour ticker (every pair of the
     exchange). All numbers are of the last 24 hours: ``prev_close`` the price 24 hours before.
-    A pair without a trade in that time is left out. Pure."""
+    A pair without a trade in that time, or whose last trade is older than ``STALE_S`` (the
+    exchange keeps a halted pair's frozen numbers in the ticker), is left out. Pure."""
     fetched = istanbul(now)
     rows, newest = [], 0
     for t in tickers or []:
@@ -220,7 +230,7 @@ def crypto_rows(tickers: list, pairs: set[str], now: float) -> tuple[list[dict],
             high, low, value, at = float(t["highPrice"]), float(t["lowPrice"]), float(t["quoteVolume"]), int(t["closeTime"]) / 1000.0
         except (KeyError, TypeError, ValueError):
             continue
-        if price <= 0 or not int(t.get("count") or 0):
+        if price <= 0 or not int(t.get("count") or 0) or now - at > STALE_S:
             continue
         newest = max(newest, at)
         rows.append({"symbol": t["symbol"], "market": "crypto", "price": price, "prev_close": before or None,
@@ -231,6 +241,41 @@ def crypto_rows(tickers: list, pairs: set[str], now: float) -> tuple[list[dict],
     rows.sort(key=lambda r: r["symbol"])
     return rows, {"as_of": str(istanbul(newest)), "day": str(datetime.fromtimestamp(newest, timezone.utc).date()),
                   "session": "open", "delay_min": DELAY_MIN["crypto"], "n": len(rows)}
+
+
+def pick_prev(symbol: str, source: float | None, stored: tuple[date, float] | None, last_session: date | None) -> float | None:
+    """The previous close to measure a day's change from: the stored daily close when it is of the
+    newest session before the quote's day (``last_session``, from the stocks' daily rows), else the
+    source's (a stored day that is behind would be worse than the source). Pure."""
+    if not stored or not stored[1] or last_session is None or stored[0] < last_session:
+        return source
+    if source and abs(source / stored[1] - 1) > PREV_GAP:
+        log.info("live: %s previous close %.4f at the source, %.4f stored for %s: the stored one is used", symbol, source, stored[1], stored[0])
+    return stored[1]
+
+
+def stored_prev(conn, quotes: dict[str, dict]) -> dict[str, float]:
+    """{symbol: previous close} for the ``DB_PREV`` instruments among ``quotes``, from
+    ``market_daily``: each a short range of the (symbol, trade_date) key, the stocks' newest
+    session before that day a range of the (source, trade_date) index per BIST source."""
+    out: dict[str, float] = {}
+    with conn.cursor() as cur:
+        for sym, zone in DB_PREV.items():
+            q = quotes.get(sym)
+            if not q:
+                continue
+            day = local_day(q["ts"], zone)
+            cur.execute("SELECT trade_date, close FROM market_daily WHERE symbol = %s AND trade_date < %s ORDER BY trade_date DESC LIMIT 1", (sym, day))
+            row = cur.fetchone()
+            sessions = []
+            for source in world.bist_sources(conn):
+                cur.execute("SELECT MAX(trade_date) FROM market_daily WHERE source = %s AND trade_date < %s", (source, day))
+                sessions += [r[0] for r in cur.fetchall() if r[0] is not None]
+            stored = (row[0], float(row[1])) if row and row[1] is not None else None
+            picked = pick_prev(sym, q.get("prev_close"), stored, max(sessions) if sessions else None)
+            if picked is not None:
+                out[sym] = picked
+    return out
 
 
 def yahoo_codes(market: str, symbols: list[str]) -> dict[str, str]:
@@ -284,11 +329,13 @@ def universe(conn, market: str) -> list[str]:
 
 def write(conn, market: str, rows: list[dict], info: dict, now: float) -> int:
     """One transaction: the market's rows written over, rows nothing has written for a week
-    removed, and the market's entry of ``app_settings.live_prices`` (the other markets' entries
+    removed (crypto: every pair this run did not write, since the ticker answers for every pair at
+    once: a pair missing from it, or left out as stale, is not trading), and the market's entry of ``app_settings.live_prices`` (the other markets' entries
     are kept: the row is locked while it is read and written, two markets may run side by side)."""
     n = mysql_sink.upsert(conn, TABLE, pd.DataFrame(rows, columns=COLS), COLS)
     with conn.cursor() as cur:
-        cur.execute(f"DELETE FROM `{TABLE}` WHERE market = %s AND fetched_at < %s", (market, istanbul(now) - timedelta(days=KEEP_DAYS)))
+        keep = istanbul(now) if market == "crypto" else istanbul(now) - timedelta(days=KEEP_DAYS)
+        cur.execute(f"DELETE FROM `{TABLE}` WHERE market = %s AND fetched_at < %s", (market, keep))
         cur.execute("INSERT IGNORE INTO app_settings (k, v) VALUES (%s, '{}')", (SETTINGS_KEY,))
         cur.execute("SELECT v FROM app_settings WHERE k = %s FOR UPDATE", (SETTINGS_KEY,))
         row = cur.fetchone()
@@ -344,7 +391,14 @@ def fetch(conn, market: str, yahoo: world.Http, binance: world.Http, now: float 
     if market == "instrument":
         codes = {spec["yahoo"]: sym for sym, spec in INSTRUMENTS.items() if "yahoo" in spec}
         quotes, stats = fetch_spark(yahoo, list(codes))
-        rows, info = instrument_rows({codes[c]: q for c, q in quotes.items() if c in codes}, now)
+        mine = {codes[c]: q for c, q in quotes.items() if c in codes}
+        try:
+            prev = stored_prev(conn, mine)
+        except Exception as exc:  # noqa: BLE001 - the source's previous close is still there
+            mysql_sink.quiet_rollback(conn)
+            log.warning("live: stored previous closes were not read: %s", str(exc)[:160])
+            prev = {}
+        rows, info = instrument_rows(mine, now, prev)
         return rows, info | stats | {"asked": len(codes)}
     symbols = universe(conn, market)
     if not symbols:

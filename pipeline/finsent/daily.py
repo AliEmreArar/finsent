@@ -21,7 +21,10 @@ bist        the local stores stay the source of truth for a day's row and its in
             lacks, or holds fewer rows of than the stores do, is written to it. So a day another
             writer's month-sized push removed comes back with the next run. A symbol whose
             request failed is asked again by the next run from the day it lacks, and the run
-            that could not fetch it is not "ok" (``failed`` in its answer).
+            that could not fetch it is not "ok" (``failed`` in its answer). A symbol for which
+            the refresh recorded a split or bonus issue (``adjustments``) gets its whole history
+            written over, on today's scale, and its patterns from the ex-date found again
+            (``rewrite_adjusted``).
 instrument  ``instruments.refresh``: new days and a short tail; a new instrument's whole history.
 crypto, us  ``world.update_*`` into the local store, then ``world.load_serving_db`` in its
             add-only form.
@@ -38,7 +41,7 @@ import logging
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 
-from . import market, market_refresh, mysql_sink, world
+from . import adjustments, market, market_refresh, mysql_sink, patterns, world
 from .config import Settings, get_settings
 from .dedup import dedup_market
 
@@ -50,6 +53,8 @@ HEAL_DAYS = 45                    # how far back a day the serving database lack
 FULL_DAY = 0.5                    # a local day with at least this share of a typical day's rows is a whole session
 KAP_DAYS = 30                     # codes seen in disclosures this recently may be new listings
 WHOLE_DAY = 0.9                   # crypto / US: a newest local day with this share of the day before's rows is whole
+REWRITE_SYMBOLS = 20              # BIST symbols whose whole history is written again in one run, after a split (a few thousand rows each)
+PATTERN_DAYS = 400                # calendar days of bars before an ex_date that the patterns after it are detected on
 
 
 # --------------------------------------------------------------------------- pure pieces (tested)
@@ -101,6 +106,43 @@ def kap_codes(conn, today: date) -> set[str]:
         return {str(r[0]) for r in cur.fetchall()}
 
 
+def rewrite_symbols(settings: Settings, conn, since: dict[str, date], today: date) -> dict:
+    """Symbols whose stored rows changed after they were written to the serving database (a split
+    or a bonus issue recorded, a repair): every row of their history written over the old one, on
+    today's scale, and their patterns from ``since[symbol]`` on detected again (the old ones were
+    found on the jump: "rsi_oversold", "bollinger_breakout_down" on a 1:13 bonus issue). Writing
+    over, not replacing: this host is not the only writer; only these symbols' patterns rows from
+    that day are removed first, because a pattern no longer found has no row to be written over."""
+    symbols = sorted(since)
+    frame = market.load_auto(settings, date(1990, 1, 1), today, symbols)
+    frame, _ = dedup_market(frame)
+    rows = mysql_sink.upsert(conn, "market_daily", frame, mysql_sink.MARKET_COLS, batch=5000)
+    found = 0
+    with conn.cursor() as cur:
+        for sym in symbols:
+            bars = frame[(frame["symbol"] == sym) & (frame["trade_date"] >= since[sym] - timedelta(days=PATTERN_DAYS))]
+            pats = patterns.detect_patterns(bars, only_from=since[sym])
+            cur.execute("DELETE FROM patterns WHERE symbol = %s AND trade_date >= %s", (sym, since[sym]))
+            found += mysql_sink.upsert(conn, "patterns", pats, mysql_sink.PATTERN_COLS)
+    conn.commit()
+    log.warning("daily bist: the history of %s was written again (%d rows, %d patterns)", ", ".join(symbols), rows, found)
+    return {"symbols": symbols, "rows": rows, "patterns": found}
+
+
+def rewrite_adjusted(settings: Settings, conn, today: date) -> dict:
+    """The symbols with a split or bonus issue the serving database has not seen yet
+    (``adjustments.pending``), at most ``REWRITE_SYMBOLS`` a run (the rest are still due for the
+    next one): ``rewrite_symbols`` from their ex_date."""
+    path = market_refresh.updates_path(settings)
+    due = adjustments.pending(path)
+    if not due:
+        return {}
+    symbols = sorted(due)[:REWRITE_SYMBOLS]
+    out = rewrite_symbols(settings, conn, {s: due[s] for s in symbols}, today)
+    adjustments.mark_pushed(path, symbols)
+    return out | {"left": len(due) - len(symbols)}
+
+
 # --------------------------------------------------------------------------- the markets
 def bist(settings: Settings, now: datetime | None = None, http: world.Http | None = None) -> dict:
     """Borsa İstanbul: new finished sessions into the updates store, then the days the serving
@@ -125,7 +167,11 @@ def bist(settings: Settings, now: datetime | None = None, http: world.Http | Non
             frame = market.load_auto(settings, days[0], days[-1])
             frame, _ = dedup_market(frame[frame["trade_date"].isin(set(days))])
             out["rows"] = mysql_sink.upsert(conn, "market_daily", frame, mysql_sink.MARKET_COLS, batch=5000)
-    out["changed"] = out["rows"] > 0
+            conn.commit()
+        rewritten = rewrite_adjusted(settings, conn, today)
+        if rewritten:
+            out["rewritten"] = rewritten
+    out["changed"] = out["rows"] > 0 or bool(rewritten.get("rows"))
     return out
 
 
@@ -138,12 +184,18 @@ def instrument(settings: Settings, now: datetime | None = None, http: world.Http
     return out
 
 
-def nothing_new(settings: Settings, which: str, now: datetime | None = None, http: world.Http | None = None) -> bool:
-    """Whether the local store already holds a market's last finished day, found out cheaply: an
-    update asks the source about every symbol (hundreds of requests), which a second run of the
-    day, a weekend or a holiday does not need. Crypto: the store's newest whole day is yesterday
-    (UTC). US: the index has no finished session after it (one request). A newest day that only a
-    part of the symbols have (a run that was stopped) is not whole: the update runs."""
+def nothing_new(settings: Settings, which: str, now: datetime | None = None) -> bool:
+    """Whether the local store already holds a market's last finished day, found out without a
+    request: an update asks the source about every symbol (hundreds of requests), which a second
+    run of the day, a weekend or a holiday does not need. Crypto: the store's newest whole day is
+    yesterday (UTC). US: it is the newest New York session that has ended (``world.last_us_session``:
+    the exchange's calendar, holidays included). A newest day that only a part of the symbols have
+    (a run that was stopped) is not whole: the update runs.
+
+    The US answer used to be the index's own bars at the source: one request, but a reply in which
+    the newest close was not filled in yet (or any failed request) read as "no new session", and
+    the day was skipped without a word (16 Dec 2026). A calendar cannot be wrong that way; on an
+    unforeseen closing the update runs and finds nothing, which costs one needless update."""
     if not world.db_path(settings).exists():
         return False
     with world.connect(settings, readonly=True) as conn:
@@ -154,19 +206,18 @@ def nothing_new(settings: Settings, which: str, now: datetime | None = None, htt
     now = now or datetime.now(timezone.utc)
     if which == "crypto":
         return last >= now.astimezone(timezone.utc).date() - timedelta(days=1)
-    http = http or world.Http(settings.world_user_agent, world.YAHOO_INTERVAL_S)
-    index = next(iter(world.US_INDEX.values()))[0]
-    return not [r for r in market_refresh._bars(http, index, last + timedelta(days=1), now, False) if r[0] > last.isoformat()]
+    return last >= world.last_us_session(now)
 
 
-def world_market(settings: Settings, which: str, now: datetime | None = None, http: world.Http | None = None) -> dict:
+def world_market(settings: Settings, which: str, now: datetime | None = None) -> dict:
     """Crypto or US: new bars into the local store (built from nothing on a first run: minutes),
     then the serving rows, adding only. The serving rows are looked at even when the source had
     nothing new: a day another writer removed is written again."""
     out: dict = {}
     rewritten: set[str] = set()
-    if nothing_new(settings, which, now, http):
+    if nothing_new(settings, which, now):
         out["update"] = {"skipped": "the local store holds the last finished day"}
+        log.info("daily %s: no update: the local store holds the last finished day", which)
     else:
         update = world.update_crypto if which == "crypto" else world.update_us
         res = update(settings)
