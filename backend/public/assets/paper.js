@@ -169,9 +169,9 @@
       data: { labels: h.dates, datasets: [
         { data: h.equity, borderColor: css('--accent'), borderWidth: 2, pointRadius: h.dates.length < 20 ? 2 : 0, fill: false, tension: 0 },
         { data: h.benchmark, borderColor: '#8a8984', borderWidth: 1.2, borderDash: [4, 3], pointRadius: 0, fill: false, tension: 0 }] },
-      options: { maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false },
+      options: { maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false }, onResize: fitDates(6),
         plugins: { legend: { display: false }, tooltip: { ...tooltip, callbacks: { title: (it) => fdate(it[0].label), label: (c) => `${c.datasetIndex ? bmName : 'Portföy'}: ${tl(c.parsed.y)}` } } },
-        scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 6, maxRotation: 0 } }, y: { position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, ticks: { maxTicksLimit: 5, callback: (x) => tl(x) } } } },
+        scales: { x: { grid: { display: false }, ticks: dateTicks('pp-chart', 6) }, y: { position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, ticks: { maxTicksLimit: 5, callback: (x) => tl(x) } } } },
     });
 
     // ---- order form

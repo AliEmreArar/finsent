@@ -14,7 +14,7 @@ const src = fs.readFileSync(path.join(__dirname, '../../public/assets/viop.js'),
 const from = src.indexOf('// ---- pure:'), to = src.indexOf('// ---- end pure ----');
 assert.ok(from > 0 && to > from, 'the pure part is marked in viop.js');
 const NAMES = ['viopMonth', 'viopMonthShort', 'viopDay', 'viopContract', 'viopDec', 'viopNum', 'viopPrice', 'viopSizeText', 'viopOiRead', 'viopPc',
-  'viopLeverage', 'viopStale', 'viopGroups', 'viopCurve', 'viopRows', 'viopIndex', 'viopRange', 'viopChainRows', 'viopSort', 'VIOP_MAIN', 'VIOP_HCOLS',
+  'viopLeverage', 'viopMarginRate', 'VIOP_MARGIN', 'viopStale', 'viopGroups', 'viopCurve', 'viopRows', 'viopIndex', 'viopRange', 'viopChainRows', 'viopSort', 'VIOP_MAIN', 'VIOP_HCOLS',
   'viopWhen', 'viopNearLabel', 'viopPair', 'viopPcOi', 'viopChainSum'];
 // a name the file lacks fails only the tests that use it
 const pick = (names) => `return { ${names.map((n) => `${n}: typeof ${n} === 'undefined' ? undefined : ${n}`).join(', ')} };`;
@@ -23,7 +23,7 @@ const V = new Function(`${src.slice(from, to)}; ${pick(NAMES)}`)();
 const textsEnd = src.indexOf('// ------------------------------------------------------------------ small pieces');
 assert.ok(textsEnd > to, 'the texts follow the pure part in viop.js');
 const TEXTS = ['T_HONEST', 'T_STALE', 'T_NOTREADY', 'T_NOSPOT', 'T_UNTRADED', 'T_UNTRADED_TIP', 'T_EXPIRY_DAY', 'T_MAIN', 'T_CURVE', 'T_CURVE_USD', 'T_STOCKS',
-  'T_OTHERS', 'T_OPTIONS', 'T_H_PRICE', 'T_H_INDEX', 'T_H_CARRY', 'T_H_OI', 'T_CHAIN', 'T_CHAIN_USD', 'T_CHAIN_FLEX', 'T_ADVICE', 'T_LEVERAGE', 'T_SOURCE',
+  'T_OTHERS', 'T_OPTIONS', 'T_H_PRICE', 'T_H_INDEX', 'T_H_CARRY', 'T_H_OI', 'T_CHAIN', 'T_CHAIN_USD', 'T_CHAIN_FLEX', 'T_ADVICE', 'T_LEVERAGE', 'T_LEVERAGE_OLD', 'T_SOURCE',
   'T_CARD', 'GLOSSARY', 'LIMITS', 'HELP', 'help', 'FUT_COLS', 'OPT_COLS'];
 const nf = (d) => new Intl.NumberFormat('tr-TR', { minimumFractionDigits: d, maximumFractionDigits: d });
 const T = new Function('fdate', 'num', 'money', 'esc', `${src.slice(from, textsEnd)}; ${pick(TEXTS)}`)(
@@ -272,6 +272,18 @@ test('the bulletin is late only when two weekdays went by without one', () => {
   assert.equal(V.viopStale('2026-12-11', '2026-12-14'), false);     // Friday's on Monday
   assert.equal(V.viopStale('2026-12-10', '2026-12-11'), false);
   assert.equal(V.viopStale(null, '2026-12-14'), false);
+});
+
+test('the hand-kept margin rate prints a TL figure for 45 days, then the leverage note says it without one', () => {
+  const m = { rate: 0.114, asof: '2026-12-01' };
+  assert.equal(V.viopMarginRate(m, '2026-12-01'), 0.114);
+  assert.equal(V.viopMarginRate(m, '2027-01-15'), 0.114);          // 45 days on
+  assert.equal(V.viopMarginRate(m, '2027-01-16'), null);           // 46: Takasbank may well have changed it
+  assert.equal(V.viopMarginRate(m, '2026-11-30'), null);           // a clock before the parameter's date
+  assert.equal(V.viopMarginRate({ rate: 0, asof: '2026-12-01' }, '2026-12-02'), null);
+  assert.equal(V.viopMarginRate({ rate: 0.1 }, '2026-12-02'), null);
+  assert.match(V.VIOP_MARGIN.asof, /^\d{4}-\d{2}-\d{2}$/);         // a date the check can read, written for the page by fdate
+  assert.doesNotMatch(T.T_LEVERAGE_OLD, /\d/);                       // no figure that may be out of date
 });
 
 test('a table sorts with empty values last, whichever way', () => {

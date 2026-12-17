@@ -61,9 +61,9 @@
     chart('akd-chart', {
       type: 'line',
       data: { labels: lead.dates.map((x) => fdate(x)), datasets: sets.map(({ m, color }) => ({ label: m.name, data: running(m.net), borderColor: color, backgroundColor: color, borderWidth: 2, pointRadius: 0, pointHoverRadius: 3, tension: 0.12 })) },
-      options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+      options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, onResize: fitDates(7),
         plugins: { legend: { display: false }, tooltip: { ...tooltip, displayColors: true, boxWidth: 8, boxHeight: 8, callbacks: { label: (c) => ` ${c.dataset.label}: ${lots(c.parsed.y)} lot` } } },
-        scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 7, maxRotation: 0 } },
+        scales: { x: { grid: { display: false }, ticks: dateTicks('akd-chart', 7) },
           y: { position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, ticks: { maxTicksLimit: 5, callback: (v) => lots(v) } } } },
     });
   }
@@ -121,10 +121,13 @@
   window.pageAkd = async function pageAkd(v, arg) {
     if (arg === 'kurum') return pageMember(v, decodeURIComponent(location.hash.split('/')[3] || ''));
     v.innerHTML = `<div class="page-head"><div><h1>Aracı kurum dağılımı</h1><div class="sub">Hangi kurum hangi hisseyi aldı, hangisini sattı</div></div><div id="akd-head"></div></div><div id="akdp">${skel(420)}</div>`;
+    const page = Live.page;
     let d;
-    try { d = await get('/akd'); } catch (e) { $('#akdp').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    try { d = await get('/akd'); } catch (e) { if (page === Live.page) $('#akdp').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    if (page !== Live.page) return;      // the user has moved on: the header and the page are another's
     if (!d.ready) { $('#akdp').innerHTML = '<div class="empty">Aracı kurum dağılımı henüz yüklenmedi. Akşamki veri akışı çalışınca dolacak.</div>'; return; }
     $('#akd-head').innerHTML = switcher('akdp-win', d.windows);
+    $('#asof').textContent = `AKD: ${fdate(d.window.last_date)}`;
     const pairs = (list, key) => (list.length ? `<div class="rows">${list.map((x) => `<a class="row" href="#/hisse/${esc(x.symbol)}"><span class="sym">${esc(x.symbol)}</span>
       <span class="name">${esc(short(x.name, 34))}</span>
       <span class="num small muted" title="Hissenin dönemdeki hacmine oranı">${share(Math.abs(Number(x.volume_pct)), 0)}</span>

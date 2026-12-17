@@ -110,3 +110,70 @@ test('a narrow chart gets three dates along the bottom, never more than it was g
   assert.equal(xTicks(900, 4), 4);
   assert.equal(xTicks(0), 6);          // not laid out yet: the wide answer, corrected on the first resize
 });
+
+const { breadthWord, heroVolume } = (() => {
+  const from = src.indexOf('const breadthWord = '), to = src.indexOf('const symLink = ', from);
+  assert.ok(from > 0 && to > from, 'the index card helpers are where the test looks for them');
+  const nf = (d) => new Intl.NumberFormat('tr-TR', { minimumFractionDigits: d, maximumFractionDigits: d });
+  return new Function('num', 'money', `${src.slice(from, to)}; return { breadthWord, heroVolume };`)((v, d) => nf(d).format(v), (v) => `${nf(1).format(v / 1e9)} mr ₺`);
+})();
+
+test('the index card says its breadth and volume are the whole market, not the hundred in its heading', () => {
+  assert.equal(breadthWord(628), 'Borsa geneli, 628 hisse');
+  assert.equal(heroVolume(110.6e9), ' · borsa geneli işlem hacmi 110,6 mr ₺');
+  assert.equal(heroVolume(0), '');
+  assert.equal(heroVolume(null), '');
+});
+
+const { thinLogTicks } = cut('function thinLogTicks(', '\n// ----', 'thinLogTicks');
+const { tickPct } = (() => {
+  const from = src.indexOf('const tickPct = '), to = src.indexOf('\n', from);
+  const nf = (d) => new Intl.NumberFormat('tr-TR', { minimumFractionDigits: d, maximumFractionDigits: d });
+  return new Function('num', `${src.slice(from, to)}; return { tickPct };`)((v, d) => nf(d).format(v));
+})();
+
+test('a log axis keeps 1, 2 and 5 of each decade; over a narrow range every n-th tick', () => {
+  const axis = (vals) => ({ ticks: vals.map((value) => ({ value })) });
+  const wide = axis([0.6, 0.7, 0.8, 0.9, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  thinLogTicks(wide);
+  assert.deepEqual(wide.ticks.map((t) => t.value), [1, 2, 5, 10]);
+  const narrow = axis([1, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9]);    // only 1 is a 1-2-5: thinned by step instead
+  thinLogTicks(narrow);
+  assert.deepEqual(narrow.ticks.map((t) => t.value), [1, 1.2, 1.4, 1.6, 1.8]);
+  const few = axis([1, 2, 3]);
+  thinLogTicks(few);
+  assert.equal(few.ticks.length, 3);                                        // short enough already
+});
+
+test('percent ticks are written the Turkish way, with only the decimals they need', () => {
+  assert.deepEqual([5, -10, 2.5, 0.1 + 0.2, 1.25, 0].map(tickPct), ['5%', '-10%', '2,5%', '0,3%', '1,25%', '0%']);
+});
+
+const { patternRecord } = (() => {
+  const from = src.indexOf('const DIR = { bullish:'), to = src.indexOf('function patternDetail(', from);
+  assert.ok(from > 0 && to > from, 'patternRecord is where the test looks for it');
+  const nf = (d) => new Intl.NumberFormat('tr-TR', { minimumFractionDigits: d, maximumFractionDigits: d });
+  const num = (v, d = 2) => nf(d).format(v);
+  const pct = (v, d = 2) => `${v > 0 ? '+' : ''}${nf(d).format(v * 100)}%`;
+  return new Function('num', 'pct', `${src.slice(from, to)}; return { patternRecord };`)(num, pct);
+})();
+
+test('a pattern keeps its green or red arrow only where its own past backs the label', () => {
+  const track = { rows: {
+    'volume_spike|bearish': { n: 756, ex5: -0.036, t5: -7.5, verdict: 'agrees' },
+    'hammer|bullish': { n: 3073, ex5: 0.0033, t5: 1.2, verdict: 'none' },
+    'rsi_overbought|bearish': { n: 1204, ex5: 0.008, t5: 2.6, verdict: 'reversed' } } };
+  const backed = patternRecord(track, 'volume_spike', 'bearish');
+  assert.deepEqual([backed.cls, backed.icon, backed.tag, backed.rank], ['neg', '▼', '', 0]);
+  assert.equal(backed.line, 'Geçmişte 5 günde ortalama hisseye göre -3,6% (756 sinyal)');
+  const idle = patternRecord(track, 'hammer', 'bullish');
+  assert.deepEqual([idle.cls, idle.icon, idle.tag, idle.label, idle.rank], ['neu', '•', 'yön kanıtı yok', 'Yükseliş', 1]);
+  assert.match(idle.line, /\+0,3% \(3\.073 sinyal\)$/);
+  const wrong = patternRecord(track, 'rsi_overbought', 'bearish');
+  assert.deepEqual([wrong.cls, wrong.tag, wrong.rank], ['neu', 'geçmişte ters yönde', 2]);
+  const unmeasured = patternRecord(track, 'golden_cross', 'bullish');             // not in the study: no arrow is claimed for it
+  assert.deepEqual([unmeasured.cls, unmeasured.tag, unmeasured.line], ['neu', 'yön kanıtı yok', '']);
+  assert.deepEqual([patternRecord(track, 'doji', 'neutral').cls, patternRecord(track, 'doji', 'neutral').tag], ['neu', '']);
+  // before the study first runs nothing is claimed either way: the labels are shown as they were
+  assert.deepEqual([patternRecord(null, 'hammer', 'bullish').cls, patternRecord(null, 'hammer', 'bullish').tag], ['pos', '']);
+});

@@ -15,7 +15,10 @@
   const VIOP_TILES = ['XU030', 'USDTRY', 'XAUTRY', 'XAUUSD'];
   const VIOP_CURVES = ['USDTRY', 'XU030', 'XAUTRY', 'XAUUSD', 'XAGUSD'];
   const VIOP_FX3 = new Set(['USDTRY', 'EURTRY', 'CNHTRY', 'RUBTRY', 'USDTRYP']), VIOP_FX4 = new Set(['EURUSD', 'GBPUSD']);
-  const VIOP_MARGIN = { rate: 0.114, asof: '1 Aralık 2026' };     // Takasbank, BIST 30 price scan range; update by hand
+  // Takasbank, BIST 30 price scan range; update by hand. Nothing refreshes it, so past VIOP_MARGIN_DAYS the page stops
+  // printing a margin and leverage worked out from it (Takasbank changes the parameter often when markets are rough)
+  const VIOP_MARGIN = { rate: 0.114, asof: '2026-12-01' };
+  const VIOP_MARGIN_DAYS = 45;
   const VIOP_SPOT_SRC = { close: 'hissenin kapanışı', yahoo: 'endeksin kapanışı', usd_try: 'kur, 18:50 civarı' };
   const VIOP_INSTRUMENT = { USDTRY: 'USDTRY', EURTRY: 'EURTRY', ALTIN: 'XAUTRY', XAUUSD: 'XAUUSD', XAGUSD: 'XAGUSD', XPTUSD: 'XPTUSD', XPDUSD: 'XPDUSD' };
   // what one contract holds, after its size (an index contract is points × TL, a stock's is shares: both by quote and group)
@@ -120,6 +123,13 @@
   function viopLeverage(settle, size, rate) {
     const notional = Number(settle) * Number(size);
     return { notional, margin: Math.round((notional * rate) / 100) * 100, ratePct: Math.round(rate * 100), per1: Math.round(1 / rate) };
+  }
+  // the hand-kept margin rate, if it is still recent enough to print a TL figure from it (else null)
+  function viopMarginRate(margin, today, maxDays = VIOP_MARGIN_DAYS) {
+    const a = Date.parse(`${String(margin?.asof || '').slice(0, 10)}T00:00:00Z`), b = Date.parse(`${String(today || '').slice(0, 10)}T00:00:00Z`);
+    if (!Number.isFinite(a) || !Number.isFinite(b) || !(margin.rate > 0)) return null;
+    const age = (b - a) / 864e5;
+    return age >= 0 && age <= maxDays ? margin.rate : null;
   }
   // at least two weekdays strictly between the last session and today: bulletins are missing (or there were holidays)
   function viopStale(asOf, today) {
@@ -228,7 +238,9 @@
   const T_CHAIN_USD = 'Dolar/TL opsiyonlarında kullanım fiyatı ve prim 1 dolar içindir (bültende 1.000 dolar için yazılır).';
   const T_CHAIN_FLEX = 'Küçük halkayla işaretli seriler esnektir.';      // a narrow page shows the "esnek" pill as a ring
   const T_ADVICE = 'Bu sayfa bilgi amaçlıdır; alım-satım önerisi ya da yatırım tavsiyesi değildir.';
-  const T_LEVERAGE = (L, settle, size) => `Vadeli işlemler kaldıraçlıdır. Son uzlaşma fiyatıyla bir BIST 30 sözleşmesi ${num(L.notional, 0)} TL'lik endeks tutarını temsil eder (${num(settle, 0)} × ${num(size, 0)} TL). Başlangıç teminatı bunun yalnızca bir bölümüdür: Takasbank'ın ${VIOP_MARGIN.asof} tarihli parametresiyle yaklaşık %${L.ratePct}, yani yaklaşık ${num(L.margin, 0)} TL. Bu durumda endeksteki %1'lik bir hareket, yatırılan teminata oranla yaklaşık %${L.per1} kâr ya da zarar demektir. Zarar yatırılan teminatı aşabilir; aracı kurumlar daha yüksek teminat isteyebilir.`;
+  const T_LEVERAGE = (L, settle, size) => `Vadeli işlemler kaldıraçlıdır. Son uzlaşma fiyatıyla bir BIST 30 sözleşmesi ${num(L.notional, 0)} TL'lik endeks tutarını temsil eder (${num(settle, 0)} × ${num(size, 0)} TL). Başlangıç teminatı bunun yalnızca bir bölümüdür: Takasbank'ın ${fdate(VIOP_MARGIN.asof)} tarihli parametresiyle yaklaşık %${L.ratePct}, yani yaklaşık ${num(L.margin, 0)} TL. Bu durumda endeksteki %1'lik bir hareket, yatırılan teminata oranla yaklaşık %${L.per1} kâr ya da zarar demektir. Zarar yatırılan teminatı aşabilir; aracı kurumlar daha yüksek teminat isteyebilir.`;
+  // when the hand-kept rate is too old to print: the lesson without a figure that may be wrong
+  const T_LEVERAGE_OLD = "Vadeli işlemler kaldıraçlıdır. Başlangıç teminatı sözleşme tutarının yalnızca bir bölümüdür; güncel oranı Takasbank'tan ve aracı kurumunuzdan öğrenin. Zarar yatırılan teminatı aşabilir.";
   const sourceLink = (source) => `<a href="${esc(source.url)}" target="_blank" rel="noopener" style="color:var(--accent-text)">${esc(source.name)}</a>`;
   const T_SOURCE = (source, day, updated) => `Kaynak: ${sourceLink(source)} · ${fdate(day)} seansı · güncellendi ${fdate(updated, true)}. Veriler kişisel araştırma için gösterilir; toplu olarak dışa aktarılmaz.`;
   const T_CARD = (a, asOf) => `Gün sonu verisi (${fdate(asOf)} seansı).${a.size ? ` Bir sözleşme ${esc(viopSizeText(a).replace(/^.*× /, ''))}${a.notional_tl ? `; son uzlaşma fiyatıyla yaklaşık ${money(a.notional_tl)}` : ''}.` : ''} Vadeli işlemler kaldıraçlıdır; zarar yatırılan teminatı aşabilir. Yatırım tavsiyesi değildir.`;
@@ -326,14 +338,15 @@
   // ------------------------------------------------------------------ the guide: terms, limits, leverage, source
   function guideHtml(d, xu030Row) {
     const xu = xu030Row;
-    const L = xu && !none(xu.near_settle) && Number(xu.near_settle) > 0 && !none(xu.size) ? viopLeverage(xu.near_settle, xu.size, VIOP_MARGIN.rate) : null;
+    const rate = viopMarginRate(VIOP_MARGIN, todayIso());
+    const L = rate && xu && !none(xu.near_settle) && Number(xu.near_settle) > 0 && !none(xu.size) ? viopLeverage(xu.near_settle, xu.size, rate) : null;
     const day = d.last_day || d.as_of, updated = d.updated_at || (d.asset && d.asset.updated_at);
     return `<div class="grid g-2" style="margin-top:16px">
       <div class="card reveal" style="animation-delay:.2s"><div class="card-head"><h2>Nasıl okunmalı?</h2><span class="hint">terimler</span></div>
         <dl class="kv vp-gloss">${GLOSSARY.map(([t, x]) => `<dt>${t}</dt><dd>${x}</dd>`).join('')}</dl></div>
       <div class="card reveal" style="animation-delay:.24s"><div class="card-head"><h2>Sınırları</h2><span class="hint">okumadan güvenme</span></div>
         <ul class="clean">${LIMITS.map((x) => `<li>${x}</li>`).join('')}</ul>
-        ${L ? `<p class="note" style="margin:12px 0 0">${T_LEVERAGE(L, xu.near_settle, xu.size)}</p>` : ''}
+        ${L ? `<p class="note" style="margin:12px 0 0">${T_LEVERAGE(L, xu.near_settle, xu.size)}</p>` : xu && !rate ? `<p class="note" style="margin:12px 0 0">${T_LEVERAGE_OLD}</p>` : ''}
         ${d.risk ? `<p class="note" style="margin:10px 0 0">${esc(d.risk)}</p>` : ''}
         <p class="note" style="margin:10px 0 0">${T_ADVICE}</p>
         ${d.source ? `<p class="note" style="margin:10px 0 0">${T_SOURCE(d.source, day, updated)}</p>` : ''}</div>

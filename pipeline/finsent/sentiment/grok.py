@@ -170,7 +170,9 @@ hareket ettirdiğini ve yatırımcıların ne konuştuğunu özetle: makro ve po
 etkenler, sektör hareketleri ve öne çıkan hisseler. Yalnızca bulduğunu yaz; bulamadığın bir şeyi uydurma.
 
 summary: Türkçe 3-4 tam cümle. İlk cümle günün sonucudur (endeks ne yaptı, hangi seviyede kapandı); sonraki cümleler bunun
-nedenini ve yatırımcının bundan ne anlaması gerektiğini söyler.
+nedenini ve yatırımcının bundan ne anlaması gerektiğini söyler. Yükselen ve düşen hisse sayısı ya da işlem hacmi
+yazarsan hangi hisselerin sayıldığını da yaz ("BIST 100'de 41 hisse yükseldi", "borsa genelinde işlem hacmi"): sayfada
+yanındaki kart borsanın tümünü sayıyor, ikisi karışmasın.
 mood: genel risk iştahı.
 drivers: en çok 4 madde, her biri tek tam cümle: önce etken, sonra yatırımcı için ne anlama geldiği ("TCMB faizi sabit
 tuttu; bu, banka hisselerindeki faiz baskısının süreceği anlamına geliyor").

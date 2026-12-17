@@ -884,6 +884,12 @@ final class AgentTools
                 'Üstünlük en çok işlem gören 100 hissede çok daha küçüktür; büyük kısmı alım satım farkının daha geniş olduğu 100-200. sıralardan gelir.',
                 '2017-2019 arasında zayıf, 2020\'den beri daha güçlü.', 'Fiyat geçmişinde yalnızca bugün hâlâ işlem gören hisseler var (kottan çıkanlar yok).'],
             'signal' => $p['signal'],
+            // after publication, nobody could have fitted it: give it beside the backtest, not instead of it
+            'live_since_publication' => isset($p['live']['chained']) ? [
+                'from' => $p['live']['chained']['from'], 'sessions' => $p['live']['chained']['sessions'], 'baskets' => $p['live']['chained']['periods'],
+                'basket_pct' => $pc($p['live']['chained']['basket']), 'universe_pct' => $pc($p['live']['chained']['universe']),
+                'bist100_pct' => $pc($p['live']['chained']['index']),
+            ] : null,
             'basket' => array_map(fn($r) => ['symbol' => $r['symbol'], 'since_signal_pct' => $pc($r['since_signal'])], $p['basket']),
             'entered' => $p['entered'], 'left' => $p['left'],
             'lowest_ranked_today' => array_column($p['avoid'], 'symbol'),
@@ -1054,7 +1060,8 @@ final class AgentTools
         $rows = Db::all('SELECT trade_date, pattern, direction, ROUND(strength, 2) AS strength FROM patterns WHERE symbol = ?
                           AND trade_date > DATE_SUB((SELECT MAX(trade_date) FROM patterns WHERE symbol = ?), INTERVAL ? DAY)
                           ORDER BY trade_date DESC LIMIT 40', [$symbol, $symbol, max(1, min(365, $days))]);
-        return ['symbol' => $symbol, 'patterns' => $rows];
+        return ['symbol' => $symbol, 'patterns' => \FinSent\Controllers\PatternController::withRecord($rows, \FinSent\Controllers\PatternController::track()),
+                'note' => 'Patterns are descriptive. "record" is what the same pattern did over the next 5 sessions, against the same day\'s average stock, over the last two years; only a verdict of "agrees" means the label had an edge.'];
     }
 
     private static function disclosures(string $symbol, int $days, bool $important): array

@@ -2002,5 +2002,33 @@ check('quote: a cache file that is empty or half written is a miss; the last pri
     eq([$M::downSeconds('429'), $M::downSeconds('418'), $M::downSeconds('')], [300, 300, 60]);
 });
 
+check('patterns: the direction filter, and the record that decides which labels the default list keeps', function (): void {
+    $P = \FinSent\Controllers\PatternController::class;
+    $payload = ['from' => '2025-06-02', 'to' => '2026-12-10', 't_min' => 2.0, 'rows' => [
+        ['pattern' => 'volume_spike', 'direction' => 'bearish', 'n5' => 756, 'ex5' => -0.036, 't5' => -7.5, 'right5' => 0.65, 'ex20' => -0.04, 't20' => -4.5, 'verdict' => 'agrees'],
+        ['pattern' => 'hammer', 'direction' => 'bullish', 'n5' => 3073, 'ex5' => 0.003, 't5' => 1.2, 'right5' => 0.5, 'ex20' => 0.003, 't20' => 0.7, 'verdict' => 'none'],
+        ['pattern' => 'rsi_overbought', 'direction' => 'bearish', 'n5' => 1204, 'ex5' => 0.008, 't5' => 2.6, 'verdict' => 'reversed'],
+        ['pattern' => 'doji', 'direction' => 'neutral', 'n5' => 18000, 'ex5' => 0.0006, 't5' => 1.0, 'verdict' => 'odd'],
+        ['direction' => 'bullish'],
+    ]];
+    $t = $P::trackOf($payload, '2026-12-19 10:00:00');
+    eq(array_keys($t['rows']), ['volume_spike|bearish', 'hammer|bullish', 'rsi_overbought|bearish', 'doji|neutral']);
+    eq([$t['rows']['doji|neutral']['verdict'], $t['rows']['rsi_overbought|bearish']['ex20'], $t['rows']['hammer|bullish']['n']], ['none', null, 3073]);
+    eq([$t['from'], $t['updated_at']], ['2025-06-02', '2026-12-19 10:00:00']);
+    eq([$P::trackOf(null), $P::trackOf(['rows' => []]), $P::trackOf(['rows' => [['x' => 1]]])], [null, null, null]);
+    // the neutral rows are left out by the query, not after it (they filled the 200-row cap of the old default)
+    eq($P::directionWhere('directional', $t), ["p.direction <> 'neutral'", []]);
+    eq($P::directionWhere('bullish', $t), ['p.direction = ?', ['bullish']]);
+    eq($P::directionWhere('supported', $t), ["CONCAT(p.pattern, '|', p.direction) IN (?)", ['volume_spike|bearish']]);
+    eq($P::directionWhere('supported', null), ["p.direction <> 'neutral'", []]);              // nothing measured yet
+    $none = $t;
+    $none['rows']['volume_spike|bearish']['verdict'] = 'none';
+    eq($P::directionWhere('supported', $none), ['1 = 0', []]);
+    throwsHttp(fn () => $P::directionWhere('up', $t), 400);
+    $rows = $P::withRecord([['pattern' => 'hammer', 'direction' => 'bullish'], ['pattern' => 'golden_cross', 'direction' => 'bullish']], $t);
+    eq([$rows[0]['record']['verdict'], $rows[0]['record']['signals'], $rows[1]['record']], ['none', 3073, null]);
+    eq($P::withRecord([['pattern' => 'hammer', 'direction' => 'bullish']], null), [['pattern' => 'hammer', 'direction' => 'bullish']]);
+});
+
 echo "\n$passed passed, $failed failed\n";
 exit($failed ? 1 : 0);

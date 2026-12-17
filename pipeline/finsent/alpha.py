@@ -408,6 +408,9 @@ FIRST_YEAR = 2017            # first walk-forward test year
 DATA_START = date(2009, 6, 1)
 ANCHOR = "2017-01-01"        # rebalance signal days are counted from the first session after this
 COSTS_BPS = (15.0, 30.0)
+# The close at which the first published basket (the signal of 2026-11-26) was taken (AGENT_HANDOFF §20): what the
+# basket did after it is the record nobody could have fitted, kept apart from the backtest on the page.
+LIVE_START = date(2026, 11, 27)
 SCORES_DDL = """CREATE TABLE IF NOT EXISTS model_scores (
     symbol VARCHAR(12) NOT NULL, trade_date DATE NOT NULL, score DOUBLE NOT NULL, rank_pct DOUBLE NOT NULL,
     liq_rank INT NULL, PRIMARY KEY (symbol, trade_date), KEY idx_model_scores_date (trade_date)
@@ -514,6 +517,37 @@ def _pick(score_row: pd.Series, n: int = BASKET) -> list[str]:
     return list(score_row.dropna().sort_values(ascending=False).index[:n])
 
 
+def live_record(w: pd.DataFrame, uni: pd.DataFrame, adj: dict, index: pd.Series, since: date = LIVE_START,
+                hold: int = HORIZON, top: int = BASKET, cost_bps: float = COSTS_BPS[0]) -> dict | None:
+    """The basket as published, traded as a follower would: the same signal days as the page (``signal_days``),
+    bought at the close of the session after each, with the backtest's costs and limit locks (``simulate``), beside the
+    equal-weight universe on the same schedule and BIST 100. ``current``: from the close the basket in force was
+    taken at; ``chained``: every basket since ``since``, compounded. None before the first session after ``since``."""
+    sessions = w.index
+    sig = signal_days(sessions, hold)
+    last_i = len(sessions) - 1
+    # the first published basket: the latest signal whose trade day is on or before ``since``
+    first = [int(s) for s in sig if s + 1 <= last_i and sessions[s + 1] <= pd.Timestamp(since)]
+    if not first or sessions[last_i] <= pd.Timestamp(since):
+        return None
+    s0 = first[-1]
+    start = str(sessions[s0].date())
+    basket = simulate(w, adj, hold=hold, top=top, cost_bps=cost_bps, start=start)["ret"]
+    bench = simulate(uni.astype(float).where(uni), adj, hold=hold, top=None, cost_bps=cost_bps, start=start)["ret"]
+    idx = index.reindex(sessions).ffill()
+
+    def span(i0: int) -> dict:
+        """From the close of session ``i0`` to the last one."""
+        after = sessions[i0 + 1:]
+        return {"from": str(sessions[i0].date()), "sessions": int(len(after)),
+                "basket": _f((1 + basket.reindex(after)).prod() - 1), "universe": _f((1 + bench.reindex(after)).prod() - 1),
+                "index": _f(idx.iloc[last_i] / idx.iloc[i0] - 1)}
+
+    cur = int(sig[sig <= last_i][-1])
+    chained = span(s0 + 1) | {"periods": int(((sig > s0) & (sig < last_i)).sum()) + 1}
+    return {"since": chained["from"], "chained": chained, "current": span(cur + 1) if cur + 1 < last_i else None}
+
+
 def build_payload(data: dict, score: pd.Series) -> tuple[dict, pd.DataFrame]:
     """The dashboard payload (evidence + the basket in force) and the long score table."""
     wide, adj, uni, panel, feats = data["wide"], data["adj"], data["uni"], data["panel"], data["feats"]
@@ -616,6 +650,7 @@ def build_payload(data: dict, score: pd.Series) -> tuple[dict, pd.DataFrame]:
                   "down": [s for s in symbols[adj["lim_dn"].iloc[last_i].to_numpy()]]},
         "universe_today": int(uni.iloc[last_i].sum()), "disclaimer": DISCLAIMER,
         "sensitivity": SENSITIVITY, "market_filter": market_filter,
+        "live": live_record(w, uni, adj, wide["index"]),
     }
     long = pd.DataFrame({"trade_date": panel["date"], "symbol": panel["symbol"], "score": score}).dropna(subset=["score"])
     long["rank_pct"] = long.groupby("trade_date")["score"].rank(pct=True)
