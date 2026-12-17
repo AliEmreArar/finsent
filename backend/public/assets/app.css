@@ -345,6 +345,35 @@ body.agent-open .shell { margin-right: 420px; }
 .al .ai { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; flex: none; background: var(--neutral); }
 .al.fired .ai { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
 .al .x { margin-left: auto; background: none; border: 0; color: var(--muted); cursor: pointer; }
+.al-new { width: 100%; justify-content: center; margin-bottom: 6px; }
+/* the alert form (watchlist.js): a narrow dialog, one field under the other */
+dialog.al-dlg { width: min(400px, calc(100vw - 28px)); }
+.al-form { display: flex; flex-direction: column; min-height: 0; }
+.al-form .dlg-body { display: grid; gap: 6px; }
+.al-form .field { width: 100%; }
+.al-lbl { font-size: 12px; color: var(--muted); margin-top: 6px; }
+.al-val { display: flex; align-items: center; gap: 10px; }
+.al-val .field { flex: 1; min-width: 0; }
+.al-val span { white-space: nowrap; }
+.al-err { margin: 4px 0 0; min-height: 1em; color: var(--down); font-size: 13px; }
+@media (max-width: 900px) { .al-form .field { font-size: 16px; } }       /* 16 px: a phone does not zoom into the field */
+/* the stock page's star and "Alarm kur", beside its name; the market pages' "Takip listem" card */
+.st-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.st-acts { display: flex; align-items: center; gap: 6px; }
+.st-acts .btn.sm { gap: 6px; }
+.st-acts .btn svg { width: 13px; height: 13px; }
+.st-star { width: 32px; height: 32px; }
+.st-star svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+.st-star.on { color: var(--accent); border-color: rgba(191,138,46,.5); background: var(--accent-soft); }
+.st-star.on svg { fill: currentColor; }
+.wl-box:empty { display: none; }
+.wl-box { margin-bottom: 16px; }
+.wl-row { cursor: default; gap: 8px; }
+.wl-link { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; color: inherit; text-decoration: none; }
+.wl-row .px { white-space: nowrap; }
+.wl-bell { flex: none; width: 28px; height: 28px; }
+.wl-empty { padding: 6px 0 2px; text-align: left; }
+.wl-empty svg { width: 13px; height: 13px; vertical-align: -2px; fill: none; stroke: currentColor; stroke-width: 1.8; }
 #agent-snap.on { color: var(--accent-text); border-color: rgba(191,138,46,.5); background: var(--accent-soft); }
 .fc-bars { grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
 .fc .p { font-size: 20px; }

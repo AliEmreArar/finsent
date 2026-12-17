@@ -31,6 +31,7 @@ use FinSent\Controllers\SocialController;
 use FinSent\Controllers\StrategyController;
 use FinSent\Controllers\TakasController;
 use FinSent\Controllers\ViopController;
+use FinSent\Controllers\WatchlistController;
 use FinSent\Controllers\WorldController;
 
 /**
@@ -104,6 +105,10 @@ final class Routes
         $router->post('/api/alerts/check', [AlertController::class, 'check']);
         $router->post('/api/alerts/seen', [AlertController::class, 'markSeen']);
         $router->post('/api/alerts/{id}/delete', [AlertController::class, 'delete']);
+        // the symbols a person follows (the star on the stock page, "Takip listem" on the market page)
+        $router->get('/api/watchlist', [WatchlistController::class, 'list']);
+        $router->post('/api/watchlist', [WatchlistController::class, 'add']);
+        $router->post('/api/watchlist/{symbol}/delete', [WatchlistController::class, 'delete']);
         $router->post('/api/analyze', [AnalysisController::class, 'analyze']);
         $router->post('/api/insights/{symbol}', [AnalysisController::class, 'insight']);
         // the assistant's own address (POST /api/agent) streams and is answered before the router; this prices one of its plans anew for the card that applies it

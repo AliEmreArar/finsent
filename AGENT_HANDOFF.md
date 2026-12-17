@@ -2025,3 +2025,24 @@ v2 satırları (eski günler) hâlâ okunabiliyor.
 - **Bulgular (değiştirilmedi):** Grok 12-16'da G4 ile Y4'ü çelişki sayıp uygun G5 girişlerini atladı (v2 metninde G4
   açıklandı). Üst zaman dilimleri saat başında bir mum geç geliyor (`higher_stale` 5 sn payı, çağrı ~3 sn'de); testte
   etkisi yok. max_order 2.500 tek emirle sınırlı; hedef daha büyükse kalan alınmıyor (host aynı hedefi tekrar göndermiyor).
+
+## 40. Takip listesi, elle alarm, sunucuda alarm kontrolü (2026-12-18, denetim bulguları "watchlist-alerts")
+
+- **Takip listesi:** `watchlist` tablosu (owner, symbol, market, sort), `WatchlistController` (`GET /api/watchlist`,
+  `POST /api/watchlist {symbol}`, `POST /api/watchlist/{symbol}/delete`; en çok 50). Her sorgu `Auth::owner()` ile;
+  `market` istekten değil `market_daily.source`'tan okunur (bist | crypto | us | instrument). CREATE TABLE yalnızca
+  yazma yolunda; okuma tablo yoksa boş liste döner. Asistan `get_watchlist` ile okur. Giriş yapmamış ziyaretçi için
+  yerel liste yok: paylaşılan kopyada her istek bir kişiye aittir (girişsiz 401), evde sahibi '' sahibidir.
+- **Arayüz (`assets/watchlist.js`):** hisse/coin sayfasının başlığında yıldız ve "Alarm kur" (pageStock'a tek satır +
+  başlıkta bir kutu); Piyasa'nın (BIST: pageMarket, kripto/ABD: pageWorld) tepesinde "Takip listem" kartı. Kart canlı
+  fiyatı, sayfanın zaten tuttuğu cevaptan (`Live.held`) ya da yalnız listedeki semboller için `/api/live?symbols=`
+  ile alır, sayfanın üç dakikalık vuruşunda yeniler. Alarm formu altı türün hepsini sunar, fiyatı şimdiki fiyatla
+  doldurur, `POST /api/alerts`'e gider; zil menüsü hisse sayfasında "+ SYM için alarm kur" düğmesi gösterir.
+  Bildirim izni ilk alarm kurulunca istenir.
+- **Sunucuda kontrol (kapalı başlar):** `finsent alerts-check [--dry-run]` (`pipeline/finsent/alerts.py`) her aktif
+  alarmı `market_live` (RSI: son günlük) ile `AlertController::check()`'in karşılaştırmalarıyla dener; günlük değişim
+  yalnızca bugünün çubuğundan sayılır. Tetiklenenleri `alert_events`'e `INSERT IGNORE` ile **yalnız ekler**; `alerts`'e
+  dokunmaz. Uygulama, sahibinin sayfası bir sonraki kontrolde bu kayıtları alarmlara işler (active = 0) ve bildirir.
+  Ana makinede `.env`'e `FINSENT_HOST_ALERTS=1` yazılırsa her `live-*` işi fiyat yazdıktan sonra bunu çalıştırır.
+  Açmak sahibinin kararı (sunum veritabanına kişisel bir tabloya satır ekler). Web Push / e-posta yok: kapalı telefona
+  bildirim hâlâ gitmez, ama kaçan bir geçiş artık kaybolmaz ve uygulama açılınca zilde görünür.

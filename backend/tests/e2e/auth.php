@@ -125,7 +125,7 @@ function testRows(): array
 {
     $n = [];
     foreach (['access_people' => 'email', 'access_requests' => 'email', 'access_sessions' => 'email', 'app_users' => 'email', 'llm_usage' => 'owner',
-              'feedback' => 'owner'] as $t => $col) {
+              'feedback' => 'owner', 'watchlist' => 'owner', 'alerts' => 'owner', 'alert_events' => 'owner'] as $t => $col) {
         try {
             $n[$t] = (int) Db::one("SELECT COUNT(*) AS n FROM `$t` WHERE `$col` LIKE ?", [TEST_LIKE])['n'];
         } catch (\PDOException) {
@@ -167,7 +167,7 @@ function cleanupTestRows(string $sink): int
         } catch (\PDOException) {
         }
     }
-    foreach (['llm_usage', 'feedback'] as $t) {
+    foreach (['llm_usage', 'feedback', 'watchlist', 'alerts', 'alert_events'] as $t) {
         try {
             $n += Db::exec("DELETE FROM `$t` WHERE owner LIKE ?", [TEST_LIKE]);
         } catch (\PDOException) {
@@ -903,6 +903,57 @@ try {
             $s === 200 && ($r['mailed'] ?? null) === true && !isset($r['url']), [$s, $r]);
     } else {
         $say('skip binance: the database holds live bots of guests (TradeBots::ensureTables would pause them)');
+    }
+
+    // --- a person's watchlist and alerts are their own
+    $wa = new Browser('198.51.100.50');
+    [$sa] = $wa->call('POST', '/api/giris/gir', ['email' => 'zeynep@example.test', 'password' => 'lacivert gece mavisi']);
+    $wb = new Browser('198.51.100.51');
+    [$sb] = $wb->call('POST', '/api/giris/gir', ['email' => 'deniz@example.test', 'password' => 'deniz uzun sifresi']);
+    $wsym = Db::one("SELECT symbol FROM market_daily WHERE symbol IN ('THYAO', 'ASELS', 'GARAN', 'AKBNK', 'BTCUSDT') ORDER BY symbol LIMIT 1")['symbol'] ?? null;
+    if ($sa === 200 && $sb === 200 && $wsym !== null) {
+        [$s, $r] = $wa->call('POST', '/api/watchlist', ['symbol' => strtolower($wsym)]);
+        [$s2, $r2] = $wa->call('POST', '/api/watchlist', ['symbol' => $wsym]);
+        $check('watchlist: a guest stars a symbol; starring it again adds nothing', $s === 200 && $s2 === 200
+            && array_column($r2['items'] ?? [], 'symbol') === [$wsym] && in_array($r2['items'][0]['market'] ?? '', ['bist', 'crypto'], true), [$s, $r, $s2]);
+        [$s, $r] = $wb->call('GET', '/api/watchlist');
+        $check('watchlist: another guest does not see it', $s === 200 && ($r['items'] ?? null) === [], [$s, $r]);
+        [$s, $r] = $wb->call('POST', "/api/watchlist/$wsym/delete");
+        [, $r2] = $wa->call('GET', '/api/watchlist');
+        $check('watchlist: nor can they take it off', $s === 200 && array_column($r2['items'] ?? [], 'symbol') === [$wsym], [$s, $r2]);
+        [$s, $r] = $wa->call('POST', '/api/watchlist', ['symbol' => 'YOKBOYLE9']);
+        [$s2] = $wa->call('POST', '/api/watchlist', ['symbol' => '../x']);
+        [$s3] = $wa->call('POST', '/api/watchlist', ['symbol' => $wsym], null, ['Origin' => 'https://evil.example', 'Sec-Fetch-Site' => 'cross-site']);
+        $check('watchlist: an unknown symbol is 404, a malformed one 400, another site\'s page 403', [$s, $s2, $s3] === [404, 400, 403], [$s, $r, $s2, $s3]);
+        [$s, $r] = $wa->call('POST', "/api/watchlist/$wsym/delete");
+        $check('watchlist: the guest takes it off', $s === 200 && ($r['items'] ?? null) === [], [$s, $r]);
+
+        // an alert set from the form; the host's record of it firing reaches its owner only, once
+        [$s, $a] = $wa->call('POST', '/api/alerts', ['symbol' => $wsym, 'kind' => 'price_above', 'value' => 1e8, 'note' => 'e2e']);
+        $aid = (int) ($a['id'] ?? 0);
+        $check('alarm form: POST /api/alerts sets an alert', $s === 200 && $aid > 0 && ($a['kind'] ?? '') === 'price_above', [$s, $a]);
+        [, $lb] = $wb->call('GET', '/api/alerts');
+        $check('alarm: another guest does not see it', !in_array($aid, array_map('intval', array_column($lb['alerts'] ?? [], 'id')), true), $lb);
+        try {
+            Db::exec("CREATE TABLE IF NOT EXISTS alert_events (alert_id BIGINT NOT NULL PRIMARY KEY,
+                      owner VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '', value DOUBLE NOT NULL,
+                      fired_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, KEY idx_alert_events_owner (owner)) ENGINE=InnoDB");
+            Db::exec("INSERT IGNORE INTO alert_events (alert_id, owner, value) VALUES (?, 'zeynep@example.test', 123456789)", [$aid]);
+            [, $cb] = $wb->call('POST', '/api/alerts/check');
+            [$s, $ca] = $wa->call('POST', '/api/alerts/check');
+            [, $ca2] = $wa->call('POST', '/api/alerts/check');
+            $mine = array_values(array_filter($ca['fired'] ?? [], fn($f) => (int) $f['id'] === $aid));
+            $check('alarm: what the host saw fire is told to its owner on the next check, once, and to nobody else',
+                $s === 200 && count($mine) === 1 && abs((float) $mine[0]['current'] - 123456789) < 1 && ($mine[0]['note'] ?? '') === 'e2e'
+                && !in_array($aid, array_map('intval', array_column($ca2['fired'] ?? [], 'id')), true)
+                && !in_array($aid, array_map('intval', array_column($cb['fired'] ?? [], 'id')), true), [$ca, $ca2, $cb]);
+            $row = Db::one('SELECT active, triggered_value FROM alerts WHERE id = ?', [$aid]);
+            $check('alarm: ... and is closed with the value the host saw', (int) ($row['active'] ?? 1) === 0 && abs((float) ($row['triggered_value'] ?? 0) - 123456789) < 1, $row);
+        } finally {
+            Db::exec("DELETE FROM alert_events WHERE owner LIKE ?", [TEST_LIKE]);
+        }
+    } else {
+        $say("skip watchlist: sign-ins $sa / $sb, symbol " . var_export($wsym, true));
     }
 
     // --- the quote: the last price known when the source fails

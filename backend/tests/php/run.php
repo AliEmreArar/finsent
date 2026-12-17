@@ -971,6 +971,25 @@ check('alarms: a level is a size above zero and inside what its kind can reach, 
     eq($A::describe('THYAO', 'price_above', 1330.5), 'THYAO fiyatı 1.330,5 üzerine çıkarsa');
 });
 
+check('watchlist: a symbol is filed under the live market its prices come from, never under one the request names', function () {
+    $W = \FinSent\Controllers\WatchlistController::class;
+    eq([$W::marketOf('crypto'), $W::marketOf('us'), $W::marketOf('instrument')], ['crypto', 'us', 'instrument']);
+    eq([$W::marketOf('isyatirim'), $W::marketOf('bist'), $W::marketOf(''), $W::marketOf(null)], ['bist', 'bist', 'bist', 'bist']);
+    // the market page reads the list on every visit: its read path sends no CREATE TABLE (only add and delete do)
+    $src = (string) file_get_contents((string) (new \ReflectionClass($W))->getFileName());
+    preg_match('/function items\(\).*?\n    }\n/s', $src, $m);
+    eq(isset($m[0]) && !str_contains($m[0], 'ensureTable') && !str_contains($m[0], 'CREATE'), true);
+    eq($W::MAX_ITEMS, 50);
+});
+
+check('alarms: a check first settles what the host saw fire, each once, scoped to the visitor', function () {
+    $src = (string) file_get_contents((string) (new \ReflectionClass(\FinSent\Controllers\AlertController::class))->getFileName());
+    eq(preg_match('/function check\(\).*?settleHostEvents\(\).*?SELECT \* FROM alerts WHERE active = 1/s', $src), 1);
+    eq(preg_match('/WHERE e\.owner = \? AND a\.owner = \? AND a\.active = 1/', $src), 1);
+    // both updates close an alert only while it is still open
+    eq([substr_count($src, 'WHERE id = ? AND owner = ? AND active = 1'), substr_count($src, 'WHERE id = ? AND active = 1')], [1, 1]);
+});
+
 check('live prices: only a missing table is "no prices yet"; any other database error stays an error', function () {
     $L = \FinSent\Controllers\LiveController::class;
     $e = new \PDOException("Table 'finsent.market_live' doesn't exist");

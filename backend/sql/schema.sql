@@ -349,7 +349,8 @@ CREATE TABLE IF NOT EXISTS akd_leaders (
     payload MEDIUMTEXT  NOT NULL
 ) ENGINE=InnoDB;
 
--- Price / indicator alerts created from the UI or by the agent; checked while the app is open.
+-- Price / indicator alerts created from the stock page or by the agent; checked while the app is open, and by the
+-- always-on host after each live-price run when FINSENT_HOST_ALERTS=1 (alert_events below).
 CREATE TABLE IF NOT EXISTS alerts (
     id              BIGINT AUTO_INCREMENT PRIMARY KEY,
     owner           VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '',   -- '' = the app's owner, else the guest's e-mail
@@ -364,6 +365,28 @@ CREATE TABLE IF NOT EXISTS alerts (
     seen            TINYINT(1)  NOT NULL DEFAULT 0,
     KEY idx_alert_active (active),
     KEY idx_alerts_owner (owner)
+) ENGINE=InnoDB;
+
+-- Alerts the always-on host found fired while no page of their owner was open (`finsent alerts-check`, pipeline/finsent/
+-- alerts.py). The host only adds rows here, one per alert at most; the app settles them into `alerts` (active = 0,
+-- triggered_at) the next time its owner's page checks, and tells them then.
+CREATE TABLE IF NOT EXISTS alert_events (
+    alert_id    BIGINT      NOT NULL PRIMARY KEY,
+    owner       VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+    value       DOUBLE      NOT NULL,              -- the price, the day's change in percent or the RSI that crossed the level
+    fired_at    TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_alert_events_owner (owner)
+) ENGINE=InnoDB;
+
+-- The symbols each person follows ("Takip listem": the star on the stock page). `market` is the live market the
+-- symbol's prices come from (bist | crypto | us | instrument), read from market_daily when the symbol is added.
+CREATE TABLE IF NOT EXISTS watchlist (
+    owner       VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '',   -- '' = the app's owner, else the guest's e-mail
+    symbol      VARCHAR(12)  NOT NULL,
+    market      VARCHAR(12)  NOT NULL DEFAULT 'bist',
+    sort        INT          NOT NULL DEFAULT 0,
+    created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (owner, symbol)
 ) ENGINE=InnoDB;
 
 -- Chart drawings per symbol (user and agent): trend lines, channels, Fibonacci, rectangles.

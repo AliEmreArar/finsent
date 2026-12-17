@@ -8,7 +8,7 @@
     get_price_history: 'Fiyat geçmişi', get_technical_indicators: 'İndikatörler', find_support_resistance: 'Destek / direnç',
     get_patterns: 'Formasyonlar', get_kap_disclosures: 'KAP bildirimleri', news_impact_study: 'Haber etki analizi',
     get_forecast: 'Model tahmini', get_social_sentiment: 'X duygusu', compare_stocks: 'Hisse karşılaştırma',
-    screen_stocks: 'Hisse taraması', backtest_strategy: 'Strateji testi', market_overview: 'Piyasa özeti', chart_actions: 'Grafiğe çizim', remember_memory: 'Hafızaya yazılıyor', forget_memory: 'Hafızadan siliniyor', get_user_drawings: 'Çizimlerin okunuyor', create_alert: 'Alarm kuruluyor', list_alerts: 'Alarmlar',
+    screen_stocks: 'Hisse taraması', backtest_strategy: 'Strateji testi', market_overview: 'Piyasa özeti', chart_actions: 'Grafiğe çizim', remember_memory: 'Hafızaya yazılıyor', forget_memory: 'Hafızadan siliniyor', get_user_drawings: 'Çizimlerin okunuyor', create_alert: 'Alarm kuruluyor', list_alerts: 'Alarmlar', get_watchlist: 'Takip listen',
     open_strategy_lab: 'Strateji Laboratuvarı açılıyor', get_saved_strategies: 'Kayıtlı stratejiler', get_paper_portfolio: 'Sanal portföy',
     list_paper_accounts: 'Sanal portföylerin', get_paper_account: 'Portföy ayrıntısı', rank_stocks: 'Varlık sıralaması',
     propose_paper_portfolio: 'Portföy planı hazırlanıyor', propose_paper_orders: 'Emir planı hazırlanıyor', propose_paper_change: 'Portföy işlemi hazırlanıyor',
@@ -422,11 +422,19 @@
     const n = $a('#bell-n');
     n.textContent = r.unseen || ''; n.classList.toggle('on', r.unseen > 0);
     const menu = $a('#bell-menu');
-    menu.innerHTML = r.alerts.length ? r.alerts.map((a) => `<div class="al ${a.triggered_at ? 'fired' : ''}"><span class="ai"></span>
+    // on a stock page the menu offers that stock's form at the top (watchlist.js AlertForm); elsewhere it says where to set one
+    const sym = /^#\/hisse\/[^/]+/.test(location.hash) && window.__stock?.sym && window.AlertForm ? window.__stock.sym : null;
+    const head = sym ? `<button class="btn sm al-new" type="button" data-sym="${esc(sym)}">+ ${esc(sym)} için alarm kur</button>` : '';
+    menu.innerHTML = head + (r.alerts.length ? r.alerts.map((a) => `<div class="al ${a.triggered_at ? 'fired' : ''}"><span class="ai"></span>
         <div><div><a href="#/hisse/${esc(a.symbol)}"><b>${esc(a.symbol)}</b></a> ${KIND_ICON[a.kind] || ''} ${esc(a.text.replace(a.symbol + ' ', ''))}</div>
         <div class="muted small">${a.triggered_at ? `Tetiklendi: ${esc(a.triggered_at.slice(0, 16))} · değer ${esc(a.triggered_value)}` : 'Bekliyor'}${a.note ? ` · ${esc(a.note)}` : ''}</div></div>
         <button class="x" data-id="${Number(a.id)}" title="Sil">✕</button></div>`).join('')
-      : `<div class="empty">Alarm yok. Asistana "THYAO 310 TL'yi geçerse haber ver" diyebilirsin.</div>`;
+      : `<div class="empty">Alarm yok. Hisse sayfasındaki "Alarm kur" düğmesiyle kurabilir ya da asistana "THYAO 310 TL'yi geçerse haber ver" diyebilirsin.</div>`);
+    menu.querySelector('.al-new')?.addEventListener('click', (e) => {
+      e.stopPropagation(); menu.classList.remove('open');
+      const q = window.__stock?.quote;
+      window.AlertForm.open(sym, q && window.__stock.sym === sym ? q.price : null);
+    });
     menu.querySelectorAll('.x').forEach((b) => b.onclick = async (e) => { e.stopPropagation(); await fetch(`/api/alerts/${b.dataset.id}/delete`, { method: 'POST' }); refreshAlerts(); });
   }
   async function checkAlerts() {
@@ -435,8 +443,10 @@
       // session, so a browser left alone still reaches the idle end of a session that is not remembered
       const r = await fetch('/api/alerts/check', { method: 'POST', headers: document.hidden ? { 'X-FinSent-Background': '1' } : {} }).then((x) => x.json());
       for (const f of r.fired || []) {
-        toast(`🔔 ${f.text} — şu an ${f.current}`);
-        try { if (window.Notification && Notification.permission === 'granted') new Notification('FinSent alarmı', { body: `${f.text} (şu an ${f.current})${f.note ? ' · ' + f.note : ''}` }); } catch { /* ignore */ }
+        // one the host saw fire while no page was open carries its time (f.at): it is told with it, not as "now"
+        const when = f.at ? `${ftime(f.at)} itibarıyla ${f.current}` : `şu an ${f.current}`;
+        toast(`🔔 ${f.text} — ${when}`);
+        try { if (window.Notification && Notification.permission === 'granted') new Notification('FinSent alarmı', { body: `${f.text} (${when})${f.note ? ' · ' + f.note : ''}` }); } catch { /* ignore */ }
       }
       if ((r.fired || []).length) refreshAlerts();
     } catch { /* offline */ }

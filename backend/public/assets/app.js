@@ -443,6 +443,7 @@ async function pageMarket(v) {
   const page = Live.page;
   v.innerHTML = `
     <div class="page-head"><div><h1>Piyasa</h1><div class="sub" id="mk-sub">Borsa İstanbul günlük görünüm</div></div></div>
+    <div id="wl-box" class="wl-box"></div>
     <div class="grid g-hero">
       <div class="card reveal col"><div class="card-head"><h2>BIST 100</h2><div class="seg" id="idx-range">
         <button data-d="30">1A</button><button data-d="90" class="on">3A</button><button data-d="365">1Y</button></div></div>
@@ -478,6 +479,7 @@ async function pageMarket(v) {
       <div class="t-bot"><span class="muted small">1Y ${pct(year, 1)}</span>${spark(q ? [...t.spark, q.price] : t.spark)}</div></a>`;
     }).join('');
   };
+  window.Watch?.card($('#wl-box'));                    // the person's own list first (watchlist.js)
   api('/instruments').then((list) => { if (page === Live.page) { tiles = list; drawTiles(); } }).catch(() => { $('#instr').innerHTML = ''; });
   const [m, brief, social, es, ov] = await Promise.all([
     Brand.summary(api('/market-summary')), api('/brief').catch(() => null), api('/social-trending').catch(() => null), api('/event-study'), api('/overview')]);
@@ -608,7 +610,7 @@ async function pageStock(v, sym) {
   sym = sym.toUpperCase();
   v.innerHTML = `
     <div class="page-head">
-      <div><div class="muted small" id="st-name">&nbsp;</div><h1>${esc(sym)}</h1></div>
+      <div><div class="muted small" id="st-name">&nbsp;</div><div class="st-title"><h1>${esc(sym)}</h1><div class="st-acts" id="st-acts"></div></div></div>
       <div style="text-align:right"><div class="hero-value num" id="st-price">–</div><div class="hero-meta" style="justify-content:flex-end" id="st-chg"></div></div>
     </div>
     <div id="st-alert"></div>
@@ -656,6 +658,7 @@ async function pageStock(v, sym) {
       <div class="card reveal follow" style="animation-delay:.16s"><div class="card-head"><h2>KAP bildirimleri</h2><span class="hint" id="kap-n"></span></div><div id="kap" class="fill-scroll">${skel(220)}</div></div>
     </div>`;
 
+  window.Watch?.mountActions($('#st-acts'), sym);      // the star (takip listesi) and "Alarm kur" (watchlist.js)
   $$('#draw-bar [data-tool]').forEach((b) => b.onclick = () => {
     const t = b.dataset.tool;
     if (t === 'clear') { if (confirm('Bu hissedeki tüm çizimler silinsin mi?')) window.__draw?.clear(); return; }

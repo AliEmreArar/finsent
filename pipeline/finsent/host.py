@@ -983,7 +983,11 @@ def run_job(job: str, settings: Settings | None = None, now: datetime | None = N
             return {"ok": True, "skipped": "closed: New York is not in session"}      # no request is made
         out = live.run(settings, (market,))
         info = out["markets"].get(market, {})
-        return {"ok": out["ok"], "market": market, **info}
+        res = {"ok": out["ok"], "market": market, **info}
+        if host_alerts() and info.get("n"):
+            # the prices just written are the ones a closed tab never compared with its alerts
+            _step(res, "alerts", alerts_check, settings)
+        return res
     if job == "daily-bist":
         # with the stocks, the index's own bar of the day (an instrument row). Metals and currencies are
         # still trading at this hour: nothing of theirs is finished, so nothing of theirs is written.
@@ -1029,6 +1033,18 @@ def run_job(job: str, settings: Settings | None = None, now: datetime | None = N
     if job in MODULE_JOBS:
         return module_job(job, settings, now or datetime.now())
     raise ValueError(f"unknown job: {job}")
+
+
+def host_alerts(env: dict | None = None) -> bool:
+    """Whether the live jobs check the alerts too (FINSENT_HOST_ALERTS=1). Off by default: it adds rows of a table of
+    people's own data (alert_events) to the serving database, which the owner turns on knowingly."""
+    return ((env if env is not None else os.environ).get("FINSENT_HOST_ALERTS") or "").strip() == "1"
+
+
+def alerts_check(settings: Settings) -> dict:
+    from . import alerts
+
+    return alerts.run(settings)
 
 
 def module_job(job: str, settings: Settings, now: datetime) -> dict:
