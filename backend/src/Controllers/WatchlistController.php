@@ -8,6 +8,7 @@ use FinSent\Auth;
 use FinSent\Db;
 use FinSent\Http;
 use FinSent\HttpError;
+use FinSent\Markets;
 
 /**
  * The symbols a person follows ("Takip listem"): a star on the stock / coin page adds or removes one, the market page
@@ -44,10 +45,22 @@ final class WatchlistController
         self::$ensured = true;
     }
 
-    /** The live market of a stored source (pure; tested): crypto, us and instrument are their own, every other source is a BIST stock. */
+    /**
+     * The live market of a stored source (pure; tested): a market of Markets::ALL or "instrument" (gold, FX and the
+     * indices have their own /api/live market), every other source is a BIST stock. Not Markets::of: that one files the
+     * instruments under "bist", whose live answer has no row for them.
+     */
     public static function marketOf(?string $source): string
     {
-        return in_array($source, ['crypto', 'us', 'instrument'], true) ? (string) $source : 'bist';
+        $src = (string) $source;
+        return $src === 'instrument' || isset(Markets::ALL[$src]) ? $src : 'bist';
+    }
+
+    /** SQL (pure; tested): the newest daily bar of each of $n symbols, one bound symbol each, as one UNION ALL. */
+    public static function newestBars(int $n): string
+    {
+        return implode(' UNION ALL ', array_fill(0, $n,
+            '(SELECT symbol, close, pct_change, trade_date FROM market_daily WHERE symbol = ? ORDER BY trade_date DESC LIMIT 1)'));
     }
 
     /**
@@ -67,14 +80,12 @@ final class WatchlistController
         if (!$rows) {
             return [];
         }
+        // Each symbol's newest day, one "ORDER BY trade_date DESC LIMIT 1" per symbol: a reverse range read of one row
+        // on the (symbol, trade_date) key. Grouping by symbol for the newest day is not: TiDB has no loose index scan,
+        // so it reads every daily bar of every listed symbol (about 300,000 for a full list of 50), on each star too.
         $syms = array_column($rows, 'symbol');
-        $in = implode(',', array_fill(0, count($syms), '?'));
-        // each symbol's newest day: one index lookup each on the (symbol, trade_date) key
-        $last = Db::all("SELECT m.symbol, m.close, m.pct_change, m.trade_date, c.title
-                           FROM market_daily m
-                           JOIN (SELECT symbol, MAX(trade_date) AS d FROM market_daily WHERE symbol IN ($in) GROUP BY symbol) l
-                             ON l.symbol = m.symbol AND l.d = m.trade_date
-                           LEFT JOIN companies c ON c.symbol = m.symbol", $syms);
+        $last = Db::all('SELECT u.symbol, u.close, u.pct_change, u.trade_date, c.title FROM ('
+            . self::newestBars(count($syms)) . ') u LEFT JOIN companies c ON c.symbol = u.symbol', $syms);
         $by = array_column($last, null, 'symbol');
         return array_map(function (array $r) use ($by) {
             $d = $by[$r['symbol']] ?? null;

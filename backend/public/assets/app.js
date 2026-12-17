@@ -134,6 +134,10 @@ const Live = (() => {
     every(fn) { beats.push(fn); },
     // the last answer held for a market, if it is still fresh (no request is made): the search box reads prices from it
     held(market) { const k = kept[market]; return k && Date.now() - k.at < 2 * EVERY ? k.answer : null; },
+    // The page's answer for a market without a request of its own, or null: the one in flight (a beat runs right after
+    // refresh starts the page's requests, so held() would still give the answer of the beat before), else one from
+    // this beat.
+    latest(market) { const k = kept[market]; return asking[market] || (k && Date.now() - k.at < EVERY ? Promise.resolve(k.answer) : null); },
     // one answer for a market, from what is held or asked for once; it watches nothing
     once(market) { const a = this.held(market); return a ? Promise.resolve(a) : ask(market); },
     // fn(market, answer) whenever a page's request for a market is answered; it stays through page changes and causes no request

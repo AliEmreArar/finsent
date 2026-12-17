@@ -4,7 +4,7 @@
 //    list as a card with the live price of each row (the daily close until a live price of a later day is there). The
 //    list is kept on the server in the person's own rows (GET/POST /api/watchlist), so it is the same on every device.
 //  * AlertForm: "Alarm kur" on the stock page (and the bell of each watchlist row) opens a small form: price above or
-//    below, the day's move up or down, RSI above or below, with the current price filled in. It posts to /api/alerts,
+//    below, the day's move up or down, RSI above or below, starting 5% away from the current price. It posts to /api/alerts,
 //    the same door the assistant uses, and the bell menu (agent.js) lists and deletes what was set.
 //
 // Uses app.js's globals (api, esc, px, chg, toast, Live, MONTHS); loaded after it.
@@ -13,11 +13,21 @@
 
   // ---- pure: watchlist and alert form helpers (backend/tests/js/watchlist.test.js) ----
   // A level as people type it: "310,5", "310.5", "1.330,50" and "1330.5" are all numbers; null when it is none.
-  // With both marks the comma is the decimal one (Turkish); with one of them, it is the decimal mark.
-  const parseLevel = (text) => {
+  // With both marks the comma is the decimal one (Turkish); a comma alone is the decimal mark. A dot alone is the
+  // decimal mark too ("310.5"), except in "1.330" or "100.000": dots that split the digits into groups of three are the
+  // Turkish thousands mark, the way the app itself prints prices. `near` (the price now, when known) settles that one
+  // case by magnitude: for a coin at 1,45 "1.500" is a dollar and a half, not fifteen hundred.
+  const parseLevel = (text, near = null) => {
     let s = String(text ?? '').trim().replace(/\s/g, '').replace(/^[%$₺]+|[%$₺]+$/g, '');
     if (s.includes(',') && s.includes('.')) s = s.replace(/\./g, '').replace(',', '.');
     else if (s.includes(',')) s = s.replace(',', '.');
+    else if (/^[+-]?[1-9]\d{0,2}(\.\d{3})+$/.test(s)) {
+      const grouped = Number(s.replace(/\./g, '')), n = Number(near);
+      // two or more dots can only be grouping; one is read as a decimal only when that is far nearer the price now
+      const dec = (s.match(/\./g) || []).length === 1 ? Math.abs(Number(s)) : NaN;
+      const off = (v) => Math.abs(Math.log(v / n));
+      s = n > 0 && dec > 0 && off(dec) < off(Math.abs(grouped)) ? s : s.replace(/\./g, '');
+    }
     if (!/^[+-]?(\d+\.?\d*|\.\d+)$/.test(s)) return null;
     const v = Number(s);
     return Number.isFinite(v) ? v : null;
@@ -26,31 +36,35 @@
   const KINDS = [
     { kind: 'price_above', label: 'Fiyat şunun üstüne çıkarsa', unit: 'price' },
     { kind: 'price_below', label: 'Fiyat şunun altına inerse', unit: 'price' },
-    { kind: 'change_above', label: 'Gün içinde % şu kadar yükselirse', unit: 'pct' },
-    { kind: 'change_below', label: 'Gün içinde % şu kadar düşerse', unit: 'pct' },
+    { kind: 'change_above', label: 'Günlük artış şu yüzdeyi geçerse', unit: 'pct' },
+    { kind: 'change_below', label: 'Günlük düşüş şu yüzdeyi geçerse', unit: 'pct' },
     { kind: 'rsi_above', label: 'RSI şunun üstüne çıkarsa', unit: 'rsi' },
     { kind: 'rsi_below', label: 'RSI şunun altına inerse', unit: 'rsi' },
   ];
-  // The value the form starts from: the price now for a price alert (a step above or below it would only be a guess),
-  // a move of 5% for a day's change, the usual 70 / 30 for RSI.
+  // The value the form starts from: 5% above or below the price now for a price alert (the price itself would fire on
+  // the next tick, an alert nobody meant to set), a move of 5% for a day's change, the usual 70 / 30 for RSI.
   const defaultLevel = (kind, price) => {
     if (kind.startsWith('change')) return 5;
     if (kind === 'rsi_above') return 70;
     if (kind === 'rsi_below') return 30;
-    const p = Number(price);
+    const p = Number(price) * (kind === 'price_above' ? 1.05 : 0.95);
     if (!(p > 0)) return '';
     const d = p >= 1 ? 2 : Math.min(12, 3 - Math.floor(Math.log10(p)));        // app.js pxDec: four significant digits below one
     return Number(p.toFixed(d));
   };
   // What the form sends to POST /api/alerts, or { error } in the words shown under the field. The server checks the
   // same (AlertController::level); this only spares a round trip for what is plainly not a level.
-  const alertBody = (symbol, kind, text, note = '') => {
+  // `now` is the price the form was opened with: a price alert already met by it would fire at once, so it is refused.
+  const alertBody = (symbol, kind, text, note = '', now = null) => {
     if (!KINDS.some((k) => k.kind === kind)) return { error: 'Bir alarm türü seç.' };
-    let v = parseLevel(text);
+    const price = kind.startsWith('price'), p = Number(now) > 0 ? Number(now) : null;
+    let v = parseLevel(text, price ? p : null);
     if (v === null) return { error: 'Bir sayı yaz (ör. 310,5).' };
     if (kind.startsWith('change')) v = Math.abs(v);             // "a fall of 5%" is 5 whichever way it is typed
     if (!(v > 0)) return { error: 'Değer sıfırdan büyük olmalı.' };
     if (kind.startsWith('rsi') && v > 100) return { error: 'RSI en çok 100 olabilir.' };
+    if (p && kind === 'price_above' && v <= p) return { error: 'Fiyat zaten bunun üstünde; daha yüksek bir değer yaz.' };
+    if (p && kind === 'price_below' && v >= p) return { error: 'Fiyat zaten bunun altında; daha düşük bir değer yaz.' };
     const n = String(note || '').trim().slice(0, 250);
     return { body: { symbol, kind, value: v, ...(n ? { note: n } : {}) } };
   };
@@ -96,7 +110,10 @@
     };
     btn.innerHTML = STAR;
     paint();
-    load().then(paint);
+    // not pressable before the list is read: has() would still say "not listed" and the toast would say the wrong thing.
+    // Read again on each visit, so a star set on another device shows here.
+    btn.disabled = true;
+    load(true).then(() => { btn.disabled = false; paint(); });
     btn.onclick = async () => {
       btn.disabled = true;
       try { await toggle(sym); } catch (e) { toast(e.message); } finally { btn.disabled = false; paint(); }
@@ -143,15 +160,15 @@
         AlertForm.open(b.dataset.sym, i ? rowPrice(i, live[i.market]?.[i.symbol]).price : null);
       });
     };
-    // Live prices of the markets on the list, only of its symbols. A market the page itself watches is read from what
-    // it holds (no second request); the others are asked for on the page's beat, every three minutes.
+    // Live prices of the markets on the list, only of its symbols. A market the page itself watches is read from the
+    // page's own request (Live.latest: the one in flight on the beat, so the rows keep step with the table under
+    // them rather than one beat behind); the others are asked for on the page's beat, every three minutes.
     const ask = () => {
       if (page !== Live.page || !box.isConnected) return;
       const by = {};
       (items || []).forEach((i) => (by[i.market] ||= []).push(i.symbol));
       for (const [m, syms] of Object.entries(by)) {
-        const held = Live.held(m);
-        const got = held ? Promise.resolve(held) : api(`/live?market=${m}&symbols=${syms.map(encodeURIComponent).join(',')}`).catch(() => null);
+        const got = Live.latest(m) || api(`/live?market=${m}&symbols=${syms.map(encodeURIComponent).join(',')}`).catch(() => null);
         got.then((a) => {
           if (!a) return;
           live[m] = Object.fromEntries((a.rows || []).map((r) => [r.symbol, r]));
@@ -160,7 +177,7 @@
       }
     };
     shown = { box, page, draw, ask };
-    load().then(() => { draw(); ask(); });
+    load(true).then(() => { draw(); ask(); });          // read again on each visit: the list may have changed on another device
     Live.every(ask);
   }
 
@@ -178,29 +195,37 @@
           <select class="field" id="al-kind">${KINDS.map((k) => `<option value="${k.kind}">${esc(k.label)}</option>`).join('')}</select>
           <label class="al-lbl" for="al-value">Değer</label>
           <div class="al-val"><input class="field num" id="al-value" inputmode="decimal" autocomplete="off" spellcheck="false"><span class="muted small" id="al-unit"></span></div>
+          <p class="muted small al-read" id="al-read" aria-live="polite"></p>
           <label class="al-lbl" for="al-note">Not <span class="muted small">(isteğe bağlı)</span></label>
           <input class="field" id="al-note" maxlength="250" autocomplete="off" placeholder="ör. stop seviyesi">
           <p class="al-err" id="al-err" role="alert"></p>
-          <p class="note" style="margin:6px 0 0">Alarm, uygulama açıkken dakikada bir kontrol edilir; tetiklenince zil menüsünde görünür.</p>
+          <p class="note" style="margin:6px 0 0">Alarm düzenli olarak kontrol edilir; tetiklenince zil menüsünde görünür.</p>
         </div>
         <div class="dlg-foot"><button class="btn" type="button" data-close>Vazgeç</button><button class="btn primary" type="submit" id="al-save">Alarmı kur</button></div></form>`;
       document.body.appendChild(d);
       const $d = (s) => d.querySelector(s);
-      const kind = $d('#al-kind'), value = $d('#al-value'), unit = $d('#al-unit'), err = $d('#al-err');
+      const kind = $d('#al-kind'), value = $d('#al-value'), unit = $d('#al-unit'), err = $d('#al-err'), read = $d('#al-read');
       const now = Number(price) > 0 ? Number(price) : null;
+      // a price is said back the way the app prints it, so "1.330" read as 1,33 (or the other way) shows before saving
+      const echo = () => {
+        const v = kind.value.startsWith('price') ? parseLevel(value.value, now) : null;
+        read.textContent = v !== null && v > 0 ? `= ${px(v)}` : '';
+      };
       const fill = () => {
         const k = KINDS.find((x) => x.kind === kind.value);
         value.value = String(defaultLevel(kind.value, now)).replace('.', ',');
         unit.textContent = k.unit === 'pct' ? '%' : k.unit === 'rsi' ? '0–100' : now ? `şu an ${px(now)}` : '';
         err.textContent = '';
+        echo();
       };
       kind.onchange = fill;
+      value.oninput = () => { err.textContent = ''; echo(); };
       fill();
       d.addEventListener('close', () => d.remove());
       d.addEventListener('click', (e) => { if (e.target === d || e.target.closest('[data-close]')) d.close(); });
       $d('form').onsubmit = async (e) => {
         e.preventDefault();
-        const b = alertBody(sym, kind.value, value.value, $d('#al-note').value);
+        const b = alertBody(sym, kind.value, value.value, $d('#al-note').value, now);
         if (b.error) { err.textContent = b.error; value.focus(); return; }
         const save = $d('#al-save');
         save.disabled = true;

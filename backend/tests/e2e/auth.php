@@ -916,6 +916,11 @@ try {
         [$s2, $r2] = $wa->call('POST', '/api/watchlist', ['symbol' => $wsym]);
         $check('watchlist: a guest stars a symbol; starring it again adds nothing', $s === 200 && $s2 === 200
             && array_column($r2['items'] ?? [], 'symbol') === [$wsym] && in_array($r2['items'][0]['market'] ?? '', ['bist', 'crypto'], true), [$s, $r, $s2]);
+        $newest = Db::one('SELECT trade_date, close FROM market_daily WHERE symbol = ? ORDER BY trade_date DESC LIMIT 1', [$wsym]);
+        $it = $r2['items'][0] ?? [];
+        $check('watchlist: a row carries the symbol\'s newest daily close (one ordered read per symbol)',
+            substr((string) ($it['as_of'] ?? ''), 0, 10) === substr((string) $newest['trade_date'], 0, 10)
+            && abs((float) ($it['close'] ?? 0) - (float) $newest['close']) < 1e-9, [$it, $newest]);
         [$s, $r] = $wb->call('GET', '/api/watchlist');
         $check('watchlist: another guest does not see it', $s === 200 && ($r['items'] ?? null) === [], [$s, $r]);
         [$s, $r] = $wb->call('POST', "/api/watchlist/$wsym/delete");
