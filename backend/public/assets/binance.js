@@ -492,7 +492,7 @@
           <div class="stat"><div class="l">Kâr/zarar</div><div class="v num ${cls(pf.pnl)}">${sgnPct(pf.pnl_pct)}</div></div>
           <div class="stat"><div class="l">Al-tut (eşit)</div><div class="v num ${cls(pf.hold_pct)}">${sgnPct(pf.hold_pct)}</div></div>
           <div class="stat"><div class="l">En büyük düşüş</div><div class="v num ${pf.max_drawdown_pct ? 'down' : ''}">${pf.max_drawdown_pct ? `-%${num(pf.max_drawdown_pct, 2)}` : '%0'}</div></div></div>
-        <div class="small muted">Gerçekleşen ${h.filled.orders} emir, toplam ${usd(h.filled.volume_usdt, 0)} işlem hacmi (Binance her işlemde yaklaşık %0,1 komisyon alır). Bütçe ${usd(h.budget_usdt)}${rebased ? `; zarar durdurdan sonra ${h.rebased_at ? `${fdate(h.rebased_at, true)} tarihinde ` : ''}yeniden başlatıldı, zarar durdur artık ${usd(h.stop_base_usdt)} üzerinden ölçülüyor (kâr/zarar ilk bütçeye göre)` : ''}.</div>
+        <div class="small muted">Gerçekleşen ${h.filled.orders} emir, toplam ${usd(h.filled.volume_usdt, 0)} işlem hacmi (Binance her işlemde yaklaşık %0,1 komisyon alır). Bütçe ${usd(h.budget_usdt)}${rebased ? `; zarar durdur ile durduktan sonra ${h.rebased_at ? `${fdate(h.rebased_at, true)} tarihinde ` : ''}yeniden başlatıldı; zarar durdur artık ${usd(h.stop_base_usdt)} üzerinden ölçülüyor (kâr/zarar ilk bütçeye göre)` : ''}.</div>
         <div style="height:200px;margin-top:8px"><canvas id="${cid}"></canvas></div>`
         : '<div class="small muted">Henüz değer kaydı yok: motor botun değerini 15 dakikada bir yazar.</div>'}
         ${dec.length ? `<details style="margin-top:8px" open><summary class="small">Grok'un son kararları (${asked}) · bekle kararları dahil${h.gated ? ` · ${h.gated} mumda Grok'a sorulmadı` : ''}</summary>

@@ -55,6 +55,8 @@ final class TradeBots
     public const AI_INTERVALS = ['5m', '15m', '30m', '1h', '4h'];
     public const DEFAULT_MAX_TRADES = 100;
     public const MIN_SPACING_MS = 3000;
+    /** How often a daily bot's run asks for its lease (2 s apart) before it gives up for the day. */
+    private const DAILY_LEASE_TRIES = 5;
     /** How long a rebalance may hold its bot at most (lease()): longer than the slowest one (some eight Binance calls of up to 20 s). */
     public const LEASE_S = 180;
     /** Columns added to trade_bots after the first deployment: added where missing (ensureTables). */
@@ -552,23 +554,38 @@ final class TradeBots
             self::note($botId, 'Stratejinin hedefleri geçersiz geldi; işlem yapılmadı.', $day);
             return ['status' => 'failed'];
         }
-        // one row per bot and day, written before anything is traded: a second request for the day stops here
-        try {
-            Db::exec("INSERT INTO bot_signals (bot_id, as_of, targets, status) VALUES (?, ?, ?, 'running')", [$botId, $day, json_encode($targets ?: new \stdClass())]);
-        } catch (\PDOException $e) {
-            if (str_contains($e->getMessage(), 'Duplicate') || $e->getCode() === '23000') {
-                return ['status' => 'skipped'];
-            }
-            throw $e;
+        // The bot's lease, as a live bot's rebalance takes it: the other bots of the key see its coins as busy while its
+        // orders are filled and not yet booked (syncHeld() would read a sale under way as coins sold outside the bots),
+        // and the page's "sell all" waits for it. The page holds the lease only for seconds: waited for a little.
+        $leased = false;
+        for ($try = 0; $try < self::DAILY_LEASE_TRIES && !($leased = self::lease($botId, false)); $try++) {
+            sleep(2);
         }
-        $signalId = (int) Db::pdo()->lastInsertId();
-        try {
-            $res = self::rebalance($bot, $targets, "s$signalId");
-        } catch (\Throwable $e) {
-            $msg = $e instanceof BinanceError ? $e->getMessage() : 'Beklenmeyen hata: ' . mb_substr($e->getMessage(), 0, 200);
-            Db::exec("UPDATE bot_signals SET status = 'failed', result = ? WHERE id = ?", [json_encode(['error' => $msg], JSON_UNESCAPED_UNICODE), $signalId]);
-            self::note($botId, $msg, $day);
+        if (!$leased) {
+            self::note($botId, 'Bot o sırada başka bir işlemdeydi (ör. sayfadan satış); bugünkü sinyal işlenmedi.', $day);
             return ['status' => 'failed'];
+        }
+        try {
+            // one row per bot and day, written before anything is traded: a second request for the day stops here
+            try {
+                Db::exec("INSERT INTO bot_signals (bot_id, as_of, targets, status) VALUES (?, ?, ?, 'running')", [$botId, $day, json_encode($targets ?: new \stdClass())]);
+            } catch (\PDOException $e) {
+                if (str_contains($e->getMessage(), 'Duplicate') || $e->getCode() === '23000') {
+                    return ['status' => 'skipped'];
+                }
+                throw $e;
+            }
+            $signalId = (int) Db::pdo()->lastInsertId();
+            try {
+                $res = self::rebalance($bot, $targets, "s$signalId");
+            } catch (\Throwable $e) {
+                $msg = $e instanceof BinanceError ? $e->getMessage() : 'Beklenmeyen hata: ' . mb_substr($e->getMessage(), 0, 200);
+                Db::exec("UPDATE bot_signals SET status = 'failed', result = ? WHERE id = ?", [json_encode(['error' => $msg], JSON_UNESCAPED_UNICODE), $signalId]);
+                self::note($botId, $msg, $day);
+                return ['status' => 'failed'];
+            }
+        } finally {
+            self::release($botId);
         }
         $failed = count(array_filter($res['orders'], fn($o) => !$o['ok']));
         Db::exec('UPDATE bot_signals SET status = ?, result = ? WHERE id = ?', [$failed ? 'partial' : 'done', json_encode($res, JSON_UNESCAPED_UNICODE), $signalId]);
@@ -640,12 +657,13 @@ final class TradeBots
      * @param array<string,float> $account the account's free + locked quantity of each symbol's coin
      * @param array<string,float> $others the other bots of the key: their quantity per symbol
      * @param list<string> $busy
-     * @return array{held: array<string,float>, cut: array<string,array{0:float,1:float}>}
+     * @return array{held: array<string,float>, cut: array<string,array{0:float,1:float}>, ratio: array<string,float>}
+     *         ratio: what is left of every claim on a cut symbol (have / claims), for the other bots' shares (syncHeld)
      */
     public static function reconcile(array $mine, array $account, array $others, array $busy = []): array
     {
         $held = $mine;
-        $cut = [];
+        $cut = $ratio = [];
         foreach ($mine as $sym => $q) {
             $q = (float) $q;
             if ($q <= 0 || in_array($sym, $busy, true) || !array_key_exists($sym, $account)) {
@@ -659,8 +677,54 @@ final class TradeBots
             $share = $have * $q / $claims;
             $held[$sym] = $share;
             $cut[$sym] = [$q, $share];
+            $ratio[$sym] = $have / $claims;
         }
-        return ['held' => $held, 'cut' => $cut];
+        return ['held' => $held, 'cut' => $cut, 'ratio' => $ratio];
+    }
+
+    /** The start of the correction syncHeld() writes on a bot's status line (an older one is replaced, not repeated). */
+    private const CORRECTION = 'Botun coinlerinin bir kısmı hesapta yok';
+
+    /**
+     * A bot's status line after syncHeld() corrected its coins (pure; tested). A line saying the stop-loss stopped the
+     * bot keeps that start, with the correction after it: a resume moves the stop-loss base to the cash only when the
+     * line starts with "Zarar durdur" (ExchangeController::botAction), and the card says why the bot is paused. An older
+     * correction on the line gives way to the new one. Any other line is replaced.
+     */
+    public static function statusWithCorrection(?string $old, string $correction): string
+    {
+        $old = (string) $old;
+        if (!str_starts_with($old, 'Zarar durdur')) {
+            return $correction;
+        }
+        $at = mb_strpos($old, self::CORRECTION);
+        $stop = rtrim($at === false ? $old : mb_substr($old, 0, $at));
+        // the stop's own sentence first, cut if need be so the whole line fits the column (400) with the correction
+        return mb_substr($stop, 0, max(40, 399 - mb_strlen($correction))) . ' ' . $correction;
+    }
+
+    /**
+     * Where a fee paid in a third coin (BNB) is taken from (pure; tested): from the bot's own position in that coin as
+     * far as it goes (the coin left the account; taking its USDT value off the cash as well would charge it twice, since
+     * the next syncHeld() would then find the account short of the bot's BNB and cut it too), the rest from its cash.
+     * @param array<string,float> $fees asset => amount
+     * @param array<string,float> $held the bot's coins by symbol
+     * @return array{coins: array<string,float>, cash: array<string,float>} symbol => amount off the position; asset => amount priced off the cash
+     */
+    public static function feeFrom(array $fees, array $held): array
+    {
+        $coins = $cash = [];
+        foreach ($fees as $asset => $amount) {
+            $amount = (float) $amount;
+            $own = max(0.0, (float) ($held[$asset . 'USDT'] ?? 0));
+            if ($own > 0 && $amount > 0) {
+                $coins[$asset . 'USDT'] = min($own, $amount);
+            }
+            if ($amount - $own > 1e-12) {
+                $cash[$asset] = $amount - min($own, $amount);
+            }
+        }
+        return ['coins' => $coins, 'cash' => $cash];
     }
 
     /** A bot's value with these prices: its cash and its coins (a coin without a price counts 0). @param array<string,float> $held @param array<string,float> $prices */
@@ -1225,11 +1289,15 @@ final class TradeBots
                 if ($maxOrders !== null && count($orders) >= $maxOrders) {
                     return ['orders' => $orders, 'capped' => true];
                 }
-                $res = self::place($client, $bot, $o, "fs{$tag}{$side[0]}{$i}");
-                $orders[] = $res;
+                $res = self::place($client, $bot, $o, "fs{$tag}{$side[0]}{$i}", $prices);
                 if ($res['ok']) {
                     $held[$o['symbol']] = ($held[$o['symbol']] ?? 0) + ($o['side'] === 'buy' ? $res['qty'] : -$res['qty']);
+                    foreach ($res['fee_coins'] ?? [] as $sym => $q) {   // a BNB fee taken off the bot's BNB
+                        $held[$sym] = max(0.0, ($held[$sym] ?? 0) - $q);
+                    }
                 }
+                unset($res['fee_coins']);
+                $orders[] = $res;
             }
         }
         return ['orders' => $orders];
@@ -1246,13 +1314,18 @@ final class TradeBots
     }
 
     /**
-     * An account answer as [free per asset, free + locked per asset] (pure).
+     * An account answer as [free per asset, free + locked per asset] (pure; tested). An answer with no list of balances
+     * is refused: Binance::call() gives [] for a body that is not JSON (an empty or HTML page from a proxy), and read as
+     * "the account holds nothing" it would make syncHeld() take every coin off the bots' books.
      * @return array{0: array<string,float>, 1: array<string,float>}
      */
     public static function balancesOf(array $account): array
     {
+        if (!isset($account['balances']) || !is_array($account['balances'])) {
+            throw new BinanceError('Binance hesap bilgisini eksik verdi (bakiye listesi yok); botun coinlerine dokunulmadı, sonra yeniden denenecek.', 0, 0);
+        }
         $free = $total = [];
-        foreach ($account['balances'] ?? [] as $b) {
+        foreach ($account['balances'] as $b) {
             $a = (string) ($b['asset'] ?? '');
             $free[$a] = (float) ($b['free'] ?? 0);
             $total[$a] = $free[$a] + (float) ($b['locked'] ?? 0);
@@ -1262,9 +1335,12 @@ final class TradeBots
 
     /**
      * The bot's coins brought to what the account holds (reconcile()), read with one account request; call it only while
-     * holding the bot's lease (or for a daily bot, from its once-a-day run), since a sale of this bot filled on Binance
-     * and not yet booked would look like a shortfall. A cut position keeps its cost in proportion and the person is told
-     * on the bot's card.
+     * holding the bot's lease (a daily bot takes it for its run too), since a sale of this bot filled on Binance and not
+     * yet booked would look like a shortfall. Where the account is short of a coin, every bot of the key holding it is
+     * cut in this one pass, each to its share of the claims as they stood before any cut: cut one bot at a time, the
+     * next would weigh its claim against shares already cut, and the shares would add up to more than the account
+     * has. A position is changed only if it is still what was read (a trade or another sync in between wins). A cut
+     * position keeps its cost in proportion and the person is told on each bot's card.
      * @param array<string,mixed> $bot a trade_bots row (id, key_id)
      * @return array{0: array<string,float>, 1: array<string,float>} [the bot's coins, the account's free balances]
      */
@@ -1281,35 +1357,62 @@ final class TradeBots
             $base = self::baseOf((string) $sym);
             $account[$sym] = $base !== null ? (float) ($total[$base] ?? 0) : 0.0;   // omitZeroBalances: a coin not listed is none
         }
-        $others = $busy = [];
-        foreach (Db::all("SELECT p.symbol, p.qty, b.last_trade_at > CURRENT_TIMESTAMP(3) AS busy FROM bot_positions p JOIN trade_bots b ON b.id = p.bot_id
+        $others = $busy = $rows = [];
+        foreach (Db::all("SELECT p.bot_id, p.symbol, p.qty, b.last_trade_at > CURRENT_TIMESTAMP(3) AS busy FROM bot_positions p JOIN trade_bots b ON b.id = p.bot_id
                            WHERE b.key_id = ? AND b.id <> ? AND b.status IN ('active','paused') AND p.qty > 0",
                 [(int) ($bot['key_id'] ?? 0), $botId]) as $o) {
-            $others[(string) $o['symbol']] = ($others[(string) $o['symbol']] ?? 0) + (float) $o['qty'];
+            $sym = (string) $o['symbol'];
+            $others[$sym] = ($others[$sym] ?? 0) + (float) $o['qty'];
+            $rows[$sym][] = [(int) $o['bot_id'], (float) $o['qty']];
             if ((int) $o['busy'] === 1) {
-                $busy[] = (string) $o['symbol'];
+                $busy[] = $sym;
             }
         }
         $r = self::reconcile($held, $account, $others, $busy);
         if (!$r['cut']) {
             return [$held, $free];
         }
-        $said = [];
+        $said = [];                                         // bot id => what was corrected of its coins
         foreach ($r['cut'] as $sym => [$was, $now]) {
-            if ($now <= 0) {
-                Db::exec('DELETE FROM bot_positions WHERE bot_id = ? AND symbol = ?', [$botId, $sym]);
-                unset($r['held'][$sym]);
-            } else {
-                Db::exec('UPDATE bot_positions SET qty = ?, cost_usdt = cost_usdt * ? WHERE bot_id = ? AND symbol = ?', [$now, $now / $was, $botId, $sym]);
-            }
             $coin = (string) self::baseOf((string) $sym);
-            $said[] = $now <= 0 ? "$coin hesapta yok" : "$coin " . self::qtyText($was) . ' yerine ' . self::qtyText($now);
-            error_log("[finsent] bot $botId: $sym position $was cut to $now (the account holds less)");
+            foreach ([[$botId, $was], ...($rows[$sym] ?? [])] as [$id, $q]) {
+                $to = $id === $botId ? $now : $q * $r['ratio'][$sym];
+                if (!self::cutPosition($id, (string) $sym, $q, $to)) {
+                    if ($id === $botId) {                   // changed meanwhile: this bot goes on with what the table says
+                        $r['held'][$sym] = (float) (Db::one('SELECT qty FROM bot_positions WHERE bot_id = ? AND symbol = ?', [$botId, $sym])['qty'] ?? 0);
+                    }
+                    continue;
+                }
+                $said[$id][] = $to <= 0 ? "$coin hesapta yok" : "$coin " . self::qtyText($q) . ' yerine ' . self::qtyText($to);
+                error_log("[finsent] bot $id: $sym position $q cut to $to (the account holds less; synced by bot $botId)");
+            }
+            if (($r['held'][$sym] ?? 0) <= 0) {
+                unset($r['held'][$sym]);
+            }
         }
-        self::$corrected[$botId] = 'Botun coinlerinin bir kısmı hesapta yok (elle ya da Binance\'te satılmış olabilir); bot kendi payını hesaptakine göre düzeltti: '
-            . implode(', ', $said) . '.';
-        self::note($botId, self::$corrected[$botId]);
+        foreach ($said as $id => $list) {
+            self::$corrected[$id] = self::CORRECTION . ' (elle ya da Binance\'te satılmış olabilir); bot kendi payını hesaptakine göre düzeltti: '
+                . implode(', ', $list) . '.';
+            $old = Db::one('SELECT last_status FROM trade_bots WHERE id = ?', [$id])['last_status'] ?? null;
+            self::note($id, self::statusWithCorrection($old, self::$corrected[$id]));
+        }
         return [$r['held'], $free];
+    }
+
+    /**
+     * One position set from $was to $to (removed at 0), only if it still holds $was: false when a trade or another
+     * sync changed it after it was read. The cost follows the quantity.
+     */
+    private static function cutPosition(int $bot, string $sym, float $was, float $to): bool
+    {
+        // compared with a tolerance: the quantity went through PHP floats and back to the driver as text
+        $same = 'ABS(qty - ?) <= ?';
+        $tol = max(1e-12, abs($was) * 1e-9);
+        if ($to <= 0) {
+            return Db::exec("DELETE FROM bot_positions WHERE bot_id = ? AND symbol = ? AND $same", [$bot, $sym, $was, $tol]) === 1;
+        }
+        return Db::exec("UPDATE bot_positions SET qty = ?, cost_usdt = cost_usdt * ? WHERE bot_id = ? AND symbol = ? AND $same",
+            [$to, $was > 0 ? $to / $was : 1.0, $bot, $sym, $was, $tol]) === 1;
     }
 
     /** A coin amount for a sentence: up to 8 decimals, no trailing zeros, Turkish decimal comma. */
@@ -1360,10 +1463,12 @@ final class TradeBots
 
     /**
      * One market order for a bot, kept with what it did to the bot's cash and coins (in one transaction with its record).
+     * A manual order ($bot without an id) is only recorded.
      * @param array<string,mixed> $o a row of plan()
+     * @param array<string,float>|null $prices prices already read in this rebalance, used to price a fee in BNB
      * @return array<string,mixed>
      */
-    public static function place(Binance $client, array $bot, array $o, string $clientId): array
+    public static function place(Binance $client, array $bot, array $o, string $clientId, ?array $prices = null): array
     {
         $base = (string) self::baseOf($o['symbol']);
         try {
@@ -1373,18 +1478,6 @@ final class TradeBots
             return ['ok' => false, 'symbol' => $o['symbol'], 'side' => $o['side'], 'error' => $e->getMessage()];
         }
         $f = Binance::fillOf($ans + ['side' => strtoupper($o['side'])], $base, 'USDT');
-        // A fee paid in a third coin (BNB, with Binance's "pay fees with BNB") is a cost of the trade as much as one
-        // taken in USDT: priced now and taken off the bot's cash the same way (a buy costs more, a sale brings less).
-        // When the price cannot be read the fee stays in the note only, as before.
-        $feeUsd = 0.0;
-        if ($f['fee_assets']) {
-            try {
-                $feeUsd = self::feeUsdt($f['fee_assets'], $client->prices(array_map(fn($a) => $a . 'USDT', array_keys($f['fee_assets']))));
-            } catch (\Throwable $e) {
-                error_log('[finsent] fee not priced: ' . $e->getMessage());
-            }
-            $f['quote'] += $o['side'] === 'buy' ? $feeUsd : -$feeUsd;
-        }
         $pdo = Db::pdo();
         $pdo->beginTransaction();
         try {
@@ -1406,16 +1499,81 @@ final class TradeBots
                     Db::exec('UPDATE trade_bots SET cash_usdt = cash_usdt + ? WHERE id = ?', [$f['quote'], $botId]);
                 }
             }
-            self::record($bot, $o['symbol'], $o['side'], $f['qty'], $f['quote'], $f['price'], (string) ($ans['status'] ?? 'FILLED'),
-                isset($ans['orderId']) ? (string) $ans['orderId'] : null, trim(($o['why'] ?? '') . ($f['fee_other'] !== '' ? " · komisyon {$f['fee_other']}"
-                . ($feeUsd > 0 ? ' (≈ ' . number_format($feeUsd, 4, ',', '.') . ' USDT, bottan düşüldü)' : '') : '')));
+            $orderRow = self::record($bot, $o['symbol'], $o['side'], $f['qty'], $f['quote'], $f['price'], (string) ($ans['status'] ?? 'FILLED'),
+                isset($ans['orderId']) ? (string) $ans['orderId'] : null, trim(($o['why'] ?? '') . ($f['fee_other'] !== '' ? " · komisyon {$f['fee_other']}" : '')));
             $pdo->commit();
         } catch (\Throwable $e) {
             $pdo->rollBack();
             error_log('[finsent] bot order kept badly: ' . $e->getMessage());
             throw $e;
         }
-        return ['ok' => true, 'symbol' => $o['symbol'], 'side' => $o['side'], 'qty' => $f['qty'], 'quote' => round($f['quote'], 2), 'price' => $f['price']];
+        // the fill is booked; a fee in a third coin is the bot's in a second, small step (a slow price request here
+        // can no longer keep the fill itself from being booked)
+        $feeCoins = $botId && $f['fee_assets'] ? self::chargeFee($client, $botId, $orderRow, $o, $f['fee_assets'], $prices) : [];
+        return ['ok' => true, 'symbol' => $o['symbol'], 'side' => $o['side'], 'qty' => $f['qty'], 'quote' => round($f['quote'], 2), 'price' => $f['price'],
+                'fee_coins' => $feeCoins];
+    }
+
+    /**
+     * A fee a bot's order paid in a third coin (BNB, with Binance's "pay fees with BNB"), made the bot's cost as much as
+     * one taken in USDT: off its own position in that coin where it holds one (feeFrom()), else priced and taken off its
+     * cash (on a buy it is part of the coin's cost too). When the price cannot be read, the fee stays in the note only.
+     * A failure here is logged and leaves the booked fill as it is.
+     * @param array<string,float> $fees asset => amount
+     * @param array<string,float>|null $prices
+     * @return array<string,float> what was taken off the bot's positions, by symbol
+     */
+    private static function chargeFee(Binance $client, int $botId, int $orderRow, array $o, array $fees, ?array $prices): array
+    {
+        try {
+            $split = self::feeFrom($fees, self::held($botId));
+            $usd = 0.0;
+            if ($split['cash']) {
+                $pairs = array_map(fn($a) => $a . 'USDT', array_keys($split['cash']));
+                if ($prices === null || array_diff($pairs, array_keys($prices))) {
+                    $prices = $client->prices($pairs);
+                }
+                $usd = self::feeUsdt($split['cash'], $prices);
+            }
+            $pdo = Db::pdo();
+            $pdo->beginTransaction();
+            try {
+                foreach ($split['coins'] as $sym => $q) {
+                    $pos = Db::one('SELECT qty FROM bot_positions WHERE bot_id = ? AND symbol = ?', [$botId, $sym]);
+                    $was = (float) ($pos['qty'] ?? 0);
+                    if ($was <= 0) {
+                        continue;
+                    }
+                    $left = max(0.0, $was - $q);
+                    if ($left <= 0) {
+                        Db::exec('DELETE FROM bot_positions WHERE bot_id = ? AND symbol = ?', [$botId, $sym]);
+                    } else {
+                        Db::exec('UPDATE bot_positions SET qty = ?, cost_usdt = cost_usdt * ? WHERE bot_id = ? AND symbol = ?', [$left, $left / $was, $botId, $sym]);
+                    }
+                }
+                if ($usd > 0) {
+                    Db::exec('UPDATE trade_bots SET cash_usdt = cash_usdt - ? WHERE id = ?', [$usd, $botId]);
+                    if ($o['side'] === 'buy') {
+                        Db::exec('UPDATE bot_positions SET cost_usdt = cost_usdt + ? WHERE bot_id = ? AND symbol = ?', [$usd, $botId, $o['symbol']]);
+                    }
+                }
+                $said = implode(', ', array_filter([
+                    $split['coins'] ? 'botun ' . implode(', ', array_map(fn($s) => (string) self::baseOf((string) $s), array_keys($split['coins']))) . ' payından düşüldü' : '',
+                    $usd > 0 ? '≈ ' . number_format($usd, 4, ',', '.') . ' USDT bottan düşüldü' : '']));
+                if ($said !== '' && $orderRow > 0) {
+                    Db::exec('UPDATE exchange_orders SET note = ? WHERE id = ?',
+                        [mb_substr((string) (Db::one('SELECT note FROM exchange_orders WHERE id = ?', [$orderRow])['note'] ?? '') . " ($said)", 0, 255), $orderRow]);
+                }
+                $pdo->commit();
+            } catch (\Throwable $e) {
+                $pdo->rollBack();
+                throw $e;
+            }
+            return $split['coins'];
+        } catch (\Throwable $e) {
+            error_log("[finsent] bot $botId: fee not charged: " . $e->getMessage());
+            return [];
+        }
     }
 
     /**
@@ -1432,11 +1590,13 @@ final class TradeBots
         return $sum;
     }
 
-    public static function record(array $bot, string $symbol, string $side, ?float $qty, ?float $quote, ?float $price, string $status, ?string $orderId, ?string $note): void
+    /** One order kept in exchange_orders; @return int its row id */
+    public static function record(array $bot, string $symbol, string $side, ?float $qty, ?float $quote, ?float $price, string $status, ?string $orderId, ?string $note): int
     {
         Db::exec('INSERT INTO exchange_orders (owner, key_id, network, bot_id, symbol, side, qty, quote_usdt, price, status, order_id, note)
                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             [$bot['owner'], (int) $bot['key_id'], $bot['network'], isset($bot['id']) ? (int) $bot['id'] : null, $symbol, $side, $qty, $quote, $price,
              mb_substr($status, 0, 16), $orderId, $note !== null ? mb_substr($note, 0, 255) : null]);
+        return (int) Db::pdo()->lastInsertId();
     }
 }

@@ -1343,9 +1343,16 @@ check('binance: signature, steps, rules, fills and messages', function (): void 
     $T = \FinSent\Services\TradeBots::class;
     eq(round($T::feeUsdt(['BNB' => 0.00015, 'XYZ' => 3.0], ['BNBUSDT' => 600.0]), 6), 0.09);       // a coin without a price counts 0
     eq($T::feeUsdt([], []), 0.0);
-    // place() takes the priced fee off the bot's cash: a buy costs more, a sale brings less
+    // the fee is the bot's only (a manual order has no bot id), charged after the fill is booked
     $src = (string) file_get_contents((string) (new \ReflectionClass($T))->getFileName());
-    eq(str_contains($src, "\$f['quote'] += \$o['side'] === 'buy' ? \$feeUsd : -\$feeUsd;"), true);
+    eq(str_contains($src, "\$feeCoins = \$botId && \$f['fee_assets'] ? self::chargeFee("), true);
+    eq(strpos($src, '$pdo->commit();', strpos($src, 'public static function place(')) < strpos($src, 'self::chargeFee(', strpos($src, 'public static function place(')), true);
+    // a bot that holds BNB pays a BNB fee from its BNB, not twice (cash and then the sync's cut of its BNB)
+    eq($T::feeFrom(['BNB' => 0.0001], ['BNBUSDT' => 0.5, 'ETHUSDT' => 1.0]), ['coins' => ['BNBUSDT' => 0.0001], 'cash' => []]);
+    eq($T::feeFrom(['BNB' => 0.0001], ['ETHUSDT' => 1.0]), ['coins' => [], 'cash' => ['BNB' => 0.0001]]);
+    $part = $T::feeFrom(['BNB' => 0.0003], ['BNBUSDT' => 0.0001]);                               // only dust of BNB left: the rest from the cash
+    eq([$part['coins'], round($part['cash']['BNB'], 8)], [['BNBUSDT' => 0.0001], 0.0002]);
+    eq($T::feeFrom([], ['BNBUSDT' => 1.0]), ['coins' => [], 'cash' => []]);
     eq(str_contains($B::explain(400, -2015, 'Invalid API-key'), 'IP kısıtı'), true);
     eq($B::explain(400, -2010, 'Account has insufficient balance for requested action.'), 'Bakiye yetersiz.');
     eq(str_contains($B::explain(400, -1013, 'Filter failure: NOTIONAL'), 'en küçük'), true);
@@ -1960,11 +1967,11 @@ check('bots: the gain is measured from the starting budget, also after a resume 
 check('bots: coins sold outside the bot are taken off its books, shared fairly between the bots of a key', function (): void {
     $T = \FinSent\Services\TradeBots::class;
     // nothing missing (or more: the person's own coins): unchanged
-    eq($T::reconcile(['BTCUSDT' => 0.01], ['BTCUSDT' => 0.05], []), ['held' => ['BTCUSDT' => 0.01], 'cut' => []]);
+    eq($T::reconcile(['BTCUSDT' => 0.01], ['BTCUSDT' => 0.05], []), ['held' => ['BTCUSDT' => 0.01], 'cut' => [], 'ratio' => []]);
     eq($T::reconcile(['BTCUSDT' => 0.01], ['BTCUSDT' => 0.0099999999], [])['cut'], []);           // rounding is not a sale
     // sold by hand: the bot has nothing left of it
     eq($T::reconcile(['BTCUSDT' => 0.01, 'ETHUSDT' => 1.0], ['BTCUSDT' => 0.0, 'ETHUSDT' => 1.0], []),
-       ['held' => ['BTCUSDT' => 0.0, 'ETHUSDT' => 1.0], 'cut' => ['BTCUSDT' => [0.01, 0.0]]]);
+       ['held' => ['BTCUSDT' => 0.0, 'ETHUSDT' => 1.0], 'cut' => ['BTCUSDT' => [0.01, 0.0]], 'ratio' => ['BTCUSDT' => 0.0]]);
     // two bots claim 3 ETH, the account has 1.5: each keeps half of its claim
     $r = $T::reconcile(['ETHUSDT' => 1.0], ['ETHUSDT' => 1.5], ['ETHUSDT' => 2.0]);
     eq([round($r['held']['ETHUSDT'], 8), array_keys($r['cut'])], [0.5, ['ETHUSDT']]);
@@ -1973,6 +1980,42 @@ check('bots: coins sold outside the bot are taken off its books, shared fairly b
     eq($T::reconcile(['ETHUSDT' => 1.0], [], [])['cut'], []);
     eq($T::balancesOf(['balances' => [['asset' => 'BTC', 'free' => '0.5', 'locked' => '0.25'], ['asset' => 'USDT', 'free' => '10', 'locked' => '0']]]),
        [['BTC' => 0.5, 'USDT' => 10.0], ['BTC' => 0.75, 'USDT' => 10.0]]);
+    eq($T::balancesOf(['balances' => []]), [[], []]);                                           // an account with no coins at all
+    // an answer without a list of balances (Binance::call() gives [] for an empty or HTML body) is refused, not read as "nothing"
+    foreach ([[], ['code' => 0], ['balances' => null]] as $bad) {
+        $threw = false;
+        try {
+            $T::balancesOf($bad);
+        } catch (\FinSent\Services\BinanceError $e) {
+            $threw = str_contains($e->getMessage(), 'bakiye listesi yok');
+        }
+        eq($threw, true);
+    }
+    // two bots share a coin: whichever syncs first cuts both from the uncut claims (1 and 2 of 1.5 ETH), so the shares
+    // add up to what the account has, and the other bot's later sync finds nothing to change
+    $a = $T::reconcile(['ETHUSDT' => 1.0], ['ETHUSDT' => 1.5], ['ETHUSDT' => 2.0]);
+    $b = 2.0 * $a['ratio']['ETHUSDT'];
+    eq([round($a['held']['ETHUSDT'], 8), round($b, 8), round($a['held']['ETHUSDT'] + $b, 8)], [0.5, 1.0, 1.5]);
+    eq($T::reconcile(['ETHUSDT' => $b], ['ETHUSDT' => 1.5], ['ETHUSDT' => $a['held']['ETHUSDT']])['cut'], []);
+    eq(str_contains($src = (string) file_get_contents((string) (new \ReflectionClass($T))->getFileName()),
+        '$to = $id === $botId ? $now : $q * $r[\'ratio\'][$sym];'), true);
+    // a daily bot takes its lease around its rebalance: the other bots see its coins as busy meanwhile
+    $run = substr($src, strpos($src, 'public static function runOne('), 4000);
+    eq(strpos($run, 'self::lease($botId, false)') < strpos($run, 'self::rebalance($bot, $targets, "s$signalId")'), true);
+    eq(str_contains($run, 'self::release($botId);'), true);
+    // the correction keeps a stop-loss line's start, so a resume still moves the stop-loss base to the cash
+    $stop = 'Zarar durdur: botun değeri 80,00 USDT, sınır 85,00 USDT. Coinler satıldı, bot duraklatıldı (1 satış olmadı: elle kontrol et).';
+    $fix = 'Botun coinlerinin bir kısmı hesapta yok (elle ya da Binance\'te satılmış olabilir); bot kendi payını hesaptakine göre düzeltti: ETH hesapta yok.';
+    $line = $T::statusWithCorrection($stop, $fix);
+    eq([str_starts_with($line, 'Zarar durdur'), str_ends_with($line, $fix), str_contains($line, '(1 satış olmadı')], [true, true, true]);
+    eq(substr_count($T::statusWithCorrection($line, $fix), 'Botun coinlerinin'), 1);                // an older correction gives way
+    eq($T::statusWithCorrection('Son sinyal: 2 emir verildi.', $fix), $fix);
+    eq($T::statusWithCorrection(null, $fix), $fix);
+    eq(mb_strlen($T::statusWithCorrection(str_repeat('Zarar durdur ', 40), $fix)) <= 400, true);
+    eq(str_starts_with($T::statusWithCorrection(str_repeat('Zarar durdur ', 40), $fix), 'Zarar durdur'), true);
+    $x = (string) file_get_contents((string) (new \ReflectionClass(\FinSent\Controllers\ExchangeController::class))->getFileName());
+    eq(str_contains($x, "\$rebase = str_starts_with((string) \$bot['last_status'], 'Zarar durdur')"), true);
+    eq(str_contains($src, 'self::note($id, self::statusWithCorrection($old, self::$corrected[$id]));'), true);
     // a sale by hand leaves the bots' coins unless told otherwise
     $X = \FinSent\Controllers\ExchangeController::class;
     eq([$X::manualFree(1.0, 0.4, false), $X::manualFree(0.3, 0.4, false), $X::manualFree(0.3, 0.4, true), $X::manualFree(1.0, 0.0, false)], [0.6, 0.0, 0.3, 1.0]);
