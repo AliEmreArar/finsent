@@ -1336,6 +1336,16 @@ check('binance: signature, steps, rules, fills and messages', function (): void 
     $sell = $B::fillOf(['side' => 'SELL', 'executedQty' => '0.001', 'cummulativeQuoteQty' => '60', 'fills' => [
         ['commission' => '0.06', 'commissionAsset' => 'USDT'], ['commission' => '0.0001', 'commissionAsset' => 'BNB']]], 'BTC', 'USDT');
     eq([$sell['qty'], round($sell['quote'], 2), $sell['fee_other']], [0.001, 59.94, '0.0001 BNB']);
+    // a fee in a third coin leaves qty and quote alone and comes back as amounts, for the bot to price
+    $bnb = $B::fillOf(['side' => 'BUY', 'executedQty' => '0.001', 'cummulativeQuoteQty' => '60', 'fills' => [
+        ['commission' => '0.0001', 'commissionAsset' => 'BNB'], ['commission' => '0.00005', 'commissionAsset' => 'BNB']]], 'BTC', 'USDT');
+    eq([$bnb['qty'], $bnb['quote'], round($bnb['fee_assets']['BNB'], 8), $buy['fee_assets']], [0.001, 60.0, 0.00015, []]);
+    $T = \FinSent\Services\TradeBots::class;
+    eq(round($T::feeUsdt(['BNB' => 0.00015, 'XYZ' => 3.0], ['BNBUSDT' => 600.0]), 6), 0.09);       // a coin without a price counts 0
+    eq($T::feeUsdt([], []), 0.0);
+    // place() takes the priced fee off the bot's cash: a buy costs more, a sale brings less
+    $src = (string) file_get_contents((string) (new \ReflectionClass($T))->getFileName());
+    eq(str_contains($src, "\$f['quote'] += \$o['side'] === 'buy' ? \$feeUsd : -\$feeUsd;"), true);
     eq(str_contains($B::explain(400, -2015, 'Invalid API-key'), 'IP kısıtı'), true);
     eq($B::explain(400, -2010, 'Account has insufficient balance for requested action.'), 'Bakiye yetersiz.');
     eq(str_contains($B::explain(400, -1013, 'Filter failure: NOTIONAL'), 'en küçük'), true);
@@ -1453,8 +1463,8 @@ check('live and AI bots: intervals, weights, stop-loss, prompts, candle times, c
     $c = $T::liveConfig(['timeframe' => '1w', 'commissionBps' => 7]);
     eq([$c['timeframe'], $c['startDate'], $c['commissionBps']], ['1d', null, 7.0]);
     // a table made before the live bots gets only its missing columns
-    eq(array_keys($T::missingColumns(['id', 'mode', 'bar_interval', 'prompt', 'news', 'stop_loss_pct', 'max_trades_day', 'last_bar_at', 'last_targets'])), ['last_trade_at', 'last_reason']);
-    eq(count($T::missingColumns([])), 10);
+    eq(array_keys($T::missingColumns(['id', 'mode', 'bar_interval', 'prompt', 'news', 'stop_loss_pct', 'max_trades_day', 'last_bar_at', 'last_targets'])), ['last_trade_at', 'last_reason', 'initial_budget_usdt', 'rebased_at']);
+    eq(count($T::missingColumns([])), 12);
     // the daily path never takes a live or AI bot
     $src = (string) file_get_contents((string) (new \ReflectionClass($T))->getFileName());
     eq(substr_count($src, "b.`mode` = 'daily'"), 2);
@@ -1925,6 +1935,70 @@ check('bots: the real network is the owner\'s by default, and closed by a settin
         $threw = true;
     }
     eq($threw, true);
+});
+
+check('bots: the gain is measured from the starting budget, also after a resume moved the stop-loss base', function (): void {
+    $T = \FinSent\Services\TradeBots::class;
+    eq($T::startBudget(['budget_usdt' => 85.0, 'initial_budget_usdt' => 100.0]), 100.0);
+    eq($T::startBudget(['budget_usdt' => 85.0, 'initial_budget_usdt' => null]), 85.0);         // a bot made before the column
+    eq($T::startBudget(['budget_usdt' => '50', 'initial_budget_usdt' => '0']), 50.0);
+    // stopped at -15 % and resumed with 85 USDT of cash: the page still says -15 %, not 0
+    $marks = [['at' => '2026-12-01T00:00:00Z', 'value' => 100.0, 'prices' => ['BTCUSDT' => 100.0]],
+              ['at' => '2026-12-02T00:00:00Z', 'value' => 85.0, 'prices' => ['BTCUSDT' => 85.0]],
+              ['at' => '2026-12-03T00:00:00Z', 'value' => 85.0, 'prices' => ['BTCUSDT' => 90.0]]];
+    $bot = ['budget_usdt' => 85.0, 'initial_budget_usdt' => 100.0];
+    $p = $T::performance($marks, $T::startBudget($bot), ['BTCUSDT']);
+    eq([$p['pnl'], $p['pnl_pct'], $p['hold_pct']], [-15.0, -15.0, -10.0]);
+    eq($T::stopHit(80.0, (float) $bot['budget_usdt'], 10.0), false);                           // the stop is still measured from 85
+    eq($T::stopHit(76.0, (float) $bot['budget_usdt'], 10.0), true);
+    // the resume keeps the starting budget before budget_usdt moves (the assignments run left to right)
+    $x = (string) file_get_contents((string) (new \ReflectionClass(\FinSent\Controllers\ExchangeController::class))->getFileName());
+    eq(str_contains($x, "initial_budget_usdt = COALESCE(initial_budget_usdt, budget_usdt), budget_usdt = cash_usdt"), true);
+    eq(substr_count($x, 'TradeBots::startBudget('), 2);                                         // overview and history
+});
+
+check('bots: coins sold outside the bot are taken off its books, shared fairly between the bots of a key', function (): void {
+    $T = \FinSent\Services\TradeBots::class;
+    // nothing missing (or more: the person's own coins): unchanged
+    eq($T::reconcile(['BTCUSDT' => 0.01], ['BTCUSDT' => 0.05], []), ['held' => ['BTCUSDT' => 0.01], 'cut' => []]);
+    eq($T::reconcile(['BTCUSDT' => 0.01], ['BTCUSDT' => 0.0099999999], [])['cut'], []);           // rounding is not a sale
+    // sold by hand: the bot has nothing left of it
+    eq($T::reconcile(['BTCUSDT' => 0.01, 'ETHUSDT' => 1.0], ['BTCUSDT' => 0.0, 'ETHUSDT' => 1.0], []),
+       ['held' => ['BTCUSDT' => 0.0, 'ETHUSDT' => 1.0], 'cut' => ['BTCUSDT' => [0.01, 0.0]]]);
+    // two bots claim 3 ETH, the account has 1.5: each keeps half of its claim
+    $r = $T::reconcile(['ETHUSDT' => 1.0], ['ETHUSDT' => 1.5], ['ETHUSDT' => 2.0]);
+    eq([round($r['held']['ETHUSDT'], 8), array_keys($r['cut'])], [0.5, ['ETHUSDT']]);
+    // a coin another bot is trading right now, or one the account answer does not mention, is left for later
+    eq($T::reconcile(['ETHUSDT' => 1.0], ['ETHUSDT' => 0.2], ['ETHUSDT' => 1.0], ['ETHUSDT'])['cut'], []);
+    eq($T::reconcile(['ETHUSDT' => 1.0], [], [])['cut'], []);
+    eq($T::balancesOf(['balances' => [['asset' => 'BTC', 'free' => '0.5', 'locked' => '0.25'], ['asset' => 'USDT', 'free' => '10', 'locked' => '0']]]),
+       [['BTC' => 0.5, 'USDT' => 10.0], ['BTC' => 0.75, 'USDT' => 10.0]]);
+    // a sale by hand leaves the bots' coins unless told otherwise
+    $X = \FinSent\Controllers\ExchangeController::class;
+    eq([$X::manualFree(1.0, 0.4, false), $X::manualFree(0.3, 0.4, false), $X::manualFree(0.3, 0.4, true), $X::manualFree(1.0, 0.0, false)], [0.6, 0.0, 0.3, 1.0]);
+    $t = $X::botCoinsText('ETH', [['name' => 'Grok · ETH', 'qty' => 0.25]]);
+    eq([str_contains($t, '"Grok · ETH" 0,25 ETH tutuyor'), str_contains($t, 'Hepsini sat')], [true, true]);
+    // every path that trades a bot reads its coins against the account first
+    $src = (string) file_get_contents((string) (new \ReflectionClass($T))->getFileName());
+    eq(str_contains($src, '[$held, $free] = self::syncHeld($bot, $client);'), true);           // liveTrade, before the stop-loss check
+    eq(str_contains($src, '[$held, $free] = $free !== null ? [self::held($botId), $free] : self::syncHeld($bot, $client);'), true);
+});
+
+check('bots: the bars the gate kept from Grok are runs between its decisions, not decisions', function (): void {
+    $T = \FinSent\Services\TradeBots::class;
+    $d = fn(string $at) => ['at' => $at, 'targets' => [], 'reason' => 'r'];
+    $out = $T::withGates([$d('2026-12-18T10:00:05.100Z'), $d('2026-12-18T08:00:05Z')],
+        ['2026-12-18T09:00:04.000Z', '2026-12-18T11:00:04Z', '2026-12-18T09:15:04.500Z', '2026-12-18T07:00:00Z', '2026-12-18T10:30:00Z']);
+    eq(array_map(fn($r) => [$r['kind'], $r['at'], $r['from'] ?? null, $r['n'] ?? null], $out), [
+        ['gate', '2026-12-18T11:00:04Z', '2026-12-18T10:30:00Z', 2],
+        ['ai', '2026-12-18T10:00:05.100Z', null, null],
+        ['gate', '2026-12-18T09:15:04.500Z', '2026-12-18T09:00:04.000Z', 2],
+        ['ai', '2026-12-18T08:00:05Z', null, null],
+        ['gate', '2026-12-18T07:00:00Z', '2026-12-18T07:00:00Z', 1]]);
+    eq($T::withGates([], []), []);
+    eq(array_column($T::withGates([$d('2026-12-18T10:00:00Z')], []), 'kind'), ['ai']);
+    // same second: milliseconds count
+    eq(array_column($T::withGates([$d('2026-12-18T10:00:00.500Z')], ['2026-12-18T10:00:00Z']), 'kind'), ['ai', 'gate']);
 });
 
 check('bots: a key that can trade futures, margin or options is refused; a spot key is not', function (): void {

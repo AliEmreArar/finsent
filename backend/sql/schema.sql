@@ -835,6 +835,10 @@ CREATE TABLE IF NOT EXISTS trade_bots (
     last_targets   JSON         NULL,
     last_trade_at  TIMESTAMP(3) NULL,
     last_reason    VARCHAR(600) NULL,
+    -- the budget the bot was started with (its gain is measured from it; budget_usdt is the stop-loss's base, moved to
+    -- the cash left by a resume after a stop-loss), and when that last happened
+    initial_budget_usdt DOUBLE  NULL,
+    rebased_at     TIMESTAMP    NULL,
     KEY idx_trade_bots_owner (owner),
     KEY idx_trade_bots_status (status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
