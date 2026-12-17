@@ -2031,19 +2031,22 @@ v2 satırları (eski günler) hâlâ okunabiliyor.
 - **Teknik sinyallerin geçmişi (`pattern_track.py`, `research_results['pattern_track']`).** Her formasyonun güçlü
   (≥ 0,5) sinyallerinden sonra 5 ve 20 işlem gününde hissenin, aynı gün bütün BIST hisselerinin ortalamasına göre getirisi;
   isabet = günün ortancasının işaret edilen tarafında kalma; t: aynı günün sinyalleri birlikte, örtüşen pencereler için
-  Newey-West (gecikme = ufuk). `agrees` yalnızca işaret etiketle aynı ve |t| ≥ 2 ise. Endekse göre değil: ortalama hisse bu
+  Newey-West (gecikme = ufuk). `agrees` yalnızca işaret etiketle aynı, |t| ≥ 2 ve |5 günlük fark| ≥ %0,5 (`MIN_EDGE`, bir al-sat
+  maliyeti kadar; rakamlar maliyet öncesi) ise; v2'den önceki kayıtta bu taban yoktu. Endekse göre değil: ortalama hisse bu
   dönemde endeksin haftada ~%0,5 gerisinde, endekse karşı her düşüş etiketi "doğru" görünür. İlk ölçüm (2025-06 … 2026-12,
-  68.795 sinyal): yalnızca yutan ayı, ▼ hacim patlaması (−%3,6 / 5 gün, t −7,5), yutan boğa ve üst bant kırılımı destekli;
+  68.795 sinyal, tabansız v1): yutan ayı, ▼ hacim patlaması (−%3,6 / 5 gün, t −7,5), yutan boğa (+%0,4) ve üst bant kırılımı
+  (+%0,3) destekliydi; taban ile son ikisi "yön kanıtı yok" olur;
   çekiç, ▲ hacim patlaması, RSI uçları, kesişimler "yön kanıtı yok". Haftalık `research-weekly` (`_pattern_track`), elle
   `finsent pattern-track [--dry-run] [--force]`.
-- **Sayfa:** `#/sinyaller` varsayılanı "İşe yarayanlar" (`direction=supported`; kayıt yoksa "Yön bildirenler"), yeşil/kırmızı ok
-  yalnızca kaydı destekleyen formasyonda (`patternRecord`), altında "Bu formasyonlar geçmişte ne yaptı?" tablosu. Sayı
+- **Sayfa:** `#/sinyaller` varsayılanı "Yönü tutanlar" (`direction=supported`; kayıt yoksa "Yön bildirenler", başlığı da ona göre),
+  yeşil/kırmızı ok ve "Yükseliş/Düşüş" sözcüğü yalnızca kaydı destekleyen formasyonda (`patternRecord`). Kayıt yalnızca
+  `min_strength` (0,5) ve üstü sinyallerde ölçüldü: daha zayıf bir sinyal hükmü almaz (sayfa, `supported` filtresi, `withRecord`). altında "Bu formasyonlar geçmişte ne yaptı?" tablosu. Sayı
   sınırsız özetten (`total`), liste 500 satır, hata mesajı gösterilir. Hisse kartı aynı satırı gösterir; asistanın `get_patterns`
   ve içgörü bağlamı `record` taşır, kural tabanlı özet yalnızca destekli formasyonları sayar.
 - **Model sepeti canlı sonucu (`alpha.live_record`, payload `live`).** 27 Kasım kapanışından (ilk yayımlanan sepet) beri,
-  sayfanın sinyal takvimiyle, maliyet ve kilitlerle; evren ve BIST 100 aynı günlerde. Sepet kartında tablonun üstünde.
-  İlk değer (17 Ara): sepet −%7,0, evren −%5,1, BIST 100 −%0,8.
-- **Küçükler:** Chart.js `tr-TR`, yüzde tikleri `tickPct`; tarih eksenleri `dateTicks/fitDates`, log eksenleri `thinLogTicks`;
+  sayfanın sinyal takvimiyle, maliyet (alım günü ödenen dahil) ve kilitlerle; evren ve BIST 100 aynı günlerde. Sepet kartında tablonun üstünde.
+  İlk değer (17 Ara, alım maliyeti henüz sayılmadan): sepet −%7,0, evren −%5,1, BIST 100 −%0,8; maliyetle ikisi ~0,15 puan düşük.
+- **Küçükler:** Chart.js `tr-TR`, yüzde tikleri `tickPct` (Lab'da `tickPctTr`, '%10'); tarih eksenleri `dateTicks/fitDates`, log eksenleri `thinLogTicks`;
   KAP canlı arama `general_ci` gibi katlıyor (`kar payi` = `Kâr Payı`); sayfa değişince üst tarih temizlenir, Takas/AKD tarihini
   yazar; VİOP teminat oranı 45 günden eskiyse rakam yerine genel cümle; BIST 100 kartı "borsa geneli" diyor, bülten istemi
   sayının kapsamını yazmasını istiyor.

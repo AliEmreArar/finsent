@@ -86,7 +86,9 @@ final class PatternController
             if (!$keys) {
                 return ['1 = 0', []];
             }
-            return ["CONCAT(p.pattern, '|', p.direction) IN (" . implode(', ', array_fill(0, count($keys), '?')) . ')', array_map('strval', $keys)];
+            // the record was measured on signals of at least its min_strength: a weaker one of the same pattern has none
+            return ["CONCAT(p.pattern, '|', p.direction) IN (" . implode(', ', array_fill(0, count($keys), '?')) . ') AND p.strength >= ?',
+                    [...array_map('strval', $keys), (string) $track['min_strength']]];
         }
         return ['p.direction = ?', [$dir]];
     }
@@ -114,13 +116,15 @@ final class PatternController
             ];
         }
         return $rows ? ['from' => $payload['from'] ?? null, 'to' => $payload['to'] ?? null, 'updated_at' => $updatedAt,
-                        't_min' => $payload['t_min'] ?? 2, 'rows' => $rows] : null;
+                        't_min' => $payload['t_min'] ?? 2, 'min_strength' => (float) ($payload['min_strength'] ?? 0.5),
+                        'min_edge' => $payload['min_edge'] ?? null, 'rows' => $rows] : null;
     }
 
     /**
      * Pattern rows with their pattern's record, for readers that are not the page (the assistant, the insight's context):
-     * a model reading "bullish" with nothing beside it takes the label for an edge most patterns never had.
-     * @param list<array<string,mixed>> $rows each with pattern and direction
+     * a model reading "bullish" with nothing beside it takes the label for an edge most patterns never had. A signal
+     * weaker than the record's min_strength was not measured: its record is null, as for a pattern never studied.
+     * @param list<array<string,mixed>> $rows each with pattern, direction and strength
      * @param array<string,mixed>|null $track self::track()
      * @return list<array<string,mixed>>
      */
@@ -132,7 +136,7 @@ final class PatternController
         $reading = ['agrees' => 'its past signals backed the label', 'reversed' => 'its past signals went the opposite way of the label',
                     'none' => 'no measured edge: its past signals did about as well as the average stock'];
         foreach ($rows as &$r) {
-            $t = $track['rows']["{$r['pattern']}|{$r['direction']}"] ?? null;
+            $t = (float) ($r['strength'] ?? 0) + 1e-9 >= $track['min_strength'] ? ($track['rows']["{$r['pattern']}|{$r['direction']}"] ?? null) : null;
             $r['record'] = $t ? ['excess_return_5d_vs_average_stock' => $t['ex5'], 't' => $t['t5'], 'signals' => $t['n'],
                                  'verdict' => $t['verdict'], 'reading' => $reading[$t['verdict']]] : null;
         }

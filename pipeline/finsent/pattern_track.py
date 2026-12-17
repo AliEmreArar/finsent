@@ -1,10 +1,10 @@
 """What the technical signals of #/sinyaller did afterwards: each pattern's track record.
 
-The signals page and the stock card label every pattern ▲ Yükseliş or ▼ Düşüş. Measured on the
-signals the site itself stored, several of those labels have been followed by the opposite (a
-hammer, a bullish volume spike, an oversold RSI went on to trail the market; an overbought RSI went
-on to beat it), and a few carry real information (a bearish volume spike, a bearish engulfing). The
-page shows each pattern's record beside it and keeps the arrow only where the record backs it.
+The signals page and the stock card label every pattern ▲ Yükseliş or ▼ Düşüş. Whether a label has
+told anything is measured here on the signals the site itself stored, against the same day's average
+stock, and the page shows each pattern's record beside it and keeps the arrow only where the record
+backs it. The result changes with every run: read the stored payload, not this docstring (the first
+run is in AGENT_HANDOFF §40).
 
 For every stored signal with strength >= ``MIN_STRENGTH`` (the page's default "Güçlü") over the last
 ``WINDOW_DAYS``:
@@ -22,8 +22,10 @@ For every stored signal with strength >= ``MIN_STRENGTH`` (the page's default "G
              together (they share the day's news) and Newey-West across sessions with a lag of k
              (a 5-session window overlaps the next four days' windows).
 
-A pattern ``agrees`` when its mean 5-session excess has the sign of its label with |t| >= ``T_MIN``,
-is ``reversed`` when the sign is the opposite with |t| >= ``T_MIN``, and has ``none`` otherwise.
+A pattern ``agrees`` when its mean 5-session excess has the sign of its label with |t| >= ``T_MIN``
+and is at least ``MIN_EDGE`` in size, is ``reversed`` on the same terms with the opposite sign, and
+has ``none`` otherwise. The figures are before costs: an edge smaller than a round trip on Borsa
+İstanbul (commission and spread) is no reason to act, however sure its sign is.
 Windows with a daily move over 25 % (a split, a bonus issue) are left out.
 
     finsent pattern-track [--dry-run] [--force]   # -> research_results 'pattern_track'
@@ -43,11 +45,12 @@ import pandas as pd
 log = logging.getLogger(__name__)
 
 RKEY = "pattern_track"
-VERSION = "pattern-track-v1"
+VERSION = "pattern-track-v2"       # v2: a verdict needs an edge of MIN_EDGE as well as a clear t
 MIN_STRENGTH = 0.5      # the signals page's default filter ("Güçlü")
 WINDOW_DAYS = 730       # a rolling two years (the serving table holds signals from June 2025)
 HORIZONS = (5, 20)
 T_MIN = 2.0
+MIN_EDGE = 0.005        # |mean 5-session excess| below this is within a round trip's cost: no verdict
 MIN_N = 30              # fewer signals than this: no verdict, whatever the t says
 JUMP = 0.25             # a daily move this large is a corporate action, not a reaction
 LEAD_DAYS = 10          # prices are read from this long before the first signal
@@ -97,7 +100,7 @@ def nw_t(x: pd.Series, days: pd.Series, sessions: pd.Index, lag: int) -> float:
 
 def verdict(direction: str, ex: float | None, t: float | None, n: int) -> str:
     """agrees | reversed | none: does the record back the label's arrow?"""
-    if direction not in ("bullish", "bearish") or ex is None or t is None or n < MIN_N or abs(t) < T_MIN:
+    if direction not in ("bullish", "bearish") or ex is None or t is None or n < MIN_N or abs(t) < T_MIN or abs(ex) < MIN_EDGE:
         return "none"
     want = 1 if direction == "bullish" else -1
     return "agrees" if np.sign(ex) == want else "reversed"
@@ -133,7 +136,7 @@ def study(signals: pd.DataFrame, closes: pd.DataFrame, horizons=HORIZONS) -> dic
     rows.sort(key=lambda r: -(r[f"n{horizons[0]}"]))
     used = s[s[f"excess_{horizons[0]}"].notna()]
     return {
-        "version": VERSION, "horizons": list(horizons), "min_strength": MIN_STRENGTH, "t_min": T_MIN, "min_n": MIN_N,
+        "version": VERSION, "horizons": list(horizons), "min_strength": MIN_STRENGTH, "t_min": T_MIN, "min_n": MIN_N, "min_edge": MIN_EDGE,
         "from": str(used["trade_date"].min().date()) if len(used) else None,
         "to": str(used["trade_date"].max().date()) if len(used) else None,
         "n_signals": int(len(used)), "rows": rows,

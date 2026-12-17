@@ -200,7 +200,7 @@ final class AnalysisController
             $rsi = $price['rsi_14'];
             $signals[] = $rsi > 70 ? "RSI $rsi: aşırı alım bölgesi." : ($rsi < 30 ? "RSI $rsi: aşırı satım bölgesi." : "RSI $rsi: nötr bölge.");
         }
-        $signals[] = sprintf('Son 30 günde formasyon skoru%s: yükseliş %.2f / düşüş %.2f.', $measured ? ' (yalnızca geçmişte işe yarayanlar)' : '', $bull, $bear);
+        $signals[] = sprintf('Son 30 günde formasyon skoru%s: yükseliş %.2f / düşüş %.2f.', $measured ? ' (yalnızca geçmişte yönünü tutanlar)' : '', $bull, $bear);
         $signals[] = sprintf('Son 60 günde %d KAP bildirimi, toplam duygu skoru %.2f.', count($ctx['disclosures_last_60d']), $sent);
         $tech = $bull - $bear;
         $bias = ($tech > 0.5 && $sent >= 0) || ($sent > 0.5 && $tech >= 0) ? 'bullish'

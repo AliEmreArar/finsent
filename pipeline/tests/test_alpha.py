@@ -223,3 +223,30 @@ def test_the_live_record_starts_at_the_first_published_close_and_follows_the_pag
     free = alpha.live_record(turn, uni, adj, w["index"], since=since, top=5, cost_bps=0.0)["chained"]["basket"]
     paid = alpha.live_record(turn, uni, adj, w["index"], since=since, top=5, cost_bps=50.0)["chained"]["basket"]
     assert paid < free
+
+
+def test_the_live_record_pays_the_entry_cost_of_the_first_basket_and_of_the_one_in_force():
+    w = _wide(n=700, seed=4)
+    adj = alpha.adjust(w)
+    sessions = w["close"].index
+    uni = pd.DataFrame(True, index=sessions, columns=w["close"].columns)
+    score = pd.DataFrame(np.tile(-np.arange(40, dtype=float), (len(sessions), 1)), index=sessions, columns=uni.columns)   # S00 always first
+    sig = alpha.signal_days(sessions, 20)
+    last = len(sessions) - 1
+    p, fee = adj["p"]["S00"], 50.0 / 1e4
+    # a single basket so far: bought at the trade close for the whole portfolio, held to the end
+    s0 = int(sig[sig <= last][-1])
+    assert s0 + 2 < last                                              # the synthetic data ends inside a holding period
+    rec = alpha.live_record(score, uni, adj, w["index"], since=sessions[s0 + 1].date(), top=1, cost_bps=50.0)
+    assert rec["chained"]["periods"] == 1
+    assert rec["chained"]["basket"] == pytest.approx((1 - fee) * p.iloc[last] / p.iloc[s0 + 1] - 1, abs=1e-5)
+    # the basket in force after a rebalance that keeps its one stock: nothing changes hands, nothing is paid
+    early = alpha.live_record(score, uni, adj, w["index"], since=sessions[int(sig[3]) + 1].date(), top=1, cost_bps=50.0)
+    cur = int(sig[sig <= last][-1])
+    assert early["current"] is not None and early["current"]["basket"] == pytest.approx(p.iloc[last] / p.iloc[cur + 1] - 1, abs=1e-5)
+    # one that turns over: the basket in force pays its rebalance, the universe pays its own
+    turn = pd.DataFrame(np.random.default_rng(2).random(uni.shape), index=sessions, columns=uni.columns)
+    paid = alpha.live_record(turn, uni, adj, w["index"], since=sessions[int(sig[3]) + 1].date(), top=5, cost_bps=50.0)
+    free = alpha.live_record(turn, uni, adj, w["index"], since=sessions[int(sig[3]) + 1].date(), top=5, cost_bps=0.0)
+    assert paid["current"]["basket"] < free["current"]["basket"]
+    assert paid["current"]["universe"] < free["current"]["universe"]

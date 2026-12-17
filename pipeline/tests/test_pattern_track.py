@@ -98,3 +98,11 @@ def test_verdict_needs_enough_signals_and_a_clear_t():
     assert pt.verdict("bullish", 0.01, 3.0, 10) == "none"                         # too few
     assert pt.verdict("neutral", 0.01, 3.0, 100) == "none"
     assert pt.verdict("bullish", None, None, 100) == "none"
+
+
+def test_an_edge_smaller_than_a_round_trip_gets_no_verdict_however_clear_its_t():
+    # an upper-band breakout of +0.3 % over 5 days on 7,000 signals has a large t, and is still below what a trade costs
+    assert pt.verdict("bullish", 0.003, 4.0, 7000) == "none"
+    assert pt.verdict("bearish", 0.004, 3.0, 7000) == "none"                       # nor is a small edge the wrong way "reversed"
+    assert pt.verdict("bullish", pt.MIN_EDGE, 2.5, 7000) == "agrees"
+    assert pt.verdict("bearish", -0.036, -7.5, 756) == "agrees"

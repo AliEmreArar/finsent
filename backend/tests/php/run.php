@@ -2019,14 +2019,18 @@ check('patterns: the direction filter, and the record that decides which labels 
     // the neutral rows are left out by the query, not after it (they filled the 200-row cap of the old default)
     eq($P::directionWhere('directional', $t), ["p.direction <> 'neutral'", []]);
     eq($P::directionWhere('bullish', $t), ['p.direction = ?', ['bullish']]);
-    eq($P::directionWhere('supported', $t), ["CONCAT(p.pattern, '|', p.direction) IN (?)", ['volume_spike|bearish']]);
+    // the record speaks for signals as strong as those it measured, no weaker ones
+    eq($P::directionWhere('supported', $t), ["CONCAT(p.pattern, '|', p.direction) IN (?) AND p.strength >= ?", ['volume_spike|bearish', '0.5']]);
+    eq($P::directionWhere('supported', $P::trackOf(['min_strength' => 0.7] + $payload))[1], ['volume_spike|bearish', '0.7']);
     eq($P::directionWhere('supported', null), ["p.direction <> 'neutral'", []]);              // nothing measured yet
     $none = $t;
     $none['rows']['volume_spike|bearish']['verdict'] = 'none';
     eq($P::directionWhere('supported', $none), ['1 = 0', []]);
     throwsHttp(fn () => $P::directionWhere('up', $t), 400);
-    $rows = $P::withRecord([['pattern' => 'hammer', 'direction' => 'bullish'], ['pattern' => 'golden_cross', 'direction' => 'bullish']], $t);
+    $rows = $P::withRecord([['pattern' => 'hammer', 'direction' => 'bullish', 'strength' => '0.80'], ['pattern' => 'golden_cross', 'direction' => 'bullish', 'strength' => 1],
+                            ['pattern' => 'volume_spike', 'direction' => 'bearish', 'strength' => '0.30'], ['pattern' => 'volume_spike', 'direction' => 'bearish', 'strength' => '0.50']], $t);
     eq([$rows[0]['record']['verdict'], $rows[0]['record']['signals'], $rows[1]['record']], ['none', 3073, null]);
+    eq([$rows[2]['record'], $rows[3]['record']['verdict']], [null, 'agrees']);                // a weak signal was not measured
     eq($P::withRecord([['pattern' => 'hammer', 'direction' => 'bullish']], null), [['pattern' => 'hammer', 'direction' => 'bullish']]);
 });
 

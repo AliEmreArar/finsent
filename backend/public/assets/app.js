@@ -250,19 +250,28 @@ const DIR = { bullish: ['Yükseliş', 'pos', '▲'], bearish: ['Düşüş', 'neg
 // What a pattern's own past says of its arrow (GET /api/patterns `track`, pipeline/finsent/pattern_track.py): what its
 // signals did over the next 5 sessions against the same day's average stock. A green or red arrow reads as "buy" or
 // "sell"; it is kept only where the record backs the label. Elsewhere the row gets the neutral dot and says why.
-// { label, cls, icon, tag, line, rank }: rank orders a list by evidence (backed first, reversed last).
+// { label, word, cls, icon, tag, line, short, rank }: word is the label where it may be read as a direction (backed, or
+// nothing measured at all), '' elsewhere; rank orders a list by evidence (backed first, reversed last). The record was
+// measured on signals of at least track.min_strength: a weaker one (``strength`` given and below it) is not covered by it.
 const PATTERN_TAG = { none: 'yön kanıtı yok', reversed: 'geçmişte ters yönde' };
-function patternRecord(track, pattern, direction) {
+function patternRecord(track, pattern, direction, strength) {
   const [label, cls, icon] = DIR[direction] || DIR.neutral;
-  if (!track || direction === 'neutral' || !DIR[direction]) return { label, cls, icon, tag: '', line: '', short: '', rank: 1 };
+  if (!track || direction === 'neutral' || !DIR[direction]) return { label, word: label, cls, icon, tag: '', line: '', short: '', rank: 1 };
+  const weak = strength !== undefined && strength !== null && Number(strength) + 1e-9 < (track.min_strength ?? 0);
+  if (weak) return { label, word: '', cls: 'neu', icon: DIR.neutral[2], tag: PATTERN_TAG.none, line: 'Zayıf sinyal: geçmiş yalnızca güçlü sinyaller için ölçüldü', short: '', rank: 1 };
   const t = track.rows?.[`${pattern}|${direction}`];
   const verdict = t ? t.verdict : 'none';
   const has = t && t.ex5 !== null && t.ex5 !== undefined;
   const line = has ? `Geçmişte 5 günde ortalama hisseye göre ${pct(t.ex5, 1)} (${num(t.n, 0)} sinyal)` : '';
-  const short = has ? `geçmişte 5 günde ${pct(t.ex5, 1)}` : '';      // a list row on a phone has room for this much
-  if (verdict === 'agrees') return { label, cls, icon, tag: '', line, short, rank: 0 };
-  return { label, cls: 'neu', icon: DIR.neutral[2], tag: PATTERN_TAG[verdict] || PATTERN_TAG.none, line, short, rank: verdict === 'reversed' ? 2 : 1 };
+  // a list row on a phone has room for this much; it still names the baseline, or it reads as the stock's own return
+  const short = has ? `ort. hisseye göre 5 günde ${pct(t.ex5, 1)}` : '';
+  if (verdict === 'agrees') return { label, word: label, cls, icon, tag: '', line, short, rank: 0 };
+  return { label, word: '', cls: 'neu', icon: DIR.neutral[2], tag: PATTERN_TAG[verdict] || PATTERN_TAG.none, line, short, rank: verdict === 'reversed' ? 2 : 1 };
 }
+// the default filter of #/sinyaller: what its button says, before the record exists and after
+const supportedButton = (track) => (track
+  ? ['Yönü tutanlar', 'Geçmişte, maliyet öncesi, etiketinin yönünde ve bir al-sat maliyetinden büyük sonuç vermiş formasyonlar']
+  : ['Yön bildirenler', 'Yön bildiren bütün formasyonlar (geçmiş kayıt henüz yok)']);
 function patternDetail(p) {
   const d = p.detail || {};
   if (d.volume_ratio) return `Hacim 20 günlük ortalamanın ${num(d.volume_ratio, 1)} katı`;
@@ -296,7 +305,10 @@ Chart.defaults.animation.easing = 'easeOutQuart';
 // phone in English shows '16,000' (sixteen, to a Turkish reader) under a headline of '10.922,50'
 Chart.defaults.locale = 'tr-TR';
 // a percent tick in the site's own format ('2,5%', as pct() writes it): a hand-built `${v}%` prints '2.5%' whatever the locale
-const tickPct = (v) => `${num(v, [0, 1].find((d) => Math.abs(v * 10 ** d - Math.round(v * 10 ** d)) < 1e-6) ?? 2)}%`;
+const tickNum = (v) => num(v, [0, 1].find((d) => Math.abs(v * 10 ** d - Math.round(v * 10 ** d)) < 1e-6) ?? 2);
+const tickPct = (v) => `${tickNum(v)}%`;
+// the Lab writes percents the Turkish way ('%10', its tooltips and figures too): its axes follow, so one chart never mixes the two
+const tickPctTr = (v) => `%${tickNum(v)}`;
 const tooltip = { backgroundColor: '#18181b', borderColor: '#2e2e32', borderWidth: 1, titleColor: '#f4f4f2', bodyColor: '#a3a29d', padding: 10, displayColors: false, cornerRadius: 8 };
 const charts = {};
 const INSTRUMENTS = new Set(['ALTIN', 'XAUUSD', 'GUMUS', 'XAGUSD', 'PLATIN', 'PALADYUM', 'XPTUSD', 'XPDUSD', 'USDTRY', 'EURTRY', 'XU100', 'SPX']);
@@ -806,12 +818,12 @@ async function pageStock(v, sym) {
   const recent = pats.items.filter((p) => (Date.parse(m.to) - Date.parse(p.trade_date)) / 864e5 <= 60);
   $('#sig').innerHTML = recent.length ? recent.slice(0, 10).map((p) => {
     const [name, desc] = PATTERN[p.pattern] || [p.pattern, ''];
-    const R = patternRecord(pats.track, p.pattern, p.direction);
+    const R = patternRecord(pats.track, p.pattern, p.direction, p.strength);
     const det = patternDetail(p);
     return `<div class="signal"><div class="ic ${R.cls}">${R.icon}</div><div style="flex:1;min-width:0">
       <div class="t">${esc(name)} <span class="muted small" style="font-weight:400">· ${fdate(p.trade_date)}</span>${R.tag ? ` <span class="pill">${R.tag}</span>` : ''}</div>
       <div class="d">${esc(desc)}${det ? ` <span class="muted">(${esc(det)})</span>` : ''}</div>${R.line ? `<div class="muted small">${R.line}</div>` : ''}</div>
-      <div title="Sinyal gücü"><div class="note">${R.label}</div><div class="strength"><i style="width:${Math.round(p.strength * 100)}%"></i></div></div></div>`;
+      <div title="Sinyal gücü"><div class="note">${R.word}</div><div class="strength"><i style="width:${Math.round(p.strength * 100)}%"></i></div></div></div>`;
   }).join('') : '<div class="empty">Son 60 günde belirgin sinyal yok</div>';
   $('#kap-n').textContent = disc.total ? `${disc.total} bildirim` : '';
   $('#kap').innerHTML = disc.items.length ? disc.items.map((d) => newsItem(d, false)).join('') : '<div class="empty">Bu hisse için KAP bildirimi yok</div>';
@@ -1724,7 +1736,7 @@ function patternEvidence(track) {
   if (!track) return '';
   const rows = Object.entries(track.rows).map(([k, t]) => { const [pattern, direction] = k.split('|'); return { pattern, direction, t, R: patternRecord(track, pattern, direction) }; })
     .filter((x) => x.direction !== 'neutral').sort((a, b) => a.R.rank - b.R.rank || b.t.n - a.t.n);
-  const word = { agrees: ['geçmişte işe yaradı', 'pos'], none: ['belirgin etkisi yok', ''], reversed: ['geçmişte ters yönde', 'neg'] };
+  const word = { agrees: ['yönünü tuttu', 'pos'], none: ['belirgin etkisi yok', ''], reversed: ['geçmişte ters yönde', 'neg'] };
   return `<div class="card reveal" style="margin-top:16px"><div class="card-head"><h2>Bu formasyonlar geçmişte ne yaptı?</h2>
       <span class="hint">${fdate(track.from)} – ${fdate(track.to)} · güçlü sinyaller</span></div>
     <div class="tbl-wrap scroll"><table class="tbl"><tr><th>Formasyon</th><th>Yön</th><th>Sinyal</th><th title="Sinyal günündeki kapanıştan 5 işlem günü sonrasına, aynı gün ortalama hisseye göre">5 gün</th>
@@ -1733,13 +1745,14 @@ function patternEvidence(track) {
         <td title="${DIR[direction][0]}">${DIR[direction][2]}</td><td class="num">${num(t.n, 0)}</td><td class="num ${dirCls(t.ex5)}">${pct(t.ex5, 2)}</td>
         <td class="num ${dirCls(t.ex20)}">${pct(t.ex20, 2)}</td><td>${c ? `<span class="pill ${c}">${w}</span>` : `<span class="muted small">${w}</span>`}</td></tr>`; }).join('')}</table></div>
     <p class="note" style="margin:10px 0 0">Formasyonlar fiyatın ne yaptığını betimler; al-sat önerisi değildir. Tablodaki rakamlar, sitenin sakladığı güçlü sinyallerin
-      ardından hissenin aynı gün bütün hisselerin ortalamasına göre ne yaptığıdır. "İşe yaradı" için ortalamanın etiketin yönünde ve tesadüf sayılamayacak
-      kadar büyük olması gerekir (t ≥ ${num(track.t_min ?? 2, 0)}). Geçmiş ortalamalar tek tek hisseler için hüküm değildir.</p></div>`;
+      ardından hissenin aynı gün bütün hisselerin ortalamasına göre ne yaptığıdır. "Yönünü tuttu" için ortalamanın etiketin yönünde, tesadüf sayılamayacak
+      kadar belirgin (t ≥ ${num(track.t_min ?? 2, 0)}) ve en az ${pct(track.min_edge ?? 0.005, 1, false)} olması gerekir. Rakamlar komisyon ve alış-satış farkı
+      düşülmeden hesaplandı. Geçmiş ortalamalar tek tek hisseler için hüküm değildir.</p></div>`;
 }
 
 async function pageSignals(v) {
   v.innerHTML = `<div class="page-head"><div><h1>Teknik sinyaller</h1><div class="sub">Son işlem gününde tespit edilen formasyonlar · her birinin geçmişiyle</div></div></div>
-    <div class="toolbar"><div class="seg" id="s-dir"><button data-d="supported" class="on" title="Geçmişte etiketinin yönünde sonuç vermiş formasyonlar">İşe yarayanlar</button><button data-d="bullish">▲ Yükseliş</button><button data-d="bearish">▼ Düşüş</button><button data-d="neutral">• Kararsız</button></div>
+    <div class="toolbar"><div class="seg" id="s-dir"><button data-d="supported" class="on" >Yönü tutanlar</button><button data-d="bullish">▲ Yükseliş</button><button data-d="bearish">▼ Düşüş</button><button data-d="neutral">• Kararsız</button></div>
       <div class="seg" id="s-str"><button data-s="0">Hepsi</button><button data-s="0.5" class="on">Güçlü</button><button data-s="0.8">Çok güçlü</button></div>
       <input class="field" type="date" id="s-date"></div>
     <div class="grid g-hero"><div class="card follow tall"><div class="card-head"><h2>Sinyaller</h2><span class="hint" id="s-count"></span></div><div id="s-list" class="fill-scroll">${skel(420)}</div></div>
@@ -1750,7 +1763,7 @@ async function pageSignals(v) {
   // the list as last answered; "Daha fazla göster" draws more of it without asking again
   const draw = () => {
     const r = last;
-    const items = r.items.map((x) => ({ x, R: patternRecord(r.track, x.pattern, x.direction) }))
+    const items = r.items.map((x) => ({ x, R: patternRecord(r.track, x.pattern, x.direction, x.strength) }))
       .sort((a, b) => a.R.rank - b.R.rank || b.x.strength - a.x.strength);       // evidence first, then strength
     $('#s-count').textContent = `${num(r.total ?? r.items.length, 0)} sinyal${r.total > r.items.length ? ` · ilk ${num(r.items.length, 0)}` : ''}`;
     $('#s-list').innerHTML = items.length ? `<div class="rows cols-2 wide">${items.slice(0, shown).map(({ x, R }) => {
@@ -1760,7 +1773,7 @@ async function pageSignals(v) {
         <span class="sym">${esc(x.symbol)}</span><span style="flex:1;min-width:0">${esc(name)}${R.tag ? ` <span class="pill">${R.tag}</span>` : ''}<div class="muted small">${sub}</div></span>
         <span class="px num">${num(x.close)}</span>${chg(x.pct_change)}</a>`;
     }).join('')}</div>${items.length > shown ? '<div style="text-align:center;margin-top:12px"><button class="btn" id="s-more">Daha fazla göster</button></div>' : ''}`
-      : `<div class="empty">${dir === 'supported' && r.track ? 'Bu gün geçmişte işe yaramış bir formasyon görülmedi' : 'Bu filtrede sinyal yok'}</div>`;
+      : `<div class="empty">${dir === 'supported' && r.track ? 'Bu tarihte geçmişte yönünü tutmuş bir formasyon yok' : 'Bu filtrede sinyal yok'}</div>`;
     if ($('#s-more')) $('#s-more').onclick = () => { shown += 30; draw(); };
   };
   const load = async () => {
@@ -1777,7 +1790,8 @@ async function pageSignals(v) {
     if (page !== Live.page || mine !== asked) return;
     last = r;
     // before the record is first computed the default is every pattern that names a direction, and says so
-    $('#s-dir [data-d="supported"]').textContent = r.track ? 'İşe yarayanlar' : 'Yön bildirenler';
+    const b = $('#s-dir [data-d="supported"]');
+    [b.textContent, b.title] = supportedButton(r.track);
     if (!$('#s-date').value && r.items[0]) $('#s-date').value = r.items[0].trade_date;
     draw();
     $('#s-evidence').innerHTML = patternEvidence(r.track);

@@ -21,10 +21,11 @@
     if (!L || !L.chained) return '';
     const cur = L.current || L.chained, ch = L.chained, one = !L.current || ch.periods <= 1;
     const stat = (label, v, d) => `<div class="stat"><div class="l">${label}</div><div class="v num ${dirCls(v)}">${pct(v, 1)}</div><div class="d">${d}</div></div>`;
+    // the gap of two returns, in points: '1,8%' would read as 1,8 per cent of the universe's result
     const gap = cur.basket !== null && cur.universe !== null ? cur.basket - cur.universe : null;
     return `<div class="stats" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:12px">
         ${stat(L.current ? 'Bu sepet' : `Yayından beri (${num(ch.periods, 0)} sepet)`, cur.basket, `${fdate(cur.from)} kapanışından beri · ${num(cur.sessions, 0)} işlem günü`)}
-        ${stat(`Evren (eşit ağırlık)`, cur.universe, gap === null ? 'aynı günler' : `sepet ${gap >= 0 ? 'önde' : 'geride'}: ${pct(Math.abs(gap), 1, false)}`)}
+        ${stat(`Evren (eşit ağırlık)`, cur.universe, gap === null ? 'aynı günler' : `sepet ${num(Math.abs(gap) * 100, 1)} puan ${gap >= 0 ? 'önde' : 'geride'}`)}
         ${stat('BIST 100', cur.index, 'aynı günler')}</div>
       ${one ? '' : `<p class="note" style="margin:0 0 10px">Yayından beri (${fdate(ch.from)}, ${num(ch.periods, 0)} sepet, zincirleme): sepet
         <b class="${dirCls(ch.basket)}">${pct(ch.basket, 1)}</b> · evren ${pct(ch.universe, 1)} · BIST 100 ${pct(ch.index, 1)}</p>`}

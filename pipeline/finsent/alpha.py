@@ -532,15 +532,23 @@ def live_record(w: pd.DataFrame, uni: pd.DataFrame, adj: dict, index: pd.Series,
         return None
     s0 = first[-1]
     start = str(sessions[s0].date())
-    basket = simulate(w, adj, hold=hold, top=top, cost_bps=cost_bps, start=start)["ret"]
-    bench = simulate(uni.astype(float).where(uni), adj, hold=hold, top=None, cost_bps=cost_bps, start=start)["ret"]
+    basket = simulate(w, adj, hold=hold, top=top, cost_bps=cost_bps, start=start)
+    bench = simulate(uni.astype(float).where(uni), adj, hold=hold, top=None, cost_bps=cost_bps, start=start)
     idx = index.reindex(sessions).ffill()
+    cost = cost_bps / 1e4
+
+    def grow(sim: pd.DataFrame, i0: int, after) -> float:
+        # simulate() books a trade's fee in the return of the trade session, together with that session's move of the
+        # stocks held before it. From the trade close on, only the fee belongs here: the share of the portfolio paid
+        # for the trade (turnover x cost), then the sessions after it.
+        fee = float(sim["turnover"].iloc[sim.index.get_loc(sessions[i0])]) * cost
+        return (1 - fee) * (1 + sim["ret"].reindex(after)).prod() - 1
 
     def span(i0: int) -> dict:
-        """From the close of session ``i0`` to the last one."""
+        """From the close of trade session ``i0`` (its cost paid) to the last one."""
         after = sessions[i0 + 1:]
         return {"from": str(sessions[i0].date()), "sessions": int(len(after)),
-                "basket": _f((1 + basket.reindex(after)).prod() - 1), "universe": _f((1 + bench.reindex(after)).prod() - 1),
+                "basket": _f(grow(basket, i0, after)), "universe": _f(grow(bench, i0, after)),
                 "index": _f(idx.iloc[last_i] / idx.iloc[i0] - 1)}
 
     cur = int(sig[sig <= last_i][-1])

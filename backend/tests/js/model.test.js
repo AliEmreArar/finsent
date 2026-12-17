@@ -20,7 +20,7 @@ test('the basket in force is shown against the universe and BIST 100 over the sa
   const span = { from: '2026-11-27', sessions: 14, basket: -0.0698, universe: -0.0515, index: -0.0078 };
   const h = text(liveRecord({ since: '2026-11-27', current: span, chained: { ...span, periods: 1 } }));
   assert.match(h, /Bu sepet -7,0% 2026-11-27 kapanışından beri · 14 işlem günü/);
-  assert.match(h, /Evren \(eşit ağırlık\) -5,1% sepet geride: 1,8%/);
+  assert.match(h, /Evren \(eşit ağırlık\) -5,1% sepet 1,8 puan geride/);
   assert.match(h, /BIST 100 -0,8%/);
   assert.doesNotMatch(h, /Yayından beri/);                    // one basket so far: the chained line would repeat it
   assert.match(h, /geçmiş sınamasından ayrıdır/);
@@ -29,7 +29,7 @@ test('the basket in force is shown against the universe and BIST 100 over the sa
 test('after a rebalance the chained record since publication is added', () => {
   const h = text(liveRecord({ since: '2026-11-27', current: { from: '2026-12-26', sessions: 3, basket: 0.01, universe: 0.005, index: 0 },
     chained: { from: '2026-11-27', sessions: 23, basket: -0.05, universe: -0.04, index: 0.01, periods: 2 } }));
-  assert.match(h, /sepet önde: 0,5%/);
+  assert.match(h, /sepet 0,5 puan önde/);
   assert.match(h, /Yayından beri \(2026-11-27, 2 sepet, zincirleme\): sepet -5,0% · evren -4,0% · BIST 100 \+1,0%/);
   assert.equal(liveRecord(null), '');
   assert.equal(liveRecord({}), '');
