@@ -663,6 +663,163 @@ async function pageMarket(v) {
 
 // ------------------------------------------------------------------ page: stock
 let lw = null;
+// The stock page's sections, in the order they usually stand, with the tab that jumps to each: the first of its
+// ids on the page (a gold page has gfc-card where a stock has fc-card). A section a market does not have is
+// left out, so the strip is the page's own.
+const ST_SECTIONS = [['Grafik', ['px-card']], ['Özet', ['st-sum']], ['Tahmin', ['fc-card', 'gfc-card', 'mb-card']], ['Analiz', ['gold-card', 'wa-sec']],
+  ['Takas/AKD', ['tk-card', 'akd-card']], ['VİOP', ['vp-card']], ['Fonlar', ['fh-card']], ['Finansallar', ['fin-card']], ['Yorum', ['st-talk']], ['KAP', ['kap-card']]];
+const stockSections = (has) => ST_SECTIONS.map(([label, ids]) => ({ label, id: ids.find(has) })).filter((s) => s.id);
+// the section a tap on tab i leads to: its own while it is on the page, else the next one still there (a lazy card
+// that found nothing removes itself), else the nearest above
+const sectionFor = (secs, i, alive) => secs.slice(i).concat(secs.slice(0, i).reverse()).find(alive) || null;
+// A strip of section tabs under the header (a phone only, app.css): a tap scrolls to the section, and the tab of
+// the section on screen is lit as the page scrolls (scroll-spy). All sections stay on the page: their loaders and
+// the live KAP list keep working as they are. Rebuilt when a card arrives or leaves (VİOP, a market's own cards).
+function stockTabs(v) {
+  const nav = $('#st-tabs'), body = v.querySelector('.st-body');
+  if (!nav || !body) return;
+  const page = Live.page;
+  let secs = [], cur = -1, raf = 0;
+  const shown = () => nav.offsetParent !== null;
+  const top = () => document.querySelector('.topbar')?.offsetHeight || 0;
+  const offset = () => top() + nav.offsetHeight + 8;
+  const mark = (i) => {
+    cur = i;
+    [...nav.children].forEach((b, k) => { b.classList.toggle('on', k === i); if (k === i) b.setAttribute('aria-current', 'location'); else b.removeAttribute('aria-current'); });
+    const b = nav.children[i];
+    if (b) nav.scrollTo({ left: b.offsetLeft - (nav.clientWidth - b.offsetWidth) / 2, behavior: 'smooth' });
+  };
+  const spy = () => {
+    if (!shown() || !secs.length) return;
+    const line = offset() + 4;
+    let i = 0;
+    secs.forEach((s, k) => { if (s.el.isConnected && s.el.getBoundingClientRect().top <= line) i = k; });
+    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) i = secs.length - 1;     // the last sections can never reach the line
+    if (i !== cur) mark(i);
+  };
+  const build = () => {
+    const found = stockSections((id) => { const el = document.getElementById(id); return !!el && !el.hidden; })
+      .map((s) => ({ ...s, el: document.getElementById(s.id) }))
+      .sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+    const sig = found.map((s) => s.id).join();
+    if (sig === nav.dataset.sig) return;
+    nav.dataset.sig = sig;
+    secs = found;
+    cur = -1;
+    nav.hidden = found.length < 3;
+    nav.innerHTML = found.map((s, i) => `<button type="button" data-i="${i}">${esc(s.label)}</button>`).join('');
+    spy();
+  };
+  // a card above the target can grow while the page scrolls (its data arrives as it comes near): aligned once more
+  // at the end. The Takas/AKD and Fonlar cards load as they come near and remove themselves when there is nothing
+  // to show (most small stocks have no fund holders): a target gone on the way gives way to the next section that
+  // is still there, so the page does not stop in the middle of another card.
+  const go = (i) => {
+    const list = secs;
+    const target = () => sectionFor(list, i, (s) => s.el.isConnected)?.el;
+    let el = target();
+    if (!el) return;
+    const y = () => el.getBoundingClientRect().top + window.scrollY - offset();
+    window.scrollTo({ top: y(), behavior: 'smooth' });
+    let done = false;
+    const fix = () => {
+      if (done) return;
+      done = true;
+      if (!el.isConnected) el = target();
+      if (el && Math.abs(el.getBoundingClientRect().top - offset()) > 4) window.scrollTo({ top: y() });
+    };
+    if ('onscrollend' in window) window.addEventListener('scrollend', fix, { once: true });
+    setTimeout(fix, 1200);
+  };
+  nav.onclick = (e) => {
+    const b = e.target.closest('button');
+    const i = b ? Number(b.dataset.i) : -1;
+    if (!secs[i]) return;
+    mark(i);
+    go(i);
+  };
+  const place = () => { nav.style.top = `${top()}px`; };
+  const onScroll = () => {
+    if (!nav.isConnected) { window.removeEventListener('scroll', onScroll); window.removeEventListener('resize', place); return; }
+    if (!raf) raf = requestAnimationFrame(() => { raf = 0; spy(); });
+  };
+  window.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener('resize', place);
+  let queued = false;
+  const watch = new MutationObserver(() => {
+    if (page !== Live.page || !nav.isConnected) { watch.disconnect(); return; }
+    if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; build(); }); }
+  });
+  watch.observe(body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
+  place();
+  build();
+}
+// The chart card's tools on a phone: the interval row stays, range and currency fold into "⋯", the drawing tools
+// open with the pencil (a finger drawing on a phone-sized chart is the exception). On a wide screen all are in sight.
+let stockToolsBound = false;
+function stockTools() {
+  const card = $('#px-card'), more = $('#more-btn'), pen = $('#draw-btn');
+  if (!card) return;
+  more.onclick = (e) => {
+    e.stopPropagation();
+    const on = card.classList.toggle('more-open');
+    more.setAttribute('aria-expanded', String(on));
+    // the indicator menu (chart-ind.js) opens at the same spot: one at a time
+    const ind = document.getElementById('ind-menu');
+    if (on && ind && !ind.hidden) { ind.hidden = true; document.getElementById('ind-btn')?.setAttribute('aria-expanded', 'false'); }
+  };
+  pen.onclick = () => {
+    const on = card.classList.toggle('draw-open');
+    pen.setAttribute('aria-pressed', String(on));
+    pen.classList.toggle('on', on);
+    if (!on) window.__draw?.setTool(null);        // closed: a half-armed tool would catch the next tap on the chart
+  };
+  if (stockToolsBound) return;
+  stockToolsBound = true;
+  document.addEventListener('click', (e) => {
+    const c = document.getElementById('px-card');
+    if (c?.classList.contains('more-open') && !e.target.closest('#st-more, #more-btn')) {
+      c.classList.remove('more-open');
+      document.getElementById('more-btn')?.setAttribute('aria-expanded', 'false');
+    }
+  });
+}
+// fn once the element comes within a screen or so of the view (or at once, where the browser cannot tell)
+function whenNear(id, fn) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (!('IntersectionObserver' in window)) { fn(); return; }
+  const io = new IntersectionObserver((seen) => {
+    if (!seen.some((e) => e.isIntersecting)) return;
+    io.disconnect();
+    if (el.isConnected) fn();
+  }, { rootMargin: '600px 0px' });
+  io.observe(el);
+  window.addEventListener('hashchange', () => io.disconnect(), { once: true });     // left the page before scrolling down
+}
+// The key figures beside the returns: valuation from the latest statements (financials.js finRatios, a light answer:
+// the statements wait for their card) and the average daily turnover. A figure that does not exist (a loss-making firm's P/E, a coin's book) is left out.
+async function renderValuation(sym, m, withFin) {
+  const box = $('#st-val');
+  if (!box) return;
+  const usd = m.market !== 'bist';
+  const item = (l, v, t) => `<span class="st-v" title="${esc(t)}"><span class="muted">${l}</span> <b class="num">${v}</b></span>`;
+  const vol = Number(m.stats?.avg_volume_1y);
+  const tail = vol > 0 ? [item('Ort. günlük hacim', usd ? cashIn(vol, 'USD') : money(vol), 'Son 1 yılın ortalama günlük işlem hacmi')] : [];
+  const paint = (head) => { const all = [...head, ...tail]; box.innerHTML = all.join(''); box.hidden = !all.length; };
+  paint([]);
+  if (!withFin || !window.finRatios) return;
+  let d;
+  try { d = await window.finRatios(sym); } catch { return; }
+  if (!box.isConnected || window.__stock?.sym !== sym) return;
+  const r = d?.ratios || {}, cur = d?.currency;
+  const amount = (v) => (cur === 'USD' ? cashIn(v, 'USD') : money(v));
+  paint([
+    r.pe > 0 ? item('F/K', num(r.pe, 1), `Fiyat / son 12 ay hisse başı kâr${r.price_date ? ` · ${fdate(r.price_date)} fiyatıyla` : ''}`) : '',
+    r.pb > 0 ? item('PD/DD', num(r.pb, 2), 'Piyasa değeri / defter değeri (özkaynak)') : '',
+    r.market_cap > 0 ? item('Piyasa değeri', amount(r.market_cap), 'Hisse sayısı × fiyat') : '',
+  ].filter(Boolean));
+}
 async function pageStock(v, sym) {
   if (!sym) {
     const list = await api(`/symbols?market=${MARKET}`);
@@ -670,20 +827,34 @@ async function pageStock(v, sym) {
     location.replace(`#/hisse/${sym}`); return;
   }
   sym = sym.toUpperCase();
+  // The page in the order a phone reads it: the price and its chart first, then the key figures, then the cards, with
+  // a strip of section tabs to jump between them (stockTabs). A wide screen keeps the figures above the chart (app.css).
+  // #st-actions is the header's place for the stock's own buttons (watchlist, alert).
+  const ICON = { ind: '<svg viewBox="0 0 24 24"><path d="M3 17l5-6 4 3 4-7 5 6"/><path d="M3 21h18"/></svg>',
+    pen: '<svg viewBox="0 0 24 24"><path d="M4 20l4-1 11-11-3-3L5 16z"/><path d="M14 6l3 3"/></svg>',
+    more: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg>' };
   v.innerHTML = `
-    <div class="page-head">
-      <div><div class="muted small" id="st-name">&nbsp;</div><h1>${esc(sym)}</h1></div>
-      <div style="text-align:right"><div class="hero-value num" id="st-price">–</div><div class="hero-meta" style="justify-content:flex-end" id="st-chg"></div></div>
+    <div class="page-head st-head">
+      <div class="st-id"><div class="muted small" id="st-name">&nbsp;</div><div class="st-title"><h1>${esc(sym)}</h1><div class="st-actions" id="st-actions"></div></div></div>
+      <div class="st-quote"><div class="hero-value num" id="st-price">–</div><div class="hero-meta" style="justify-content:flex-end" id="st-chg"></div></div>
     </div>
+    <nav class="st-tabs" id="st-tabs" aria-label="Sayfanın bölümleri" hidden></nav>
     <div id="st-alert"></div>
-    <div class="stats reveal" id="st-stats">${'<div class="stat"><div class="skeleton" style="height:38px"></div></div>'.repeat(6)}</div>
-    <div class="card reveal" style="margin-top:16px;animation-delay:.05s">
-      <div class="card-head" style="flex-wrap:wrap"><h2>Fiyat</h2>
-        <div class="toolbar" style="margin:0">
+    <div class="st-body">
+    <div class="card reveal" id="px-card" style="margin-top:16px;animation-delay:.05s">
+      <div class="card-head st-chart-head"><h2>Fiyat</h2>
+        <div class="toolbar st-tools" style="margin:0">
           <div class="seg" id="st-int">${['15m:15dk', '1h:1S', '4h:4S', '1d:G', '1w:H', '1mo:A'].map((x) => { const [k, l] = x.split(':'); return `<button data-i="${k}" class="${k === '1d' ? 'on' : ''}" title="${{ '15m': '15 dakikalık mum (son ~3 ay)', '1h': 'Saatlik mum (son ~3 yıl)', '4h': '4 saatlik mum (son ~3 yıl)', '1d': 'Günlük mum', '1w': 'Haftalık mum', '1mo': 'Aylık mum' }[k]}">${l}</button>`; }).join('')}</div>
-          <div class="seg" id="st-range">${['1m:1A', '3m:3A', '6m:6A', '1y:1Y', '5y:5Y', 'all:Tümü'].map((x) => { const [k, l] = x.split(':'); return `<button data-r="${k}" class="${k === '1y' ? 'on' : ''}">${l}</button>`; }).join('')}</div>
-          <div class="seg" id="st-cur"><button data-c="TRY" class="on">₺</button><button data-c="USD">$</button></div>
+          <div class="st-more" id="st-more"><div class="st-more-g" id="st-range-g"><span class="st-more-l">Aralık</span>
+            <div class="seg" id="st-range">${['1m:1A', '3m:3A', '6m:6A', '1y:1Y', '5y:5Y', 'all:Tümü'].map((x) => { const [k, l] = x.split(':'); return `<button data-r="${k}" class="${k === '1y' ? 'on' : ''}">${l}</button>`; }).join('')}</div></div>
+            <div class="st-more-g"><span class="st-more-l">Para birimi</span><div class="seg" id="st-cur"><button data-c="TRY" class="on">₺</button><button data-c="USD">$</button></div></div></div>
+          <div class="st-btns">
+            <button class="btn st-ind-btn" id="ind-btn" aria-expanded="false" aria-controls="ind-menu" title="Göstergeler ve karşılaştırma">${ICON.ind}Göstergeler<span class="ind-n" id="ind-n"></span></button>
+            <button class="icon-btn st-mob" id="draw-btn" aria-pressed="false" title="Çizim araçları">${ICON.pen}</button>
+            <button class="icon-btn st-mob" id="more-btn" aria-expanded="false" aria-controls="st-more" title="Aralık ve para birimi">${ICON.more}</button>
+          </div>
         </div></div>
+      <div class="ind-menu" id="ind-menu" hidden></div>
       <div class="draw-bar" id="draw-bar">
         <button data-tool="select" class="on" title="Seç (çizime tıkla, Delete ile sil)"><svg viewBox="0 0 24 24"><path d="M5 3l12 9-5.5 1L15 20l-3 1.5-3.5-7L5 18z"/></svg></button>
         <button data-tool="trend" title="Trend çizgisi"><svg viewBox="0 0 24 24"><path d="M4 19L20 5"/><circle cx="4" cy="19" r="1.6"/><circle cx="20" cy="5" r="1.6"/></svg></button>
@@ -695,21 +866,26 @@ async function pageStock(v, sym) {
         <span class="draw-hint" id="draw-hint"></span>
       </div>
       <div class="chart-wrap"><div id="st-legend" class="chart-legend"></div><div id="st-chart" class="price-chart"></div></div>
+      <div class="ind-panes" id="st-panes"></div>
       <div class="chips" id="draw-list" style="margin-top:8px"></div>
-      <div class="chart-note"><span><span class="line-key" style="background:#d4d3ce"></span><span id="ma1-l">50 günlük ort.</span></span>
-        <span><span class="line-key" style="background:#6e6d68"></span><span id="ma2-l">200 günlük ort.</span></span>
+      <div class="chart-note"><span class="ind-keys" id="ind-keys"></span>
         <span id="kap-key">▲▼ KAP bildirimi (yeşil olumlu, kırmızı olumsuz)</span>
         <span id="live-key" hidden><span class="line-key live-candle"></span>Son mum gün içi fiyatı: kesinleşmedi</span>
         <span id="settle-key" hidden>Kaynak çoğu gün yalnızca kapanış fiyatını veriyor: o günlerin mumu bir önceki kapanıştan çizildi</span>
         <span style="margin-left:auto">Grafik: <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts</a></span></div>
     </div>
-    <div class="card reveal" id="fc-card" style="margin-top:16px;animation-delay:.08s"><div class="card-head"><h2>Sırada ne olabilir?</h2><span class="hint">Hisseler arası sıralama · geçmişte test edildi</span></div><div id="fc-model"></div><div id="fc">${skel(150)}</div></div>
+    <section class="st-sum reveal" id="st-sum" aria-label="Özet">
+      <div class="stats" id="st-stats">${'<div class="stat"><div class="skeleton" style="height:38px"></div></div>'.repeat(6)}</div>
+      <div class="st-val" id="st-val" hidden></div>
+    </section>
+    <div class="card reveal" id="fc-card" style="margin-top:16px;animation-delay:.08s"><div class="card-head"><h2>Sırada ne olabilir?</h2><span class="hint">Hisseler arası sıralama · geçmişte test edildi</span></div><div id="fc">${skel(150)}</div></div>
+    <div class="card reveal" id="mb-card" style="margin-top:16px;animation-delay:.085s" hidden><div class="card-head"><h2>Model sepeti</h2><a class="hint" href="#/model">Ayrı bir strateji · kanıt ve sınırlar →</a></div><div id="fc-model"></div></div>
     <div class="card reveal" id="tk-card" style="margin-top:16px;animation-delay:.09s"><div class="card-head"><h2>Takas: hisse kimde duruyor?</h2><span class="hint"></span></div><div id="tk">${skel(220)}</div></div>
     <div class="card reveal" id="akd-card" style="margin-top:16px;animation-delay:.095s"><div class="card-head"><h2>Aracı kurum dağılımı: kim aldı, kim sattı?</h2><span class="hint"></span></div><div id="akd">${skel(220)}</div></div>
     <div class="card reveal" id="fh-card" style="margin-top:16px;animation-delay:.1s"><div class="card-head"><h2>Bu hisseyi tutan fonlar</h2><span class="hint"></span></div><div id="fh">${skel(160)}</div></div>
     <div class="card reveal" id="fin-card" style="margin-top:16px;animation-delay:.1s"><div class="card-head"><h2>Mali tablolar: bilanço, gelir tablosu, nakit akışı</h2><span class="hint"></span></div><div id="fin">${skel(240)}</div></div>
     <div class="grid g-2" style="margin-top:16px">
-     <div class="stack fill">
+     <div class="stack fill" id="st-talk">
       <div class="card reveal" style="animation-delay:.1s"><div class="card-head"><h2>Yapay zekâ yorumu</h2><button class="btn" id="ins-go">
         <svg viewBox="0 0 24 24"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/></svg>Yorum üret</button></div>
         <div id="ins"><div class="empty">Teknik sinyaller, KAP haberleri ve X duygusunu birlikte yorumlatmak için "Yorum üret"e bas.</div></div></div>
@@ -717,8 +893,11 @@ async function pageStock(v, sym) {
         <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>Şimdi ara</button></div><div id="soc">${skel(140)}</div></div>
       <div class="card reveal" style="animation-delay:.14s"><div class="card-head"><h2>Teknik sinyaller</h2><span class="hint">Son 60 gün</span></div><div id="sig">${skel(220)}</div></div>
      </div>
-      <div class="card reveal follow" style="animation-delay:.16s"><div class="card-head"><h2>KAP bildirimleri</h2><span class="hint" id="kap-n"></span></div><div id="kap" class="fill-scroll">${skel(220)}</div></div>
+      <div class="card reveal follow" id="kap-card" style="animation-delay:.16s"><div class="card-head"><h2>KAP bildirimleri</h2><span class="hint" id="kap-n"></span></div><div id="kap" class="fill-scroll">${skel(220)}</div></div>
+    </div>
     </div>`;
+  stockTools();
+  stockTabs(v);
 
   $$('#draw-bar [data-tool]').forEach((b) => b.onclick = () => {
     const t = b.dataset.tool;
@@ -729,7 +908,7 @@ async function pageStock(v, sym) {
   const st = { range: '1y', interval: '1d', currency: null };
   const load = async () => {
     const intraday = ['15m', '1h', '4h'].includes(st.interval);
-    $('#st-range').style.display = intraday ? 'none' : '';
+    $('#st-range-g').style.display = intraday ? 'none' : '';
     $('#st-chart').style.opacity = '.35';
     try {
       const m = await api(`/market/${sym}?range=${st.range}&interval=${st.interval}${st.currency ? `&currency=${st.currency}` : ''}`);
@@ -787,10 +966,13 @@ async function pageStock(v, sym) {
   if (market !== MARKET && !INSTRUMENTS.has(sym)) setMarket(market, false);     // a link into another market: the selector follows
   loadQuote(sym, m.stats, m.usd_quoted ? '$' : '', m);
   Live.every(() => loadQuote(sym, m.stats, m.usd_quoted ? '$' : '', m));
+  window.ChartInd?.mount(market, sym);
   if (market !== 'bist') {   // crypto / US: none of the Borsa İstanbul cards (KAP, custody, broker distribution, funds, the model)
-    ['fc-card', 'tk-card', 'akd-card', 'fh-card', 'kap-key'].forEach((id) => document.getElementById(id)?.remove());
-    if (market === 'us' && !INSTRUMENTS.has(sym)) window.loadFinancials?.(sym);        // US companies' statements come from SEC
+    ['fc-card', 'mb-card', 'tk-card', 'akd-card', 'fh-card', 'kap-key'].forEach((id) => document.getElementById(id)?.remove());
+    const company = market === 'us' && !INSTRUMENTS.has(sym);
+    if (company) window.loadFinancials?.(sym);        // US companies' statements come from SEC
     else document.getElementById('fin-card')?.remove();
+    renderValuation(sym, m, company);
     document.querySelectorAll('#soc-go, #ins-go').forEach((b) => b.closest('.grid')?.remove());
     document.getElementById('sig')?.closest('.grid')?.remove();
     window.renderWorldAsset?.(sym, m);
@@ -798,6 +980,7 @@ async function pageStock(v, sym) {
   }
   if (INSTRUMENTS.has(sym)) {   // gold / FX / index: no KAP, forecast or X cards - show cross-asset analysis instead
     document.getElementById('kap-key')?.remove();        // gold, FX and the indices have no KAP disclosures to mark
+    document.getElementById('mb-card')?.remove();
     $('#fc-card').outerHTML = `<div class="card reveal" id="gold-card" style="margin-top:16px"><div class="card-head"><h2>${sym === 'ALTIN' || sym === 'XAUUSD' ? 'Altın analizi' : 'Karşılaştırmalı görünüm'}</h2>
       ${sym === 'XU100' || sym === 'SPX' ? '<span class="hint">Gram altın, ons, döviz ve borsa</span>' : '<a class="hint" href="#/madenler">Kıymetli madenler sayfası →</a>'}</div><div id="gold">${skel(260)}</div></div>`;
     document.querySelectorAll('#soc-go, #ins-go').forEach((b) => b.closest('.grid')?.remove());
@@ -816,14 +999,16 @@ async function pageStock(v, sym) {
     return;
   }
   loadForecast(sym, m.to, m.stats?.close);
-  window.loadModelRank?.(sym);
-  window.loadTakas?.(sym);
-  window.loadAkd?.(sym);
+  // the cards further down are asked for as they come near the screen: most visits never scroll past the forecast
+  whenNear('fc-card', () => window.loadModelRank?.(sym));
+  whenNear('tk-card', () => window.loadTakas?.(sym));
+  whenNear('akd-card', () => window.loadAkd?.(sym));
   window.loadViop?.(sym);
-  window.loadFundHolders?.(sym);
+  whenNear('fh-card', () => window.loadFundHolders?.(sym));
   window.loadFinancials?.(sym);
+  renderValuation(sym, m, true);
   loadNewsAlert(sym);
-  loadSocial(sym);
+  whenNear('soc', () => loadSocial(sym));
   $('#soc-go').onclick = () => runSocial(sym);
   $('#ins-go').onclick = () => runInsight(sym);
 
@@ -1072,8 +1257,6 @@ function drawPrice(m) {
   const el = $('#st-chart');
   const intraday = ['15m', '1h', '4h'].includes(m.interval);
   const unit = { '15m': '15dk', '1h': 'saatlik', '4h': '4 saatlik', '1d': 'günlük', '1w': 'haftalık', '1mo': 'aylık' }[m.interval] || 'günlük';
-  $('#ma1-l').textContent = `50 ${unit} ort.`;
-  $('#ma2-l').textContent = `200 ${unit} ort.`;
   const cur = m.currency === 'USD' ? '$' : '₺';
   if (lw) { lw.remove(); lw = null; }
   lw = LightweightCharts.createChart(el, {
@@ -1085,6 +1268,10 @@ function drawPrice(m) {
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal,
       vertLine: { color: 'rgba(255,255,255,.18)', labelBackgroundColor: '#18181b' }, horzLine: { color: 'rgba(255,255,255,.18)', labelBackgroundColor: '#18181b' } },
     localization: { locale: 'tr-TR', priceFormatter: (p) => `${num(p, priceDec(p, m.currency))}` },
+    // a vertical swipe on the chart scrolls the page (the library keeps it for itself by default, and on a phone the
+    // chart is most of the screen); a sideways drag still moves the bars and a pinch zooms. Touch only: the mouse is as before.
+    handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+    handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
   });
   const up = css('--up'), down = css('--down');
   const bars = m.bars.filter((b) => b.close !== null);
@@ -1105,13 +1292,6 @@ function drawPrice(m) {
   vol.setData(bars.map((b, i) => ({ time: T[i], value: Number(b.volume_try || 0),
     color: ohlc[i].close >= ohlc[i].open ? 'rgba(53,173,110,.28)' : 'rgba(194,65,59,.28)' })));
   const closes = bars.map((b) => Number(b.close));
-  const line = (n, color) => {
-    const s = lw.addLineSeries({ color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-    const v = sma(closes, n);
-    s.setData(v.map((x, i) => ({ time: T[i], value: x })).filter((p) => p.value !== null));
-  };
-  line(50, 'rgba(212,211,206,.55)');
-  line(200, 'rgba(110,109,104,.8)');
   // a disclosure belongs to the last bar starting on or before its event day
   const dayOf = bars.map((b) => b.trade_date.slice(0, 10));
   const barFor = (d) => { let k = -1; for (let i = 0; i < dayOf.length && dayOf[i] <= d; i++) k = i; return k < 0 ? null : T[k]; };
@@ -1144,11 +1324,19 @@ function drawPrice(m) {
       <span>D <b>${num(b.low, d)}</b></span><span>K <b>${cur}${num(b.close, d)}</b></span><span class="${dirCls(ch)}">${arrow(ch)} ${pct(ch)}</span>`;
     legend.innerHTML = `<span>${label(t)}</span>${prices}
       ${!intraday && t === window.__chartRefs?.liveDay ? '<span style="color:var(--accent-text)">gün içi · kesinleşmedi</span>' : ''}
-      ${ev.length ? `<span style="color:var(--accent-text)">${ev.length} KAP bildirimi: ${esc((ev[0].subject || '').slice(0, 60))}</span>` : ''}`;
+      ${ev.length ? `<span style="color:var(--accent-text)">${ev.length} KAP bildirimi: ${esc((ev[0].subject || '').slice(0, 60))}</span>` : ''}
+      ${window.ChartInd?.legend(t) || ''}`;
   };
   if (ohlc.length) show(ohlc.at(-1), T[T.length - 1]);
   lw.subscribeCrosshairMove((p) => { if (p.time) show(p.seriesData.get(candle), p.time); });
   window.__chartRefs.show = show;
+  // the moving averages, the chosen indicators and a compared symbol (chart-ind.js); the legend is redrawn once their numbers are in
+  window.ChartInd?.draw({ chart: lw, candle, el, T, closes, intraday, interval: m.interval, unit, currency: m.currency, range: m.range,
+    sym: m.symbol || window.__stock?.sym, market: m.market || 'bist',
+    onLegend: () => {
+      if (window.__chartRefs?.candle !== candle) return;      // the chart was rebuilt meanwhile
+      if (window.__chartRefs.liveDay) liveCandle(); else if (ohlc.length) show(ohlc.at(-1), T[T.length - 1]);
+    } });
   liveCandle();
 }
 // Today's candle on the daily chart while the day is not over: the daily series ends at the last
@@ -1272,34 +1460,53 @@ function rankWords(r) {
 // did in the out-of-sample years (beat BIST 100, excess over the day's average), the reliability of the last three
 // years, and the features that push the score up and down (the model's linear part).
 const signPct = (v, d = 1) => (v === null || v === undefined ? '–' : `${v > 0 ? '+' : ''}%${num(v * 100, d)}`);
+// A middle decile, or one whose stocks beat the index about as often as all stocks: its past says nothing either way.
+const FC_EDGE = 0.02;
+const fcNoEdge = (h) => (h.decile >= 4 && h.decile <= 7) || !(Math.abs((h.bucket?.beat ?? h.base_beat) - h.base_beat) >= FC_EDGE);
+// The reliability is the model's over all stocks (its recent out-of-sample rank correlation), the same for every
+// stock: said once, in plain words, under the ranks, and never coloured like a verdict on this stock.
+const FC_REL = { 'güçlü': 'tutarlı', orta: 'kısmen tutarlı', 'zayıf': 'tutarsız' };
+// "2024'ten", "2020'den", "2026'dan": the ablative a year is read with (its last spoken word decides)
+const yearFrom = (y) => {
+  const n = Number(y), one = n % 10, ten = Math.floor(n / 10) % 10;
+  const soft = { 0: ['den', 'dan', 'den', 'dan', 'tan', 'den', 'tan', 'ten', 'den', 'dan'][ten], 1: 'den', 2: 'den', 3: 'ten', 4: 'ten', 5: 'ten', 6: 'dan', 7: 'den', 8: 'den', 9: 'dan' }[one];
+  return `${n}'${n % 100 === 0 ? 'den' : soft}`;
+};
+function fcModelLine(hz) {
+  const parts = hz.map((h) => `${h.days === 5 ? '1 hafta' : h.days === 20 ? '1 ay' : `${h.days} gün`} ${FC_REL[h.reliability] || FC_REL['zayıf']}${
+    h.ic === null || h.ic === undefined ? '' : ` (sıra korelasyonu ${num(h.ic, 2)})`}`);
+  const from = hz.find((h) => h.ic_years)?.ic_years;
+  return parts.length ? `Modelin tüm hisselerdeki başarısı${from ? ` (${yearFrom(from)} beri, eğitimde görülmemiş veride)` : ''}: ${parts.join(' · ')}.
+    Bu hisseye özel bir güven ölçüsü değil: sıralamanın genelde tutup tutmadığını gösterir.` : '';
+}
 function renderForecastV3(box, f, when, lastPrice) {
   const age = when.age;
   const hz = f.horizons || [];
-  const rel = { 'güçlü': ['Güvenilirlik: iyi', 'pos'], orta: ['Güvenilirlik: orta', 'acc'], 'zayıf': ['Güvenilir sinyal yok', ''] };
   const drv = f.drivers || {};
+  // the drivers are the 1-month model's linear part: shown only while that horizon has a rank to explain
+  const h20 = hz.find((h) => h.days === 20);
   const chip = (d, up) => `<span class="pill ${up ? 'pos' : 'neg'}" title="Hisse bu özellikte tüm hisselerin %${num(d.pct * 100, 0)}'inden yüksek">${esc(d.label)} · ${num(d.pct * 100, 0)}. yüzdelik</span>`;
   box.innerHTML = `
     ${age ? fcOldNote(when) : ''}<div class="fc-bars">${hz.map((h) => {
-      const [rt, rc] = rel[h.reliability] || rel['zayıf'];
       const past = age >= h.days;
       const top = Math.max(1, Math.round((1 - h.rank_pct) * 100));
       if (!h.show) {
         return `<div class="fc${past ? ' past' : ''}"><div class="h">${hzName(h.days, age)} <span class="muted">· ${h.days} işlem günü</span></div>
-          <div class="p flat">• Sinyal yok</div><div class="note" style="margin-top:8px">Son yıllarda bu ufukta modelin sıralaması tutarlı çalışmadı; sayı göstermiyoruz.</div>
-          <div style="margin-top:8px"><span class="pill">${rt}</span></div></div>`;
+          <div class="p flat">• Sinyal yok</div><div class="note" style="margin-top:8px">Son yıllarda bu ufukta modelin sıralaması tutarlı çalışmadı; sayı göstermiyoruz.</div></div>`;
       }
-      const b = h.bucket || {};
+      const b = h.bucket || {}, flat = fcNoEdge(h);
       return `<div class="fc${past ? ' past' : ''}"><div class="h">${hzName(h.days, age)} <span class="muted">· ${past ? 'süresi doldu' : `${h.days} işlem günü`}</span></div>
         <div class="p ${h.rank_pct >= 0.75 ? 'up' : h.rank_pct <= 0.25 ? 'down' : 'flat'}">${esc(rankWords(h.rank_pct))}
           <span class="num" style="font-size:15px;font-weight:500"> · ${h.rank_pct >= 0.5 ? `ilk %${top}` : `son %${Math.max(1, Math.round(h.rank_pct * 100))}`}</span></div>
         <div class="range-bar" title="${num(h.n_ranked, 0)} hisse arasında ${num(h.rank_pct * 100, 0)}. yüzdelik"><i style="left:${h.rank_pct * 100}%"></i></div>
         <div class="legend-row" style="justify-content:space-between;font-size:11px"><span>zayıf</span><span>güçlü</span></div>
-        <div class="note" style="margin-top:10px">Geçmişte bu dilimdeki (${h.decile}/10) hisselerin <b class="num ${b.beat >= h.base_beat ? 'up' : 'down'}">%${num((b.beat ?? 0) * 100, 0)}</b>'i
+        <div class="note" style="margin-top:10px">Geçmişte bu dilimdeki (${h.decile}/10) hisselerin <b class="num ${flat ? '' : b.beat >= h.base_beat ? 'up' : 'down'}">%${num((b.beat ?? 0) * 100, 0)}</b>'i
           ${h.days === 5 ? '1 haftada' : '1 ayda'} BIST 100'ü geçti <span class="muted">(tüm hisselerde %${num(h.base_beat * 100, 0)})</span>;
-          günün ortalamasına göre ortalama <b class="num ${b.excess >= 0 ? 'up' : 'down'}">${signPct(b.excess)}</b>.</div>
-        <div style="margin-top:8px"><span class="pill ${rc}" title="Son yıllarda (${h.ic_years}'ten beri), eğitimde görülmemiş verilerde: sıra korelasyonu ${num(h.ic, 3)}, t ${num(h.ic_t, 1)} (0 = beceri yok)">${rt}</span></div></div>`;
+          günün ortalamasına göre ortalama <b class="num ${flat ? '' : b.excess >= 0 ? 'up' : 'down'}">${signPct(b.excess)}</b>.
+          ${flat ? '<span class="muted">Bu dilimde ortalamadan belirgin bir ayrışma yok.</span>' : ''}</div></div>`;
     }).join('')}</div>
-    ${drv.up?.length || drv.down?.length ? `<div class="note" style="margin:14px 0 6px">Sıralamayı en çok etkileyenler <span class="muted">(modelin doğrusal kısmına göre)</span></div>
+    ${hz.length ? `<p class="note" style="margin:12px 0 0">${fcModelLine(hz)}</p>` : ''}
+    ${h20?.show && (drv.up?.length || drv.down?.length) ? `<div class="note" style="margin:14px 0 6px">1 aylık sıralamayı en çok etkileyenler <span class="muted">(1 aylık model, doğrusal kısım)</span></div>
       <div style="display:flex;flex-wrap:wrap;gap:6px">${(drv.up || []).map((d) => chip(d, true)).join('')}${(drv.down || []).map((d) => chip(d, false)).join('')}</div>` : ''}
     ${f.explanation ? `<p class="callout" style="margin:14px 0 0">${esc(f.explanation)}</p>` : ''}
     <p class="note" style="margin:10px 0 0">Bu bir yön tahmini değil: piyasanın genel yönünü hiçbir model güvenilir biçimde bilemiyor. Model hisseleri birbirine göre sıralar;
@@ -2155,11 +2362,16 @@ function searchHint(full, room, measure) {
   return [full, short].find((t) => measure(t) <= room) || 'Ara…';
 }
 let fitSearchHint = () => {};      // set by initSearch: the box knows its own width and font
+// The markets whose prices of the moment the search box asks for: only those of the rows it shows (a live answer is a
+// market's whole table, hundreds of rows for BIST), each once, and only when no fresh answer is held (held: market ->
+// bool). Rows: { mk } (a page row has none). Prices in the list are the page's.
+const searchWarm = (rows, held) => [...new Set(rows.map((r) => r.mk).filter(Boolean))].filter((k) => !held(k));
 function initSearch() {
   loadSymbols();
   const input = $('#search'), box = $('#search-results');
   const MAX = 10;
-  let hl = 0, hits = [], have = null, asked = false, liveInst = null;
+  let hl = 0, hits = [], have = null, asked = false;
+  const liveOf = {};          // market -> the last live answer the box itself asked for
   // the box under a narrow input: placed by the top bar's width (searchBox)
   const place = () => {
     const bar = input.closest('.topbar')?.getBoundingClientRect(), host = box.parentElement.getBoundingClientRect();
@@ -2185,13 +2397,24 @@ function initSearch() {
     asked = true;
     Object.keys(MARKETS).filter((k) => !SYMBOLS_OF[k]).forEach((k) => api(`/symbols?market=${k}`).then((list) => { SYMBOLS_OF[k] ||= list; find(); }).catch(() => {}));
     api('/metals').then((d) => { have = Object.fromEntries((d.symbols || []).map((s) => [s.symbol, s])); find(); }).catch(() => {});
-    // the price of the moment for gold, FX and the indices, as the pages show it (one small answer, shared with them)
-    Live.once('instrument').then((a) => { liveInst = a; find(); });
   };
+  // The prices of the moment, as the pages show them: the stock page does not ask for its market's live answer, and
+  // what Piyasa asked for is old after a few minutes, so the box asks itself, for the markets of the rows it shows
+  // whose answer is not held. Live.once returns a held answer without a request and shares one in flight, so this is
+  // one request per market shown every few minutes at most, and none for a tap on the empty box.
+  const tried = {};           // market -> when the box last asked (a source that does not answer is not asked on every key)
+  const warm = () => searchWarm(hits, (k) => !!Live.held(k) || Date.now() - (tried[k] || 0) < 30e3).forEach((k) => {
+    tried[k] = Date.now();
+    Live.once(k).then((a) => {
+      if (!a) return;
+      liveOf[k] = a;
+      if (input.value.trim()) find();
+    });
+  });
   // A row's price as the page it opens shows it: the live row when its bar is of a later day than the daily close
-  // (of the same day for a coin), from the answers the pages already hold. No request is made for this.
+  // (of the same day for a coin); Live.of never lets an older answer stand over a newer close.
   const fresh = (market, symbol, day, close, change) => {
-    const a = market === 'instrument' ? Live.held('instrument') || liveInst : Live.held(market);
+    const a = Live.held(market) || liveOf[market];
     const q = Live.of(a, symbol, day, market === 'crypto');
     return q ? { close: q.price, pct_change: Live.change(q) } : { close, pct_change: change };
   };
@@ -2207,6 +2430,7 @@ function initSearch() {
         const m = have?.[s.symbol], w = !m && s.needs && s.needs !== 'metals' ? (SYMBOLS_OF[s.needs] || []).find((x) => x.symbol === s.symbol) : null;
         const p = m ? fresh('instrument', s.symbol, m.as_of, m.close, m.change_1d) : w ? fresh(s.needs, s.symbol, w.trade_date, w.close, w.pct_change) : {};
         add(searchScore(q, foldTr(s.symbol), foldTr(s.title), s.keys), { key: s.symbol, href: `#/hisse/${s.symbol}`, symbol: s.symbol, title: s.title, tag: s.kind,
+          mk: m ? 'instrument' : w ? s.needs : null,
           weight: SEARCH_PINNED, dec: m ? instDec(s.symbol, p.close) : null, ...p });
       }
       for (const p of SEARCH_PAGES) {
@@ -2218,7 +2442,7 @@ function initSearch() {
           const n = searchScore(q, foldTr(s.symbol), foldTr(s.title), '');
           // a hit in another market counts a little less than the same kind of hit in the selected one
           if (n < 0) continue;
-          add(n + (market === MARKET ? 0 : 0.3), { key: s.symbol, href: `#/hisse/${s.symbol}`, symbol: s.symbol, title: cleanTitle(s.title), tag: market === MARKET ? '' : MARKETS[market].name,
+          add(n + (market === MARKET ? 0 : 0.3), { key: s.symbol, href: `#/hisse/${s.symbol}`, symbol: s.symbol, title: cleanTitle(s.title), tag: market === MARKET ? '' : MARKETS[market].name, mk: market,
             weight: Number(s.volume_try) || 0, ...fresh(market, s.symbol, s.trade_date, s.close, s.pct_change) });
         }
       }
@@ -2226,6 +2450,7 @@ function initSearch() {
     }
     hl = Math.min(hl, Math.max(0, hits.length - 1));
     render();
+    warm();
   };
   const render = () => {
     const q = input.value.trim();
@@ -2238,7 +2463,7 @@ function initSearch() {
     box.querySelector('a.hl')?.scrollIntoView({ block: 'nearest' });
   };
   const close = () => { input.value = ''; hits = []; render(); };
-  input.onfocus = widen;
+  input.onfocus = () => { widen(); if (input.value.trim()) find(); };
   input.oninput = () => { widen(); hl = 0; find(); };
   input.onkeydown = (e) => {
     if (e.key === 'ArrowDown') { hl = Math.min(hl + 1, hits.length - 1); render(); e.preventDefault(); }

@@ -1216,3 +1216,82 @@ details.vp-more[open] > summary::before { content: "▾ "; }
   table.tbl td a:not(.btn):not(.pill) { display: inline-block; padding: 8px 0; margin: -8px 0; }
   table.tbl td a.vp-go { padding: 8px 10px 8px 4px; margin: -8px -10px -8px -4px; }      /* VİOP's small ↗ to the stock page, beside the contract's own link */
 }
+
+/* ---------------------------------------------------------------- stock page (app.js pageStock, chart-ind.js)
+   A phone reads it as an app's coin page does: the price and the chart in the first screen, the key figures under the
+   chart, then the cards, with a strip of tabs that stays under the top bar and jumps to each section. A wide screen keeps
+   the figures above the chart and every chart tool in sight. */
+.st-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.st-quote { text-align: right; }
+.st-actions { display: flex; align-items: center; gap: 6px; }        /* the stock's own buttons (watchlist, alert) */
+.st-actions:empty { display: none; }
+.st-body { display: flex; flex-direction: column; }
+.st-body > * { min-width: 0; }
+.st-sum { margin-top: 16px; }
+@media (min-width: 901px) { #st-sum { order: -1; margin-top: 0; } }
+.st-val { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 10px; padding: 0 2px; font-size: 13px; }
+.st-val[hidden] { display: none; }
+.st-v b { color: var(--text); font-weight: 600; margin-left: 2px; }
+.st-tabs { display: none; }
+/* the chart card's tools: range and currency in "⋯" and the drawing bar behind the pencil on a phone only */
+#px-card { position: relative; }
+.st-mob { display: none; }
+.st-more, .st-more-g { display: contents; }
+.st-more-l { display: none; }
+.st-btns { display: flex; align-items: center; gap: 6px; }
+.st-ind-btn { padding: 5px 10px; font-size: 13px; }
+.ind-n:not(:empty) { display: inline-grid; place-items: center; min-width: 18px; height: 18px; margin-left: 2px; padding: 0 5px; border-radius: 99px;
+  background: var(--accent-soft); color: var(--accent-text); font-size: 11px; font-weight: 600; }
+.icon-btn.on { color: var(--accent-text); border-color: rgba(191,138,46,.5); background: var(--accent-soft); }
+.ind-menu { position: absolute; z-index: 20; right: 20px; width: min(300px, calc(100% - 40px)); margin-top: -6px; padding: 8px 12px 12px;
+  background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 12px; box-shadow: 0 18px 50px rgba(0,0,0,.5); }
+.ind-menu[hidden] { display: none; }
+.ind-h { margin: 8px 0 2px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.ind-opt { display: flex; align-items: center; gap: 10px; padding: 6px 2px; font-size: 13.5px; cursor: pointer; }
+.ind-opt input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); flex: none; }
+.ind-opt .muted { margin-left: 6px; }
+.ind-cmp { display: flex; gap: 6px; margin-top: 6px; }
+.ind-cmp input { flex: 1; min-width: 0; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text);
+  font: inherit; font-size: 13px; text-transform: uppercase; outline: none; }
+.ind-cmp input::placeholder { text-transform: none; }
+.ind-cmp input:focus { border-color: var(--line-2); }
+.ind-keys { display: contents; }
+/* RSI and MACD: a small chart each under the price, tied to it (chart-ind.js) */
+.ind-pane { position: relative; height: 110px; border-top: 1px solid var(--line); }
+.ind-pane-l { position: absolute; top: 4px; left: 12px; z-index: 3; font-size: 11px; color: var(--muted); pointer-events: none; }
+@media (max-width: 900px) {
+  .st-head { flex-wrap: nowrap; gap: 12px; margin-bottom: 12px; }
+  .st-id { min-width: 0; }
+  .st-head #st-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .st-quote { flex: none; max-width: 62%; text-align: right; }
+  .st-head .hero-value { font-size: 30px; }
+  .st-head .hero-meta { gap: 4px 8px; margin-top: 4px; }
+  .st-head #st-src { flex-basis: 100%; text-align: right; font-size: 11px; }
+  /* under the top bar, as opaque as it is: the page's sections slide under it */
+  .st-tabs:not([hidden]) { display: flex; position: sticky; z-index: 9; gap: 2px; margin: 0 -16px; padding: 6px 12px; overflow-x: auto;
+    background: rgba(10,10,11,.94); backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); scrollbar-width: none; }
+  .st-tabs::-webkit-scrollbar { display: none; }
+  .st-tabs button { flex: none; padding: 7px 11px; border: 0; border-radius: 99px; background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500;
+    white-space: nowrap; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .st-tabs button.on { color: var(--text); background: var(--panel-2); box-shadow: 0 0 0 1px var(--line-2); }
+  #px-card { margin-top: 12px !important; padding: 14px; }
+  .st-chart-head { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; row-gap: 10px; margin-bottom: 10px; }
+  .st-tools { display: contents; }
+  .st-chart-head h2 { grid-column: 1; grid-row: 1; }
+  .st-btns { grid-column: 2; grid-row: 1; }
+  #st-int { grid-column: 1 / -1; grid-row: 2; display: flex; }
+  #st-int button { flex: 1 1 0; padding: 6px 0; }
+  .st-mob { display: grid; }
+  .st-more { display: none; }
+  #px-card.more-open .st-more { display: flex; flex-direction: column; gap: 10px; position: absolute; z-index: 20; top: calc(100% + 4px); right: 0; padding: 10px 12px 12px;
+    background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 12px; box-shadow: 0 18px 50px rgba(0,0,0,.5); }
+  .st-more-g { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+  .st-more-l { display: block; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  .ind-menu { right: 14px; width: calc(100% - 28px); }
+  .draw-bar { display: none; }
+  #px-card.draw-open .draw-bar { display: flex; }
+  .price-chart { height: clamp(300px, 46vh, 440px); }
+  .ind-pane { height: 88px; }
+  .st-sum .stat { padding: 10px 12px; }
+  .st-sum .stat .v { font-size: 16px; }
+}

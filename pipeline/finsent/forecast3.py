@@ -314,11 +314,29 @@ LABELS = {
 }
 
 
+# Features that measure one thing over neighbouring windows. The ridge is fitted on all of them, and on such
+# collinear inputs it splits one effect into a large positive and a large negative weight (12-month momentum up,
+# the last year's return down: momentum less the last month's reversal). Named one by one, the two read as a
+# contradiction; their pulls are summed and named once. Price-position indicators go with the returns of their own
+# window: the 52-week high with the 3-12 month returns, RSI(14) and the Bollinger position (both 14-20 days) with the
+# last month's return. The short and the 3-12 month groups stay apart: their windows barely overlap (mom_12_1 skips
+# the last month on purpose) and a past month's reversal against a longer trend is a real, separate effect.
+GROUPS = {
+    "momentum": (("ret_60", "ret_120", "ret_250", "mom_12_1", "resid_mom", "dist_hi"), "orta-uzun vadeli momentum (3-12 ay)"),
+    "short": (("rev_1", "rev_5", "ret_20", "rsi_14", "bb_pos"), "kısa vadeli getiri (son 1 günden 1 aya)"),
+    "vol": (("vol_20", "vol_60", "ivol_60", "range_20"), "oynaklık"),
+    "value": (("bm", "ep", "sp", "cfp", "ebitda_ev"), "ucuzluk (değerleme oranları)"),
+}
+GROUP_OF = {f: g for g, (members, _) in GROUPS.items() for f in members}
+
+
 def drivers(m: dict, x: dict, k_up: int = 3, k_down: int = 2) -> dict:
     """The named features that raise and lower the stock's score most in the ridge (coefficient x (percentile − ½)),
-    with the stock's percentile in each. ``x``: {column: value} of the stock's row."""
+    with the stock's percentile in each. ``x``: {column: value} of the stock's row. The members of a group (GROUPS)
+    count as one driver: their pulls summed, their mean percentile; a group with one member present keeps that
+    member's own name. So no group can be on both sides."""
     coef = dict(zip(m["ridge_columns"], m["ridge"].coef_))
-    parts = []
+    acc: dict[str, list] = {}           # key -> [summed pull, [percentiles], [raw features]]
     for c, w in coef.items():
         raw = c[3:]
         if raw not in LABELS:
@@ -326,9 +344,18 @@ def drivers(m: dict, x: dict, k_up: int = 3, k_down: int = 2) -> dict:
         v = x.get(c)
         if v is None or not math.isfinite(v):
             continue
-        parts.append((float(w) * (v - 0.5), raw, v))
-    parts.sort()
-    pick = lambda items: [{"key": r, "label": LABELS[r], "pct": round(v, 3)} for _, r, v in items]  # noqa: E731
+        a = acc.setdefault(GROUP_OF.get(raw, raw), [0.0, [], []])
+        a[0] += float(w) * (v - 0.5)
+        a[1].append(float(v))
+        a[2].append(raw)
+    parts = []
+    for key, (pull, vs, raws) in acc.items():
+        if len(raws) == 1:
+            parts.append((pull, raws[0], LABELS[raws[0]], vs[0]))
+        else:
+            parts.append((pull, key, GROUPS[key][1], sum(vs) / len(vs)))
+    parts.sort(key=lambda p: p[0])
+    pick = lambda items: [{"key": k, "label": lab, "pct": round(v, 3)} for _, k, lab, v in items]  # noqa: E731
     return {"up": pick([p for p in reversed(parts) if p[0] > 0][:k_up]), "down": pick([p for p in parts if p[0] < 0][:k_down])}
 
 
@@ -361,8 +388,11 @@ def explain(hz: list[dict], drv: dict) -> str:
         return "Bu hisse için güvenilir bir sıralama sinyali yok."
     when = "1 aylık" if main["days"] == 20 else "1 haftalık"
     s = f"Model bugün hisseyi {when} görünümde tüm hisseler arasında {rank_where(main['rank_pct'])} görüyor."
+    # the drivers are read off the 20-day model's linear part: they explain that rank, not the 5-day one (another model)
+    if main["days"] != 20:
+        return s
     if drv.get("up"):
-        s += " Sırasını yukarı çekenler: " + ", ".join(side(d) for d in drv["up"]) + "."
+        s += " 1 aylık sırasını yukarı çekenler: " + ", ".join(side(d) for d in drv["up"]) + "."
     if drv.get("down"):
         s += " Aşağı çekenler: " + ", ".join(side(d) for d in drv["down"]) + "."
     return s

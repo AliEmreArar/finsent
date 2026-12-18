@@ -1027,6 +1027,9 @@ check('forecast v3: the agent reads a rank, its evidence and reliability; a hori
        [93.0, 10, 0.581, 0.563, 1.23, 0.471, 0.091, 3.4, 2024, 612]);
     eq($v['drivers']['pushing_rank_up'], [['feature' => 'son 1 ayın getirisi', 'stock_percentile' => 91.0]]);
     eq($v['drivers']['pushing_rank_down'], []);
+    // the drivers are the 20-day model's: with only the 1-week rank shown there are none, and the reason is said
+    $w = \FinSent\Services\AgentTools::forecastV3(['horizons' => [$hz(5, 0.95, true), $hz(20, 0.3, false)]] + $f);
+    eq([$w['drivers']['pushing_rank_up'], $w['drivers']['pushing_rank_down'], str_contains($w['drivers']['how'], 'etken verilmiyor')], [[], [], true]);
     // the reliability note is the payload's own numbers, the 5-day horizon named as without a signal; no AUC, no direction
     eq([str_contains($v['reliability_note'], '0,091'), str_contains($v['reliability_note'], '3,4'), str_contains($v['reliability_note'], '%60,33') || str_contains($v['reliability_note'], '%60'),
         str_contains($v['reliability_note'], 'güvenilir sinyal yok'), str_contains($v['reliability_note'], 'AUC')], [true, true, true, true, false]);
@@ -1599,6 +1602,11 @@ check('financials: a kept answer per company, read by the page and by the assist
     $routes = array_column(\FinSent\Routes::build()->routes(), null, 'pattern');
     eq($routes['/api/financials/{symbol}']['shared'], true);
     eq($routes['/api/financials/{symbol}']['handler'], [\FinSent\Controllers\FinancialsController::class, 'show']);
+    // the stock page's key figures come from a light answer of their own; the statements stay with the card
+    eq($routes['/api/financials/{symbol}/ratios']['shared'], true);
+    eq($routes['/api/financials/{symbol}/ratios']['handler'], [\FinSent\Controllers\FinancialsController::class, 'ratiosOnly']);
+    eq(\FinSent\Routes::build()->find('GET', '/api/financials/ASELS/ratios')[0], [\FinSent\Controllers\FinancialsController::class, 'ratiosOnly']);
+    eq(\FinSent\Routes::build()->find('GET', '/api/financials/ASELS')[0], [\FinSent\Controllers\FinancialsController::class, 'show']);
     $tools = array_column(array_filter(\FinSent\Services\AgentTools::definitions(), fn($t) => isset($t['name'])), null, 'name');
     eq(isset($tools['get_financials']), true);
     eq($tools['get_financials']['parameters']['required'], ['symbol']);

@@ -187,31 +187,37 @@
     };
   }
 
-  // ------------------------------------------------------------------ stock page: model rank line
+  // ------------------------------------------------------------------ stock page: the model basket's rank
+  // A card of its own, under the forecast: the basket (alpha.py, the paper portfolio follows it) ranks the most traded
+  // stocks for its own holding period, the forecast (forecast3.py) ranks all stocks. Two models and two universes can
+  // disagree; shown in one card the second read as a second, conflicting forecast. Its words describe the basket
+  // ("sepet dışı" .. "sepete yakın"), not a buy or avoid verdict.
   window.loadModelRank = async function loadModelRank(sym) {
-    const box = document.getElementById('fc-model');
-    if (!box) return;
+    const box = document.getElementById('fc-model'), card = document.getElementById('mb-card');
+    if (!box || !card) return;
     let m;
-    try { m = await api(`/model-score/${sym}`); } catch { return; }
+    try { m = await api(`/model-score/${sym}`); } catch { card.remove(); return; }
     const here = decodeURIComponent(location.hash.split('/')[2] || '').toUpperCase();
-    if (!m.in_universe || !box.isConnected || here !== sym) return;
-    // the rank is of a close, like the forecast under it: its day is named, and past a few sessions it is not shown as today's (app.js: fcAge)
+    if (!box.isConnected || here !== sym) return;
+    if (!m.in_universe) { card.remove(); return; }
+    card.hidden = false;
+    // the rank is of a close, like the forecast: its day is named, and past a few sessions it is not shown as today's (app.js: fcAge)
     const when = fcAge(m.as_of, m.last_day);
     if (when.old) {
-      box.innerHTML = `<div class="fc-old"><b>Model sıralaması güncel değil.</b> Son sıralama ${fdate(when.asOf)} kapanışından hesaplandı; o günden beri ${when.age} iş günü geçti.
+      box.innerHTML = `<div class="fc-old"><b>Model sepeti sıralaması güncel değil.</b> Son sıralama ${fdate(when.asOf)} kapanışından hesaplandı; o günden beri ${when.age} iş günü geçti.
         Eskimiş sırayı bugünün sırası gibi göstermiyoruz: yeni sıralama hesaplandığında burada görünür.</div>`;
       return;
     }
     const [word, cls] = quint(m.rank_pct);
     const q = m.quintiles ? m.quintiles[Math.min(4, Math.floor(m.rank_pct * 5))] : null;
     box.innerHTML = `<div class="fc-model">
-      <div><div class="note">Model sepeti sıralaması · en çok işlem gören ${m.universe} hisse içinde · ${when.age ? `<b style="color:var(--accent-text)">${fdate(when.asOf)} kapanışı, ${when.age} iş günü önce</b>` : `${fdate(when.asOf)} kapanışı`}</div>
+      <div><div class="note">Sepet sıralaması · en çok işlem gören ${m.universe} hisse, ${m.hold_sessions} işlem günü elde tutma · ${when.age ? `<b style="color:var(--accent-text)">${fdate(when.asOf)} kapanışı, ${when.age} iş günü önce</b>` : `${fdate(when.asOf)} kapanışı`}</div>
         <div style="margin-top:4px"><b class="num" style="font-size:18px">${num(m.rank_pct * 100, 0)}</b><span class="muted small"> / 100</span>
           <span class="pill ${cls}" style="margin-left:8px">${word}</span>${m.in_basket ? '<span class="pill acc" style="margin-left:6px">yürürlükteki sepette</span>' : ''}</div></div>
       <div style="flex:1;min-width:160px"><div class="range-bar"><i style="left:${m.rank_pct * 100}%"></i></div>
-        <div class="legend-row" style="justify-content:space-between;font-size:11px"><span>uzak dur</span><span>sepet adayı</span></div></div>
-      <div class="note" style="max-width:340px">${q === null ? '' : `Geçmişte bu dilimdeki hisseler sonraki ${m.hold_sessions} işlem gününde evrenin ortalama <b class="${dirCls(q)}">${pct(q, 1)}</b> ${q >= 0 ? 'önünde' : 'gerisinde'} kaldı.`}
-        <a href="#/model" style="color:var(--accent-text)">Kanıt ve sınırlar →</a></div></div>`;
+        <div class="legend-row" style="justify-content:space-between;font-size:11px"><span>sepet dışı</span><span>sepete yakın</span></div></div>
+      <div class="note" style="max-width:340px">${q === null ? '' : `Geçmişte bu dilimdeki hisseler sonraki ${m.hold_sessions} işlem gününde evrenin ortalama <b class="${dirCls(q)}">${pct(q, 1)}</b> ${q >= 0 ? 'önünde' : 'gerisinde'} kaldı.`}</div></div>
+      <p class="note" style="margin:0">"Sırada ne olabilir?" kartındaki sıralamadan farklı bir model ve hisse evreni: ikisi farklı sonuç verebilir, bu normaldir.</p>`;
   };
 
   // ------------------------------------------------------------------ stock page: takas card

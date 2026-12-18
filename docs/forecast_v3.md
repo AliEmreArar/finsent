@@ -24,9 +24,14 @@ v3'te yön oku yok. Her ufuk (1 hafta = 5, 1 ay = 20 işlem günü) için göste
 - **Sıra:** hissenin bugünkü yüzdeliği.
 - **Dilimin geçmişi:** örneklem dışı yıllarda o ondalık dilimdeki hisselerin ne sıklıkla BIST 100'ü geçtiği ve günün
   ortalamasına göre ortalama fazla getirisi. Karşılaştırma için tüm hisselerin oranı da var.
-- **Güvenilirlik:** son 3 yılın örneklem dışı IC'si ve t değeri. Sinyal net değilse sayı gösterilmez.
-- **Etkenler:** sıralamayı yukarı ve aşağı çeken özellikler (ridge katsayıları; modelin doğrusal okuması, sayfada da
-  böyle yazıyor).
+- **Güvenilirlik:** son 3 yılın örneklem dışı IC'si ve t değeri. Sinyal net değilse sayı gösterilmez. Modelin tüm
+  hisselerdeki değeri olduğu için sayfada kartın altında bir kez, nötr bir cümleyle yazılıyor (hisse başına yeşil
+  "iyi" etiketi yok); 4–7. dilimde ya da dilim tüm hisselerden 2 puandan az ayrışıyorsa "belirgin ayrışma yok" deniyor.
+- **Etkenler:** 20 günlük modelin ridge katsayıları × (yüzdelik − ½). Aynı şeyi ölçen özellikler (`GROUPS`: 3–12 aylık
+  momentum ve 52 haftalık zirveye yakınlık, kısa vadeli getiri ile RSI ve Bollinger yeri, oynaklık, ucuzluk) toplanıp tek etken olarak adlandırılıyor: ridge eş doğrusal girdilerde
+  bir etkiyi büyük bir artı ve büyük bir eksi ağırlığa bölüyor ("12 aylık momentum" yukarı, "son 1 yılın getirisi"
+  aşağı). Etkenler yalnız 1 aylık sırayı açıklar: açıklama metni 1 haftalık sıraya etken yazmıyor, sayfa da 1 aylık
+  ufuk gösterilmiyorsa etkenleri göstermiyor.
 
 ## Deney protokolü
 

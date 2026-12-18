@@ -98,5 +98,44 @@ def test_drivers_name_only_readable_features_by_their_pull():
 def test_the_explanation_never_speaks_of_a_horizon_without_signal():
     hz = [{"days": 5, "rank_pct": 0.95, "show": True}, {"days": 20, "rank_pct": 0.05, "show": False}]
     s = f3.explain(hz, {"up": [{"label": "son 3 ayın getirisi", "pct": 0.2}], "down": []})
-    assert "1 haftalık" in s and "en üst %10'luk dilimde görüyor" in s and "son 3 ayın getirisi (düşük)" in s
+    assert "1 haftalık" in s and "en üst %10'luk dilimde görüyor" in s
+    # the drivers are the 20-day model's: they are not given as the reasons of the 5-day rank
+    assert "son 3 ayın getirisi" not in s
+    s = f3.explain([{"days": 20, "rank_pct": 0.8, "show": True}], {"up": [{"label": "son 3 ayın getirisi", "pct": 0.2}], "down": []})
+    assert "1 aylık sırasını yukarı çekenler: son 3 ayın getirisi (düşük)." in s
     assert f3.explain([{"days": 20, "rank_pct": 0.5, "show": False}], {}) == "Bu hisse için güvenilir bir sıralama sinyali yok."
+
+
+def test_collinear_features_are_one_driver_never_on_both_sides():
+    # the live THYAO case: 12-month momentum weighted up, the last year's return (almost the same number) weighted down
+    class R:
+        coef_ = np.array([0.9, -0.6, 0.3, -0.2, 0.1])
+    m = {"ridge_columns": ["cs_mom_12_1", "cs_ret_250", "cs_ret_120", "cs_vol_60", "cs_ret_60"], "ridge": R()}
+    d = f3.drivers(m, {"cs_mom_12_1": 0.89, "cs_ret_250": 0.92, "cs_ret_120": 0.96, "cs_vol_60": 0.3, "cs_ret_60": 0.7})
+    keys = [x["key"] for x in d["up"]] + [x["key"] for x in d["down"]]
+    assert keys.count("momentum") == 1 and not {"mom_12_1", "ret_250", "ret_120", "ret_60"} & set(keys)
+    mom = next(x for x in d["up"] if x["key"] == "momentum")        # 0.9*0.39 - 0.6*0.42 + 0.3*0.46 > 0
+    assert mom["label"] == f3.GROUPS["momentum"][1] and mom["pct"] == round((0.89 + 0.92 + 0.96 + 0.7) / 4, 3)
+    assert [x["key"] for x in d["down"]] == []                       # vol_60 below the middle with a negative weight lifts it
+    assert [x["key"] for x in d["up"]] == ["momentum", "vol_60"]    # ret_60 is in the momentum group too
+    # a group whose members pull down in sum is named once, on the down side
+    class R2:
+        coef_ = np.array([0.2, -0.9])
+    d = f3.drivers({"ridge_columns": ["cs_mom_12_1", "cs_ret_250"], "ridge": R2()}, {"cs_mom_12_1": 0.9, "cs_ret_250": 0.9})
+    assert d["up"] == [] and [x["key"] for x in d["down"]] == ["momentum"]
+
+
+def test_a_stock_high_on_every_window_gets_no_return_driver_on_both_sides():
+    # the 3-month return weighted against 12-month momentum, RSI against the last month's return, the 52-week high
+    # against the 6-month return: each pair is one driver, so the card never says "3 ayın getirisi (yüksek)" pulls
+    # down next to "momentum (yüksek)" pulling up
+    cols = ["ret_60", "mom_12_1", "ret_120", "dist_hi", "ret_20", "rsi_14", "bb_pos", "rev_5"]
+    w = [-0.7, 0.9, 0.2, -0.3, 0.4, -0.5, -0.2, 0.1]
+
+    class R:
+        coef_ = np.array(w)
+    d = f3.drivers({"ridge_columns": ["cs_" + c for c in cols], "ridge": R()}, {"cs_" + c: 0.95 for c in cols})
+    up, down = {x["key"] for x in d["up"]}, {x["key"] for x in d["down"]}
+    assert not set(cols) & (up | down)                               # no member is named alone
+    assert not up & down and (up | down) <= {"momentum", "short"}
+    assert f3.GROUPS["momentum"][1] == "orta-uzun vadeli momentum (3-12 ay)"

@@ -188,9 +188,10 @@
   // ------------------------------------------------------------------ an asset's card (crypto / US): what replaces the BIST cards
   window.renderWorldAsset = async function renderWorldAsset(sym, m) {
     const market = m.market, M = MARKETS[market];
-    const chartCard = document.getElementById('st-chart')?.closest('.card');
-    if (!chartCard) return;
-    chartCard.insertAdjacentHTML('afterend', `<div class="grid g-2" style="margin-top:16px">
+    // after the key figures (a phone reads the chart, the figures, then this); the stock page's tabs name it "Analiz"
+    const anchor = document.getElementById('st-sum') || document.getElementById('st-chart')?.closest('.card');
+    if (!anchor) return;
+    anchor.insertAdjacentHTML('afterend', `<div class="grid g-2" id="wa-sec" style="margin-top:16px">
       <div class="card reveal"><div class="card-head"><h2>${esc(M.benchName)} ile karşılaştırma</h2><a class="hint" href="#/cift/${esc(sym)}/${M.benchmark}">Çift grafiği →</a></div><div id="wa-cmp">${skel(170)}</div></div>
       <div class="card reveal" style="animation-delay:.05s"><div class="card-head"><h2>Bu ${NOUN[market].with} ne yapılabilir?</h2></div>
         <div class="chips" style="margin-bottom:12px"><a class="pill acc" href="#/strateji">Strateji laboratuvarında sına</a><a class="pill" href="#/portfoy">Sanal portföyde al-sat</a>

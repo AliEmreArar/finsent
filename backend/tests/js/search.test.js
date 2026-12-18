@@ -122,3 +122,13 @@ test('the hint in the search box is shortened to the room it has', () => {
   assert.equal(searchHint(full, 168, measure), 'Hisse, altın, döviz ara…');
   assert.equal(searchHint(full, 155, measure), 'Ara…');
 });
+
+const { searchWarm } = new Function(`${src.slice(from, to)}; return { searchWarm };`)();
+test('the box asks for the prices of the moment only of the markets it shows rows of, once each, when not held', () => {
+  const held = (...ks) => (k) => ks.includes(k);
+  const rows = [{ mk: 'bist' }, { mk: 'bist' }, {}, { mk: 'instrument' }, { mk: null }];
+  assert.deepEqual(searchWarm(rows, held()), ['bist', 'instrument']);       // never crypto or us when no row is theirs
+  assert.deepEqual(searchWarm(rows, held('bist')), ['instrument']);
+  assert.deepEqual(searchWarm([], held()), []);                              // the empty box asks for nothing
+  assert.deepEqual(searchWarm([{}], held()), []);                            // a page row has no prices
+});

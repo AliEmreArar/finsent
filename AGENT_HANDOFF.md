@@ -2050,3 +2050,28 @@ v2 satırları (eski günler) hâlâ okunabiliyor.
   KAP canlı arama `general_ci` gibi katlıyor (`kar payi` = `Kâr Payı`); sayfa değişince üst tarih temizlenir, Takas/AKD tarihini
   yazar; VİOP teminat oranı 45 günden eskiyse rakam yerine genel cümle; BIST 100 kartı "borsa geneli" diyor, bülten istemi
   sayının kapsamını yazmasını istiyor.
+
+## 41. Hisse sayfası: telefonda önce grafik, bölüm sekmeleri, göstergeler, tek sıralama (2026-12-18, denetim bulguları)
+
+- **Yerleşim** (`app.js` `pageStock`, `app.css` "stock page" bloğu): telefonda başlık → yapışkan bölüm şeridi
+  (`#st-tabs`: Grafik · Özet · Tahmin · Takas/AKD · VİOP · Fonlar · Finansallar · Yorum · KAP; sayfada olmayan bölüm
+  sekme almaz, kart gelip gidince `MutationObserver` yeniden kurar) → fiyat kartı → özet (`#st-sum`: getiriler, F/K,
+  PD/DD, piyasa değeri, ortalama hacim) → kartlar. Masaüstünde özet grafiğin üstünde (`order:-1`), şerit yok. Şerit
+  kaydırarak gider (kartlar sayfada kalır: yükleyiciler ve canlı KAP listesi çalışmaya devam eder) ve görünen bölümü
+  yakar. Telefonda aralık ve para birimi "⋯" içinde, çizim araçları kalemin arkasında. Başlıkta `#st-actions` boş yer:
+  izleme yıldızı ve alarm düğmesi için.
+- **Geç yükleme:** takas, AKD, fonlar, model sepeti ve X kartı ekrana yaklaşınca soruluyor (`whenNear`, 600 px).
+  Mali tablolar cevabı `finData` ile bir kez soruluyor; özet satırı ve kart aynı cevabı okuyor, tablo yoksa kart hemen
+  kalkıyor.
+- **Göstergeler** (`chart-ind.js`): SMA 50/200 (varsayılan), EMA 20/50, Bollinger (20, 2), RSI 14, MACD (12, 26, 9) ve
+  karşılaştırma (piyasanın kıyas endeksi ya da yazılan sembol; aralığın başında hissenin fiyatına eşitlenir). Seçimler
+  `localStorage['finsent.chartInd']`. Formüller strateji motorunun (`strategy/engine.js`), ilk gösterge açılınca
+  yükleniyor. RSI ve MACD fiyat grafiğinin altında kendi küçük grafiklerinde (Lightweight Charts 4'te bölme yok); kaydırma,
+  yakınlaştırma ve artı imleci fiyat grafiğine bağlı.
+- **Dokunma:** iki grafik de (`app.js`, `lab.js`) `vertTouchDrag: false`: grafikte dikey kaydırma sayfayı kaydırıyor.
+- **Tahmin kartı:** model sepeti sırası kendi kartında ("Model sepeti", ayrı strateji, uçlar "sepet dışı"/"sepete
+  yakın"); v3 güvenilirliği tek nötr cümle; etkenler gruplu (bkz. docs/forecast_v3.md). Yeni etkenler ilk gece
+  `forecast3.run` ile yazılır; veritabanına elle bir şey yazmak gerekmiyor.
+- **Arama:** kutu her kullanıldığında tutulmayan piyasaların canlı cevabını istiyor (`searchWarm`; Live.once tekrar
+  istemiyor, cevap vermeyen kaynak 30 sn'de bir); hisse sayfasından açılan aramada fiyatlar artık sayfanınkiyle aynı.
+
