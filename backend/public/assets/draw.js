@@ -167,6 +167,9 @@
   const LS = (sym) => `finsent.draw.v1.${sym}`;
   const lsGet = (sym) => { try { const v = JSON.parse(localStorage.getItem(LS(sym)) || 'null'); return v && Array.isArray(v.list) ? v : null; } catch { return null; } };
   const lsSet = (sym, list, dirty) => { try { localStorage.setItem(LS(sym), JSON.stringify({ list, dirty: !!dirty, at: Date.now() })); } catch { /* private mode or full */ } };
+  // A status that sending again cannot change (the server refused the list itself, e.g. the 300-symbol limit): it is
+  // told to the user and not kept for later. Anything else (offline, signed out, 5xx, 429) is tried again later.
+  const refused = (status) => status === 400 || status === 413 || status === 422;
   function note(text) { const h = document.getElementById('draw-hint'); if (h && !tool) h.textContent = text || ''; }
 
   async function load(symbol) {
@@ -194,7 +197,17 @@
   }
   function send(sym, list) {
     return fetch(`/api/drawings/${sym}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ drawings: list }) })
-      .then((r) => { if (!r.ok) throw new Error(String(r.status)); lsSet(sym, list, false); if (sym === loadedFor) note(''); })
+      .then(async (r) => {
+        if (refused(r.status)) {
+          const why = (await r.json().catch(() => null))?.error || 'Çizim sunucuya kaydedilemedi.';
+          lsSet(sym, list, false);                       // not dirty: the next visit takes the server's list and sends nothing
+          if (sym === loadedFor) note(why);
+          if (typeof window.toast === 'function') window.toast(why);
+          return;
+        }
+        if (!r.ok) throw new Error(String(r.status));
+        lsSet(sym, list, false); if (sym === loadedFor) note('');
+      })
       .catch(() => { lsSet(sym, list, true); if (sym === loadedFor) note('Çizim sunucuya kaydedilemedi: bu tarayıcıda tutuluyor, bağlantı gelince gönderilecek.'); });
   }
   let flush = () => {};

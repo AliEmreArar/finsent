@@ -60,6 +60,7 @@ async function api(path, opts = {}) {
   try {
     res = await fetch(`/api${path}`, { headers: { 'Content-Type': 'application/json' }, ...opts });
   } catch (e) {
+    if (e.name === 'AbortError') throw e;          // the page took the question back (a newer search): nothing is wrong
     // on a shared copy this is how an ended sign-in looks: the request is sent off to the sign-in page of another site
     window.dispatchEvent(new Event('finsent:unreachable'));
     throw e;
@@ -1505,6 +1506,32 @@ async function pagePair(v, a, b) {
   load();
 }
 
+// The smallest Granger p-value of a time frame (B's past says something of A's next bar). The one stored pair was
+// written with the key granger_thyao_to_pgsus_p; granger_b_to_a_p is the general name for any other.
+const grangerP = (x) => { const g = x.granger_b_to_a_p || x.granger_thyao_to_pgsus_p || {}; const v = Object.values(g).filter(Number.isFinite); return v.length ? Math.min(...v) : null; };
+
+// The research card's conclusion, read from its own numbers rather than written for one pair (5 % level throughout).
+function pairVerdict(an, TF) {
+  const SCALE = { '1d': 'günlük', '60m': 'saatlik', '15m': '15 dakikalık' }, name = (k) => SCALE[k] || TF[k].toLowerCase();
+  const frames = Object.keys(TF).filter((k) => an[k]);
+  const day = an['1d'] || an[frames[0]] || {};
+  // the same day's moves: how strongly they go the same way, or the opposite way when the correlation is negative
+  const c = day.corr, s = Math.abs(c), strength = s > 0.7 ? 'çok güçlü biçimde' : s > 0.5 ? 'güçlü biçimde' : s > 0.3 ? 'orta düzeyde' : 'zayıf biçimde';
+  const together = !Number.isFinite(c) || s < 0.1 ? 'İki hissenin <b>aynı andaki</b> hareketleri arasında belirgin bir bağ yok.'
+    : c > 0 ? `İki hissenin <b>aynı andaki</b> hareketleri ${strength} birbirine bağlı.`
+    : `İki hisse <b>aynı anda</b> ${strength} ters yönde hareket ediyor.`;
+  const lagged = frames.filter((k) => grangerP(an[k]) !== null && grangerP(an[k]) < 0.05).map(name);
+  const tested = frames.filter((k) => grangerP(an[k]) !== null).map(name);
+  const reverting = frames.filter((k) => Number.isFinite(an[k].coint_p) && an[k].coint_p < 0.05).map(name);
+  const lagText = !tested.length ? ''
+    : lagged.length ? `<b>Gecikmeli takip</b> ${lagged.join(', ')} ölçekte var (p &lt; 0,05)${lagged.length < tested.length ? `; ${tested.filter((x) => !lagged.includes(x)).join(', ')} ölçekte yok` : ''}.`
+    : `<b>Gecikmeli takip</b> hiçbir ölçekte (${tested.join(', ')}) görülmüyor.`;
+  const revText = reverting.length
+    ? `Makas ${reverting.join(', ')} ölçekte ortalamasına dönme eğiliminde; yine de bu geçmişe dair bir bulgu, garanti değil.`
+    : 'Makas uzun vadede ortalamasına dönmüyor, yani "açılan makas kapanır" varsayımı bu çift için güvenilir değil.';
+  return `${together} ${lagText} ${revText}`;
+}
+
 function renderPairResearch(d) {
   const box = $('#p-research');
   const R = d.research;
@@ -1512,9 +1539,9 @@ function renderPairResearch(d) {
   const [A, B] = R.pair, an = R.analysis, bt = R.backtest, dly = bt.daily;
   const TF = { '1d': 'Günlük', '60m': 'Saatlik', '15m': '15 dakika' };
   const tfRows = Object.entries(TF).filter(([k]) => an[k]).map(([k, l]) => {
-    const x = an[k], lead = x.lead_lag['1'] ?? x.lead_lag[1], gp = Math.min(...Object.values(x.granger_thyao_to_pgsus_p));
+    const x = an[k], lead = x.lead_lag['1'] ?? x.lead_lag[1], gp = grangerP(x);
     return `<tr><td>${l}</td><td class="num">${num(x.corr, 2)}</td><td class="num">${num(lead, 3)}</td>
-      <td>${gp < 0.05 ? `<span class="pill acc">var (p=${num(gp, 3)})</span>` : `<span class="pill">yok (p=${num(gp, 2)})</span>`}</td>
+      <td>${gp === null ? '<span class="muted">–</span>' : gp < 0.05 ? `<span class="pill acc">var (p=${num(gp, 3)})</span>` : `<span class="pill">yok (p=${num(gp, 2)})</span>`}</td>
       <td>${x.coint_p < 0.05 ? '<span class="pill pos">var</span>' : `<span class="pill">yok (p=${num(x.coint_p, 2)})</span>`}</td></tr>`;
   }).join('');
   const costs = ['0bps', '5bps', '10bps', '15bps'];
@@ -1522,8 +1549,7 @@ function renderPairResearch(d) {
   box.innerHTML = `
     <div class="card reveal" style="margin-top:16px"><div class="card-head"><h2>${esc(B)} → ${esc(A)}: takip ediyor mu?</h2><span class="hint">Araştırma · ${fdate(R.generated_at, true)}</span></div>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Zaman dilimi</th><th>Aynı anda korelasyon</th><th>1 bar sonra (${esc(B)}→${esc(A)})</th><th>${esc(B)}, ${esc(A)} için öngörü veriyor mu?</th><th>Makas ortalamaya dönüyor mu?</th></tr></thead><tbody>${tfRows}</tbody></table></div>
-      <p class="callout" style="margin:14px 0 0">İki hisse <b>aynı anda</b> çok güçlü birlikte hareket ediyor. <b>Gecikmeli takip</b> günlük ve saatlik ölçekte yok;
-        sadece birkaç dakikalık ölçekte zayıf bir izi var. Makas uzun vadede ortalamasına dönmüyor, yani "açılan makas kapanır" varsayımı bu çift için güvenilir değil.</p></div>
+      <p class="callout" style="margin:14px 0 0">${pairVerdict(an, TF)}</p></div>
 
     <div class="card reveal" style="margin-top:16px"><div class="card-head"><h2>Günlük stratejiler · gerçek test (${esc(dly.out_of_sample[0].slice(0, 4))}–${esc(dly.out_of_sample[1].slice(0, 4))})</h2>
       <div class="seg" id="bt-cost">${costs.map((c, i) => `<button data-c="${c}" class="${i === 2 ? 'on' : ''}">${c.replace('bps', '')} bp</button>`).join('')}</div></div>
@@ -1657,25 +1683,46 @@ async function pageNewsFeed(v, says = () => {}) {
       <input class="field" id="n-sym" placeholder="Sembol" style="width:110px"><input class="field" id="n-q" placeholder="Metinde ara" style="flex:1;min-width:160px">
       <span class="muted small" id="n-total"></span></div>
     <div class="card"><div id="n-list" class="news-cols">${skel(400)}</div><div style="text-align:center;margin-top:12px"><button class="btn" id="n-more">Daha fazla</button></div></div>`;
-  let offset = 0, label = '', live = null, total = 0, asked = 0;
+  // A text search reads every notice of the last two years on the server (no index serves it): it starts at
+  // SEARCH_MIN letters, 600 ms after typing stops, and a newer one takes back the one still running. It comes
+  // without a total ("25+ sonuç"): counting would read them all a second time.
+  const SEARCH_MIN = 3;
+  // `hint`: a search too short to send. It stays in the header (the live feed's minute count would otherwise write
+  // the old list's number over it), and the old list is dimmed: it is not what the box asks for.
+  let offset = 0, label = '', live = null, total = 0, asked = 0, more = false, capped = false, searching = null, ctrl = null, hint = '';
   const page = Live.page;
-  const count = (f) => { const n = f ? KapLive.arrived(f) : ''; if ($('#n-total')) $('#n-total').textContent = `${num(total, 0)} bildirim${n ? ` · ${n}` : ''}`; };
+  const count = (f) => {
+    const n = f ? KapLive.arrived(f) : '';
+    // past the server's page cap there are more, but no page goes to them: "İlk 2.025 sonuç" says so without a button
+    const head = !searching ? `${num(total, 0)} bildirim`
+      : `${capped ? 'İlk ' : ''}${num(offset, 0)}${more ? '+' : ''} sonuç · ${searching}`;
+    if ($('#n-total')) $('#n-total').textContent = hint || `${head}${n ? ` · ${n}` : ''}`;
+  };
   const load = async (reset) => {
+    const want = { label, symbol: $('#n-sym').value.trim().toUpperCase(), q: $('#n-q').value.trim() };
+    hint = want.q && [...want.q].length < SEARCH_MIN ? `Aramak için en az ${SEARCH_MIN} harf yaz` : '';
+    $('#n-list').style.opacity = hint ? '.4' : '';
+    if (hint) {                                           // nothing is asked; a search still running is not wanted either
+      ctrl?.abort(); asked++; $('#n-more').style.display = 'none'; count(); return;
+    }
     if (reset) { offset = 0; $('#n-list').innerHTML = skel(400); }
-    const p = new URLSearchParams({ limit: 25, offset });
-    const want = { label, symbol: $('#n-sym').value.trim().toUpperCase(), q: $('#n-q').value.trim() }, turn = ++asked;
+    const p = new URLSearchParams({ limit: 25, offset }), turn = ++asked;
     if (want.label) p.set('label', want.label);
     if (want.symbol) p.set('symbol', want.symbol);
     if (want.q) p.set('q', want.q);
+    ctrl?.abort(); ctrl = new AbortController();
     try {
-      const r = await api(`/disclosures?${p}`);
+      const r = await api(`/disclosures?${p}`, { signal: ctrl.signal });
       if (page !== Live.page || turn !== asked) return;       // the user left, or asked for another list meanwhile
       const items = reset || !live ? r.items : r.items.filter((d) => !live.has(d.disclosure_id));      // a row that arrived meanwhile is listed once
       const html = items.map((d) => newsItem(d)).join('');
       if (reset) $('#n-list').innerHTML = html || '<div class="empty">Sonuç yok</div>'; else $('#n-list').insertAdjacentHTML('beforeend', html);
-      offset += r.items.length;
-      total = r.total;
-      $('#n-more').style.display = offset < r.total ? '' : 'none';
+      offset = (r.offset ?? offset) + r.items.length;           // where the server really read from: it clamps a deep search
+      total = r.total ?? 0;
+      more = r.more ?? offset < total;
+      capped = !!r.capped;
+      searching = want.q ? (r.searched_from ? `${fdate(r.searched_from)} sonrası` : 'tüm dönem') : null;
+      $('#n-more').style.display = more ? '' : 'none';
       // the rows that arrived after this kept list go on top of it, with the same filters
       const filtered = want.label || want.q;
       const how = { symbol: /^[A-Z0-9]{1,12}$/.test(want.symbol) ? want.symbol : '', limit: 100, fits: filtered || want.symbol ? (d) => KapMerge.fits(d, want) : null };
@@ -1683,10 +1730,10 @@ async function pageNewsFeed(v, says = () => {}) {
       else if (live) live.set(r.items, how);
       else live = KapLive.follow({ box: () => $('#n-list'), items: r.items, ...how, onLook(f) { count(f); says(f); } });
       count(live.feed);
-    } catch (e) { if (page === Live.page && turn === asked) $('#n-list').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+    } catch (e) { if (page === Live.page && turn === asked && e.name !== 'AbortError') $('#n-list').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
   };
   $$('#n-label button').forEach((b) => b.onclick = () => { $$('#n-label button').forEach((x) => x.classList.toggle('on', x === b)); label = b.dataset.l; load(true); });
-  let t; ['#n-sym', '#n-q'].forEach((s) => $(s).oninput = () => { clearTimeout(t); t = setTimeout(() => load(true), 350); });
+  let t; [['#n-sym', 350], ['#n-q', 600]].forEach(([s, wait]) => $(s).oninput = () => { clearTimeout(t); t = setTimeout(() => load(true), wait); });
   $('#n-more').onclick = () => load(false);
   load(true);
 }

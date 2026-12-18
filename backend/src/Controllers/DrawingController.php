@@ -13,15 +13,16 @@ use FinSent\HttpError;
 final class DrawingController
 {
     private const TYPES = ['trend', 'hline', 'channel', 'fib', 'rect'];
-    private static bool $ensured = false;
+    /** The most symbols one person keeps drawings on (a row each); 200 drawings a symbol at most. */
+    public const MAX_SYMBOLS = 300;
 
     /** Each person has their own drawings: older databases kept one set per symbol, which stays the owner's. */
     private static function ensureTable(): void
     {
-        if (self::$ensured) {
-            return;
-        }
-        if (!Db::one("SHOW COLUMNS FROM drawings LIKE 'owner'")) {
+        \FinSent\Schema::once('drawings', __FILE__, function (): void {
+            if (Db::one("SHOW COLUMNS FROM drawings LIKE 'owner'")) {
+                return;
+            }
             try {
                 Db::exec("ALTER TABLE drawings ADD COLUMN owner VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '' FIRST,
                           DROP PRIMARY KEY, ADD PRIMARY KEY (owner, symbol)");
@@ -30,8 +31,7 @@ final class DrawingController
                     throw $e;
                 }
             }
-        }
-        self::$ensured = true;
+        });
     }
 
     /** @return array<string,mixed> */
@@ -57,16 +57,27 @@ final class DrawingController
             if (!in_array($d['type'] ?? '', self::TYPES, true) || !is_array($d['pts'] ?? null)) {
                 continue;
             }
-            $pts = array_values(array_filter(array_map(fn($p) => is_numeric($p['t'] ?? null) && is_numeric($p['p'] ?? null)
-                ? ['t' => (float) $p['t'], 'p' => (float) $p['p']] : null, array_slice($d['pts'], 0, 3))));
+            // an anchor is two finite numbers: '1e400' would be INF, which no JSON column can hold
+            $pts = array_values(array_filter(array_map(fn($p) => is_array($p) && ($t = Http::finite($p['t'] ?? null)) !== null
+                && ($pr = Http::finite($p['p'] ?? null)) !== null ? ['t' => $t, 'p' => $pr] : null, array_slice($d['pts'], 0, 3))));
             if (!$pts) {
                 continue;
             }
-            $clean[] = ['id' => substr((string) ($d['id'] ?? uniqid()), 0, 40), 'type' => $d['type'], 'pts' => $pts,
+            $clean[] = ['id' => substr(is_scalar($d['id'] ?? null) ? (string) $d['id'] : uniqid(), 0, 40), 'type' => $d['type'], 'pts' => $pts,
                         'ccy' => ($d['ccy'] ?? 'TRY') === 'USD' ? 'USD' : 'TRY', 'src' => ($d['src'] ?? 'user') === 'agent' ? 'agent' : 'user',
-                        'label' => isset($d['label']) ? mb_substr((string) $d['label'], 0, 60) : null];
+                        'label' => is_scalar($d['label'] ?? null) ? mb_substr((string) $d['label'], 0, 60) : null];
         }
-        Db::exec('REPLACE INTO drawings (owner, symbol, payload) VALUES (?, ?, ?)', [Auth::owner(), $symbol, json_encode($clean, JSON_UNESCAPED_UNICODE)]);
+        $owner = Auth::owner();
+        if (!$clean) {
+            // a cleared chart keeps no row: each symbol drawn on once would otherwise stay one row for good
+            Db::exec('DELETE FROM drawings WHERE owner = ? AND symbol = ?', [$owner, $symbol]);
+            return ['symbol' => $symbol, 'saved' => 0];
+        }
+        if (!Db::one('SELECT 1 FROM drawings WHERE owner = ? AND symbol = ?', [$owner, $symbol])
+            && (int) Db::one('SELECT COUNT(*) AS n FROM drawings WHERE owner = ?', [$owner])['n'] >= self::MAX_SYMBOLS) {
+            throw new HttpError(400, 'En çok ' . self::MAX_SYMBOLS . ' sembolde çizim tutulabilir; önce birinin çizimlerini sil.');
+        }
+        Db::exec('REPLACE INTO drawings (owner, symbol, payload) VALUES (?, ?, ?)', [$owner, $symbol, Http::encode($clean)]);
         return ['symbol' => $symbol, 'saved' => count($clean)];
     }
 

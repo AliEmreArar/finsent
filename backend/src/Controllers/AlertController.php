@@ -8,17 +8,25 @@ use FinSent\Auth;
 use FinSent\Db;
 use FinSent\Http;
 use FinSent\HttpError;
+use FinSent\Markets;
 
 /**
  * Price / indicator alerts. Created from the UI or by the agent; evaluated by
  * POST /api/alerts/check, which the dashboard calls every minute while it is open
- * (prices: Yahoo delayed quote, cached 60 s; RSI: latest daily value).
+ * (prices: Yahoo delayed quote, cached 60 s; RSI: latest daily value). See prices() for how
+ * many symbols one check may ask the source for.
  * An alert belongs to whoever set it: each person sees and is told about their own.
  */
 final class AlertController
 {
     public const KINDS = ['price_above', 'price_below', 'rsi_above', 'rsi_below', 'change_above', 'change_below'];
     private const MAX_ACTIVE = 100;
+    /** A quote file younger than this is good enough for an alert (the page's own quotes are 60 s; BIST is 15 min late anyway). */
+    private const QUOTE_FRESH = 300;
+    /** The most symbols one check asks the source for; the rest wait for the next check (the oldest first) or use market_live. */
+    public const QUOTES_PER_CHECK = 10;
+    /** A market_live row is used for an alert when it was fetched at most this long ago. */
+    private const LIVE_FRESH = 20 * 60;
     /** The most each family of alert can carry: a price, an RSI level (it never passes 100), a day's move in percent. */
     private const MAX_LEVEL = ['price' => 1e9, 'rsi' => 100.0, 'change' => 1000.0];
 
@@ -119,7 +127,8 @@ final class AlertController
         Auth::ownerColumn('alerts');
         $active = Db::all('SELECT * FROM alerts WHERE active = 1 AND owner = ?', [Auth::owner()]);
         $fired = [];
-        $quotes = [];
+        $quotes = self::prices(array_values(array_unique(array_column(
+            array_filter($active, fn(array $a): bool => !str_starts_with($a['kind'], 'rsi')), 'symbol'))));
         foreach ($active as $a) {
             $sym = $a['symbol'];
             $v = (float) $a['value'];
@@ -127,18 +136,11 @@ final class AlertController
             if (str_starts_with($a['kind'], 'rsi')) {
                 $current = (float) (Db::one('SELECT rsi_14 FROM market_daily WHERE symbol = ? ORDER BY trade_date DESC LIMIT 1', [$sym])['rsi_14'] ?? 0);
             } else {
-                if (!array_key_exists($sym, $quotes)) {
-                    try {
-                        $quotes[$sym] = MarketController::quote($sym);
-                    } catch (\Throwable) {
-                        $quotes[$sym] = null;
-                    }
+                $field = str_starts_with($a['kind'], 'price') ? 'price' : 'change_pct';
+                if (!isset($quotes[$sym][$field])) {
+                    continue;                                   // no price this time (or no day's change in the answer)
                 }
-                $q = $quotes[$sym];
-                if (!$q) {
-                    continue;
-                }
-                $current = str_starts_with($a['kind'], 'price') ? (float) $q['price'] : (float) $q['change_pct'];
+                $current = (float) $quotes[$sym][$field];
             }
             $hit = match ($a['kind']) {
                 'price_above', 'rsi_above' => $current > $v,
@@ -153,5 +155,105 @@ final class AlertController
             }
         }
         return ['checked' => count($active), 'fired' => $fired];
+    }
+
+    /**
+     * The price now of each symbol an alert watches, without asking the source for all of them on every poll. A page
+     * polls every minute and the quote files live 60 s, so asking for each symbol each time sent up to 100 Yahoo
+     * calls a minute from one tab, and a 429 then stops Yahoo for everybody for five minutes. So, in order:
+     *   1. a quote file younger than QUOTE_FRESH (any request may have written it);
+     *   2. the source, for QUOTES_PER_CHECK symbols at most, the longest-unasked first, so every symbol has its turn
+     *      within a few polls. An ask is noted even when it fails (a 404, no data), so a symbol the source never
+     *      answers does not stay "never asked" and take the first slots on every poll. Once a source fails (502: it
+     *      is marked down), its symbols are not asked again in this check; the other source's still are;
+     *   3. the always-on host's market_live row, when it was fetched within LIVE_FRESH.
+     * A symbol none of these answers is skipped this time, as before.
+     * @param list<string> $symbols
+     * @return array<string,array<string,mixed>|null>
+     */
+    private static function prices(array $symbols): array
+    {
+        $out = [];
+        $ages = [];
+        foreach ($symbols as $sym) {
+            $age = MarketController::quoteAge($sym);
+            $kept = $age !== null && $age < self::QUOTE_FRESH ? MarketController::keptQuote($sym) : null;
+            if ($kept !== null) {
+                $out[$sym] = $kept;
+            } else {
+                $ages[$sym] = self::turnAge($age, self::fileAge(self::askedFile($sym)));
+            }
+        }
+        $down = [];
+        foreach (self::toAsk($ages, self::QUOTES_PER_CHECK) as $sym) {
+            $source = self::sourceOf($sym);
+            if (isset($down[$source])) {
+                continue;
+            }
+            @touch(self::askedFile($sym));
+            try {
+                $out[$sym] = MarketController::quote($sym);
+            } catch (HttpError $e) {
+                if ($e->status === 502) {
+                    $down[$source] = true;
+                }
+            } catch (\Throwable) {
+                // this one symbol; the next may still answer
+            }
+        }
+        $left = array_values(array_diff($symbols, array_keys($out)));
+        if ($left) {
+            $since = (new \DateTimeImmutable('now', new \DateTimeZone('Europe/Istanbul')))->modify('-' . self::LIVE_FRESH . ' seconds')->format('Y-m-d H:i:s');
+            try {
+                $rows = Db::all('SELECT symbol, price, change_pct FROM market_live WHERE symbol IN (' . implode(',', array_fill(0, count($left), '?')) . ')
+                                    AND fetched_at >= ?', [...$left, $since]);
+            } catch (\PDOException $e) {
+                if (!LiveController::missingTable($e)) {
+                    throw $e;
+                }
+                $rows = [];
+            }
+            foreach ($rows as $r) {
+                $out[(string) $r['symbol']] = ['price' => (float) $r['price'], 'change_pct' => $r['change_pct'] !== null ? (float) $r['change_pct'] : null];
+            }
+        }
+        return $out;
+    }
+
+    /** Which source a symbol's quote comes from (pure; tested): a failure at one does not stop asking the other. */
+    public static function sourceOf(string $symbol): string
+    {
+        return Markets::of($symbol) === 'crypto' ? 'binance' : 'yahoo';
+    }
+
+    /** A symbol's place in the turn order (pure; tested): seconds since it was last asked or answered, whichever is later. */
+    public static function turnAge(?int $quoteAge, ?int $askedAge): ?int
+    {
+        $known = array_filter([$quoteAge, $askedAge], fn(?int $a): bool => $a !== null);
+        return $known ? min($known) : null;
+    }
+
+    private static function askedFile(string $symbol): string
+    {
+        return sys_get_temp_dir() . '/finsent_alert_asked_' . preg_replace('/[^A-Za-z0-9]/', '_', $symbol);
+    }
+
+    private static function fileAge(string $file): ?int
+    {
+        $at = is_file($file) ? @filemtime($file) : false;
+        return $at === false ? null : max(0, time() - $at);
+    }
+
+    /**
+     * Which symbols a check asks the source for (pure; tested): at most `$cap`, those never asked (no quote file, age
+     * null) first, then the oldest file first, so a long list is covered over a few polls.
+     * @param array<string,?int> $ages seconds since each symbol's quote file was written
+     * @return list<string>
+     */
+    public static function toAsk(array $ages, int $cap): array
+    {
+        $syms = array_keys($ages);
+        usort($syms, fn($x, $y): int => ($ages[$y] ?? PHP_INT_MAX) <=> ($ages[$x] ?? PHP_INT_MAX) ?: strcmp((string) $x, (string) $y));
+        return array_slice(array_map('strval', $syms), 0, max(0, $cap));
     }
 }

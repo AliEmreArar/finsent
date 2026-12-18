@@ -14,13 +14,16 @@ namespace FinSent;
  */
 final class Usage
 {
-    private static bool $ensured = false;
-
+    /** The two tables, made where missing: once per server and version of this file (Schema::once), not per request. */
     public static function ensureTables(): void
     {
-        if (self::$ensured) {
-            return;
-        }
+        Schema::once('usage', __FILE__, function (): void {
+            self::createTables();
+        });
+    }
+
+    private static function createTables(): void
+    {
         Db::exec("CREATE TABLE IF NOT EXISTS llm_usage (
             owner VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
             day   DATE        NOT NULL,
@@ -33,7 +36,6 @@ final class Usage
             first_seen TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             last_seen  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
         ) ENGINE=InnoDB");
-        self::$ensured = true;
     }
 
     /** The day a count belongs to: Istanbul's calendar, whatever the server's clock is set to. */
@@ -89,16 +91,40 @@ final class Usage
         return self::refusal(self::used(Auth::owner(), $day), self::usedByGuests($day), $l['per_guest'], $l['all_guests']);
     }
 
-    /** Counts one paid call for this visitor, or refuses it (429) when their allowance is used up. */
+    /**
+     * Counts one paid call for this visitor, or refuses it (429) when their allowance is used up.
+     *
+     * A guest's call is counted first and judged after: reading the count and then adding to it let several requests
+     * sent at once all read the same count and all pass. Now each request sees the others' calls; when the count
+     * with this call in it is over a limit (refusal() of the count before it), the call is taken back and refused.
+     * Two requests racing for the last call may then both be refused, never both let through.
+     */
     public static function charge(string $kind): void
     {
-        $why = self::blocked();
+        $why = self::blocked();                 // the plain case, without writing anything
         if ($why !== null) {
             throw new HttpError(429, $why);
         }
         self::ensureTables();
-        Db::exec('INSERT INTO llm_usage (owner, day, kind, calls) VALUES (?, ?, ?, 1) ON DUPLICATE KEY UPDATE calls = calls + 1',
-            [Auth::owner(), self::today(), mb_substr($kind, 0, 24)]);
+        self::count([Auth::owner(), self::today(), mb_substr($kind, 0, 24)], Auth::isOwner());
+    }
+
+    /**
+     * Adds the call to the count, then takes it back and refuses (429) when a guest's count with it is over a limit.
+     * @param array{0:string,1:string,2:string} $key owner, day, kind
+     */
+    private static function count(array $key, bool $owner): void
+    {
+        Db::exec('INSERT INTO llm_usage (owner, day, kind, calls) VALUES (?, ?, ?, 1) ON DUPLICATE KEY UPDATE calls = calls + 1', $key);
+        if ($owner) {
+            return;
+        }
+        $l = self::limits();
+        $why = self::refusal(self::used($key[0], $key[1]) - 1, self::usedByGuests($key[1]) - 1, $l['per_guest'], $l['all_guests']);
+        if ($why !== null) {
+            Db::exec('UPDATE llm_usage SET calls = GREATEST(calls - 1, 0) WHERE owner = ? AND day = ? AND kind = ?', $key);
+            throw new HttpError(429, $why);
+        }
     }
 
     /** Like charge(), for features that have a free fallback: false means "use the fallback". */

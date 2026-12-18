@@ -305,19 +305,20 @@ final class Auth
     }
 
     // ------------------------------------------------------------------ personal rows
-    /** @var array<string,bool> */
-    private static array $columns = [];
-
     /**
      * Personal tables carry an `owner` column: '' for the app's owner, the e-mail for a guest.
      * Databases created before sharing existed get it here; what they already hold stays the owner's.
+     * Looked at once per server (Schema::once): the alert poll asks every minute from every open tab.
      */
     public static function ownerColumn(string $table): void
     {
-        if (isset(self::$columns[$table]) || !preg_match('/^[a-z_]+$/', $table)) {
+        if (!preg_match('/^[a-z_]+$/', $table)) {
             return;
         }
-        if (!Db::one("SHOW COLUMNS FROM `$table` LIKE 'owner'")) {
+        Schema::once('owner_' . $table, __FILE__, function () use ($table): void {
+            if (Db::one("SHOW COLUMNS FROM `$table` LIKE 'owner'")) {
+                return;
+            }
             try {
                 Db::exec("ALTER TABLE `$table` ADD COLUMN owner VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '',
                           ADD KEY idx_{$table}_owner (owner)");
@@ -326,7 +327,6 @@ final class Auth
                     throw $e;
                 }
             }
-        }
-        self::$columns[$table] = true;
+        });
     }
 }

@@ -27,13 +27,15 @@ final class MemoryController
     public const MAX_TEXT = 300;
     private const MAX_HISTORY_BYTES = 400_000;
     private const MAX_HISTORY_ITEMS = 40;
-    private static bool $ensured = false;
-
+    /** A message's plan cards or sources are kept up to this size, encoded; larger ones are dropped from the kept copy. */
+    public const MAX_EXTRA_BYTES = 32_000;
     public static function ensureTables(): void
     {
-        if (self::$ensured) {
-            return;
-        }
+        \FinSent\Schema::once('memory', __FILE__, fn() => self::createTables());
+    }
+
+    private static function createTables(): void
+    {
         Db::exec("CREATE TABLE IF NOT EXISTS user_memory (
             id          BIGINT AUTO_INCREMENT PRIMARY KEY,
             owner       VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '',
@@ -48,7 +50,6 @@ final class MemoryController
             updated_at  TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
             PRIMARY KEY (owner)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
-        self::$ensured = true;
     }
 
     // ------------------------------------------------------------------ lasting memory
@@ -197,7 +198,8 @@ final class MemoryController
             }
             $o = ['role' => $h['role'], 'content' => mb_substr($h['content'], 0, 12000)];
             foreach (['plans', 'sources'] as $k) {
-                if (isset($h[$k]) && is_array($h[$k])) {
+                // kept as the panel wrote them, within a size: otherwise two messages could carry any number of megabytes
+                if (isset($h[$k]) && is_array($h[$k]) && strlen((string) json_encode($h[$k], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) <= self::MAX_EXTRA_BYTES) {
                     $o[$k] = $h[$k];
                 }
             }
@@ -209,6 +211,21 @@ final class MemoryController
         return $out;
     }
 
+    /**
+     * The conversation within MAX_HISTORY_BYTES (pure; tested): the oldest turns go first, a question and its answer
+     * together, and the last ones one by one, so what is kept is never over the bound.
+     * @param list<array<string,mixed>> $list
+     * @return list<array<string,mixed>>
+     */
+    public static function fit(array $list): array
+    {
+        $size = fn(array $l): int => strlen((string) json_encode($l, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        while ($list && $size($list) > self::MAX_HISTORY_BYTES) {
+            $list = array_slice($list, count($list) > 2 ? 2 : 1);
+        }
+        return $list;
+    }
+
     /** POST /api/agent/history {history}: the panel's conversation after each answer (an empty list: a new conversation). */
     public static function saveHistory(): array
     {
@@ -217,11 +234,8 @@ final class MemoryController
         if ($list === null) {
             throw new HttpError(400, 'history must be a list');
         }
+        $list = self::fit($list);
         $json = json_encode($list, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        while (strlen((string) $json) > self::MAX_HISTORY_BYTES && count($list) > 2) {      // the oldest turns go first
-            $list = array_slice($list, 2);
-            $json = json_encode($list, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        }
         Db::exec('REPLACE INTO agent_history (owner, payload) VALUES (?, ?)', [Auth::owner(), $json]);
         $row = Db::one('SELECT updated_at FROM agent_history WHERE owner = ?', [Auth::owner()]);
         return ['saved' => count($list), 'updated_at' => $row['updated_at'] ?? null];

@@ -22,6 +22,9 @@ final class StrategyController
 {
     public const MAX_SYMBOLS = 40;
     private const MAX_SAVED = 200;
+    /** The most a saved strategy's config and result summary may weigh, encoded. */
+    public const MAX_CONFIG_BYTES = 32_000;
+    public const MAX_RESULT_BYTES = 32_000;
     private const WARMUP_DAYS = 420;   // calendar days of extra history for indicator warm-up (≈ 290 bars)
 
     // ------------------------------------------------------------------ data
@@ -236,7 +239,7 @@ final class StrategyController
     public static function generate(): array
     {
         $b = Http::body();
-        $prompt = trim((string) ($b['prompt'] ?? ''));
+        $prompt = trim(Http::str($b, 'prompt'));
         if ($prompt === '') {
             throw new HttpError(400, 'strateji açıklaması boş');
         }
@@ -256,7 +259,7 @@ final class StrategyController
         $ai = new StrategyAi();
         $t = microtime(true);
         try {
-            $out = $ai->generate($prompt, isset($b['code']) ? (string) $b['code'] : null, array_slice($symbols, 0, self::MAX_SYMBOLS), $history);
+            $out = $ai->generate($prompt, isset($b['code']) ? Http::str($b, 'code') : null, array_slice($symbols, 0, self::MAX_SYMBOLS), $history);
         } catch (\Throwable $e) {
             error_log('[finsent] strategy generate failed: ' . $e->getMessage());
             return ['fallback' => true, 'reason' => 'Grok\'a ulaşılamadı: kural tabanlı çevirici kullanılacak.'];
@@ -268,8 +271,8 @@ final class StrategyController
     public static function fix(): array
     {
         $b = Http::body();
-        $code = (string) ($b['code'] ?? '');
-        $error = (string) ($b['error'] ?? '');
+        $code = Http::str($b, 'code');
+        $error = Http::str($b, 'error');
         if (trim($code) === '' || trim($error) === '') {
             throw new HttpError(400, 'code ve error gerekli');
         }
@@ -314,15 +317,10 @@ final class StrategyController
     }
 
     // ------------------------------------------------------------------ saved strategies
-    private static bool $ensured = false;
-
-    /** The table is in schema.sql; this also creates it on databases initialised before it existed. */
+    /** The table is in schema.sql; this also creates it on databases initialised before it existed (once per server: Schema::once). */
     public static function ensureTable(): void
     {
-        if (self::$ensured) {
-            return;
-        }
-        Db::exec("CREATE TABLE IF NOT EXISTS strategies (
+        \FinSent\Schema::once('strategies', __FILE__, fn() => Db::exec("CREATE TABLE IF NOT EXISTS strategies (
             id          BIGINT AUTO_INCREMENT PRIMARY KEY,
             name        VARCHAR(120) NOT NULL,
             description TEXT         NULL,
@@ -332,9 +330,8 @@ final class StrategyController
             last_result JSON         NULL,
             created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-        ) ENGINE=InnoDB");
+        ) ENGINE=InnoDB"));
         Auth::ownerColumn('strategies');
-        self::$ensured = true;
     }
 
     /** The visitor's own strategies. @return array<string,mixed> */
@@ -369,8 +366,8 @@ final class StrategyController
     {
         self::ensureTable();
         $b = Http::body();
-        $name = trim((string) ($b['name'] ?? ''));
-        $code = (string) ($b['code'] ?? '');
+        $name = trim(Http::str($b, 'name'));
+        $code = Http::str($b, 'code');
         if ($name === '' || trim($code) === '') {
             throw new HttpError(400, 'isim ve kod gerekli');
         }
@@ -379,9 +376,18 @@ final class StrategyController
         }
         $config = is_array($b['config'] ?? null) ? $b['config'] : [];
         $result = is_array($b['last_result'] ?? null) ? $b['last_result'] : null;
-        $json = fn($v) => $v === null ? null : json_encode($v, JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
-        $args = [mb_substr($name, 0, 120), isset($b['description']) ? mb_substr((string) $b['description'], 0, 2000) : null,
-                 isset($b['prompt']) ? mb_substr((string) $b['prompt'], 0, 8000) : null, $code, $json($config), $json($result)];
+        $json = fn($v) => $v === null ? null : Http::encode($v);
+        // The lab sends a config of a few hundred bytes and a result summary of a few KB (lab.js summaryOf); the list
+        // page returns every saved one at once, so each is bound. Refused, not cut: a cut JSON is no JSON.
+        [$config, $result] = [$json($config), $json($result)];
+        if (strlen($config) > self::MAX_CONFIG_BYTES) {
+            throw new HttpError(400, 'ayarlar çok büyük');
+        }
+        if ($result !== null && strlen($result) > self::MAX_RESULT_BYTES) {
+            throw new HttpError(400, 'sonuç özeti çok büyük');
+        }
+        $args = [mb_substr($name, 0, 120), isset($b['description']) ? mb_substr(Http::str($b, 'description'), 0, 2000) : null,
+                 isset($b['prompt']) ? mb_substr(Http::str($b, 'prompt'), 0, 8000) : null, $code, $config, $result];
         $owner = Auth::owner();
         if (!empty($b['id'])) {
             // only one's own: nobody rewrites the code another person's portfolio follows

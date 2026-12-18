@@ -28,6 +28,12 @@ final class DisclosureController
     public const FRESH_DAYS = 3;
     public const FRESH_ROWS = 100;
     private const FRESH_DEFAULT_HOURS = 24;
+    /** A text search: at least this many letters, at most this many kept, and through this many years before the newest disclosure unless `from` says otherwise. */
+    public const SEARCH_MIN = 3;
+    public const SEARCH_MAX = 60;
+    public const SEARCH_YEARS = 2;
+    /** How deep the pages of a search may go: no page starts past it (see searchMore). */
+    public const SEARCH_MAX_OFFSET = 2000;
 
     /** @return array<string,mixed> */
     public static function list(): array
@@ -49,7 +55,8 @@ final class DisclosureController
             $where[] = 's.event_type = ?';
             $params[] = $type;
         }
-        if ($from = Http::dateQuery('from')) {
+        $from = Http::dateQuery('from');
+        if ($from) {
             $where[] = 'd.published_at >= ?';
             $params[] = $from;
         }
@@ -57,19 +64,72 @@ final class DisclosureController
             $where[] = 'd.published_at < DATE_ADD(?, INTERVAL 1 DAY)';
             $params[] = $to;
         }
-        if ($q = Http::query('q')) {
-            // the words of a notice the database holds: KAP's subject and summary line, and the model's comment
-            $where[] = '(d.subject LIKE ? OR d.summary LIKE ? OR s.rationale LIKE ?)';
-            array_push($params, "%$q%", "%$q%", "%$q%");
+        $like = self::like(Http::query('q'));
+        $searchedFrom = null;
+        if ($like !== null) {
+            // The words of a notice the database holds: KAP's subject and summary line, and the model's comment. No
+            // index serves '%word%', so every row in reach is read: measured on the cloud copy (2026-12-18, 259k
+            // rows), a word nobody used took 8.5 s over all of them and 4.2 s over the last two years. So a search
+            // reaches SEARCH_YEARS back from the newest disclosure unless the page gives `from` (no clock is read).
+            $where[] = '(d.subject LIKE ? OR d.summary LIKE ? OR s.rationale LIKE ?)';     // a backslash is LIKE's escape by default
+            array_push($params, $like, $like, $like);
+            if (!$from) {
+                $newest = Db::one('SELECT published_at FROM disclosures ORDER BY published_at DESC LIMIT 1');
+                if ($newest !== null) {
+                    $searchedFrom = (new \DateTimeImmutable((string) $newest['published_at']))->modify('-' . self::SEARCH_YEARS . ' years')->format('Y-m-d');
+                    $where[] = 'd.published_at >= ?';
+                    $params[] = $searchedFrom;
+                }
+            }
         }
         $sql = 'FROM disclosures d ' . Sentiment::join('d') . '
                 LEFT JOIN event_returns e ON e.disclosure_id = d.disclosure_id'
             . ($where ? ' WHERE ' . implode(' AND ', $where) : '');
         $limit = Http::intQuery('limit', 50, 1, 500);
-        $offset = Http::intQuery('offset', 0, 0, 1_000_000);
+        $offset = Http::intQuery('offset', 0, 0, $like !== null ? self::SEARCH_MAX_OFFSET : 1_000_000);
+        if ($like !== null) {
+            // No count for a search: it would read every row in reach a second time (6 s on the cloud copy for a
+            // common word). One row more than the page says whether there is another page.
+            $rows = Db::all('SELECT ' . self::ROW . " $sql ORDER BY d.published_at DESC LIMIT " . ($limit + 1) . " OFFSET $offset", $params);
+            [$more, $capped] = self::searchMore(count($rows), $limit, $offset);
+            $rows = array_slice($rows, 0, $limit);
+            return ['total' => null, 'more' => $more, 'capped' => $capped, 'limit' => $limit, 'offset' => $offset,
+                    'searched_from' => $searchedFrom, 'items' => array_map([self::class, 'row'], $rows)];
+        }
         $total = (int) Db::one("SELECT COUNT(*) AS n $sql", $params)['n'];
         $rows = Db::all('SELECT ' . self::ROW . " $sql ORDER BY d.published_at DESC LIMIT $limit OFFSET $offset", $params);
-        return ['total' => $total, 'limit' => $limit, 'offset' => $offset, 'items' => array_map([self::class, 'row'], $rows)];
+        return ['total' => $total, 'more' => $offset + count($rows) < $total, 'limit' => $limit, 'offset' => $offset,
+                'items' => array_map([self::class, 'row'], $rows)];
+    }
+
+    /**
+     * Whether a search has another page, from the rows one page read with one row more (pure; tested). A next page
+     * is offered only while it starts at or before SEARCH_MAX_OFFSET: the offset is clamped there, so a page past
+     * it would answer the same rows again and again. `capped`: there are more rows, but no page goes to them.
+     * @return array{0:bool,1:bool} [more, capped]
+     */
+    public static function searchMore(int $found, int $limit, int $offset): array
+    {
+        $beyond = $found > $limit;
+        $more = $beyond && $offset + $limit <= self::SEARCH_MAX_OFFSET;
+        return [$more, $beyond && !$more];
+    }
+
+    /**
+     * The LIKE pattern of a text search, or null when there is none (pure; tested). The words are trimmed and cut to
+     * SEARCH_MAX letters; % _ and \ are searched for as themselves (a '%' alone would otherwise match every row).
+     * Fewer than SEARCH_MIN letters is a 400: such a search matches most notices and reads the whole table for it.
+     */
+    public static function like(?string $q): ?string
+    {
+        $q = trim((string) $q);
+        if ($q === '') {
+            return null;
+        }
+        if (mb_strlen($q) < self::SEARCH_MIN) {
+            throw new HttpError(400, 'Aramak için en az ' . self::SEARCH_MIN . ' harf yaz.');
+        }
+        return '%' . addcslashes(mb_substr($q, 0, self::SEARCH_MAX), '%_\\') . '%';
     }
 
     /**

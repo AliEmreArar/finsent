@@ -7,19 +7,13 @@ namespace FinSent;
 /** A few values the app keeps for itself between requests (the invite code, the address it is published at). */
 final class Settings
 {
-    private static bool $ensured = false;
-
     private static function ensureTable(): void
     {
-        if (self::$ensured) {
-            return;
-        }
-        Db::exec("CREATE TABLE IF NOT EXISTS app_settings (
+        Schema::once('settings', __FILE__, fn() => Db::exec("CREATE TABLE IF NOT EXISTS app_settings (
             k          VARCHAR(64) NOT NULL PRIMARY KEY,
             v          TEXT        NOT NULL,
             updated_at TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-        ) ENGINE=InnoDB");
-        self::$ensured = true;
+        ) ENGINE=InnoDB"));
     }
 
     public static function get(string $key): ?string

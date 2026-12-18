@@ -200,8 +200,8 @@ final class ExchangeController
         if (!Vault::enabled()) {
             throw new HttpError(503, 'Bu kurulumda Binance bağlantısı kapalı: uygulamanın sahibi FINSENT_VAULT_KEY ayarını eklemeli.');
         }
-        $key = trim((string) ($b['api_key'] ?? ''));
-        $secret = trim((string) ($b['api_secret'] ?? ''));
+        $key = trim(Http::str($b, 'api_key'));
+        $secret = trim(Http::str($b, 'api_secret'));
         if (!Binance::keyShape($key) || !Binance::keyShape($secret)) {
             throw new HttpError(400, 'API anahtarı ve gizli anahtar 64 harf ve rakamdan oluşur; ikisini de Binance\'teki gibi eksiksiz yapıştır.');
         }
@@ -314,7 +314,7 @@ final class ExchangeController
         TradeBots::ensureTables();
         $b = Http::body();
         $row = self::keyRow(self::network($b['network'] ?? ''));
-        $symbol = strtoupper(trim((string) ($b['symbol'] ?? '')));
+        $symbol = strtoupper(trim(Http::str($b, 'symbol')));
         $base = TradeBots::baseOf($symbol);
         $side = ($b['side'] ?? '') === 'sell' ? 'sell' : (($b['side'] ?? '') === 'buy' ? 'buy' : null);
         if ($base === null || $side === null) {
@@ -395,7 +395,7 @@ final class ExchangeController
         if ($row['network'] === 'live') {
             self::liveGate();
         }
-        $mode = (string) ($b['mode'] ?? 'daily');
+        $mode = Http::str($b, 'mode', 'daily');
         $strategy = $mode === 'ai' ? null
             : Db::one('SELECT id, name, config FROM strategies WHERE id = ? AND owner = ?', [(int) ($b['strategy_id'] ?? 0), $owner]);
         $counts = Db::one("SELECT COUNT(*) AS n, COALESCE(SUM(`mode` = 'ai'), 0) AS ai FROM trade_bots WHERE owner = ? AND status IN ('active','paused')", [$owner]);
@@ -435,7 +435,7 @@ final class ExchangeController
      */
     public static function botInput(array $b, ?array $strategy, int $bots, int $aiBots, string $network = 'testnet'): array
     {
-        $mode = (string) ($b['mode'] ?? 'daily');
+        $mode = Http::str($b, 'mode', 'daily');
         if (!in_array($mode, TradeBots::MODES, true)) {
             throw new HttpError(400, 'mode: daily|live|ai');
         }
@@ -462,7 +462,7 @@ final class ExchangeController
                     throw new HttpError(400, 'Günlük botlar günlük mumla çalışan stratejileri işletir (stratejinin zaman dilimi: günlük). Başka zaman dilimi için "Canlı strateji" seç.');
                 }
             } else {
-                $interval = (string) ($b['interval'] ?? '');
+                $interval = Http::str($b, 'interval');
                 if (!TradeBots::intervalAllowed('live', $interval)) {
                     throw new HttpError(400, 'Mum süresi şunlardan biri olmalı: ' . implode(', ', TradeBots::LIVE_INTERVALS) . '.');
                 }
@@ -475,12 +475,12 @@ final class ExchangeController
             if ($prompt === null) {
                 throw new HttpError(400, 'Stratejini 20 ile 4000 harf arasında yaz: hangi durumda alsın, hangi durumda satsın, ne kadar risk alsın.');
             }
-            $interval = (string) ($b['interval'] ?? '');
+            $interval = Http::str($b, 'interval');
             if (!TradeBots::intervalAllowed('ai', $interval)) {
                 throw new HttpError(400, 'Grok botu şu mum sürelerinden birinde çalışır: ' . implode(', ', TradeBots::AI_INTERVALS) . '.');
             }
             $symbols = self::pairs($b['symbols'] ?? null);
-            $given = trim((string) preg_replace('/\s+/u', ' ', (string) ($b['name'] ?? '')));
+            $given = trim((string) preg_replace('/\s+/u', ' ', Http::str($b, 'name')));
             $first = trim((string) preg_replace('/\s+/u', ' ', $prompt));
             $name = $given !== '' ? $given : 'Grok · ' . (mb_strlen($first) > 48 ? mb_substr($first, 0, 47) . '…' : $first);
             $maxSymbols = TradeBots::MAX_AI_SYMBOLS;

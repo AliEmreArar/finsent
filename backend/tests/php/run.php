@@ -1265,7 +1265,7 @@ check('KAP as it arrives: the time a page may ask from, the row it gets, and nei
     // the list and the rows that arrive after it read the same columns, and none of them is the notice text
     $src = (string) file_get_contents((string) (new \ReflectionClass($D))->getFileName());
     eq(preg_match('/\b[ds]\.body\b|SELECT \* FROM disclosures\b/', $src), 0);
-    eq(substr_count($src, "'SELECT ' . self::ROW"), 2);
+    eq(substr_count($src, "'SELECT ' . self::ROW"), 3);                                // the list, a search's page, and the rows that arrive
     eq(preg_match('/s\.rationale/', $src), 1);
     $routes = array_column(\FinSent\Routes::build()->routes(), null, 'pattern');
     eq([$routes['/api/kap-live']['shared'], $routes['/api/kap-live']['method']], [false, 'GET']);      // new rows leave no data version: a kept answer would hide them
@@ -2008,6 +2008,206 @@ check('quote: a cache file that is empty or half written is a miss; the last pri
     eq($M::newer(null, $live)['stale_from'], 'live');
     eq($M::newer(null, null), null);
     eq([$M::downSeconds('429'), $M::downSeconds('418'), $M::downSeconds('')], [300, 300, 60]);
+});
+
+check('http: encode throws on INF/NaN and mends cut UTF-8; str and finite read body fields strictly', function () {
+    foreach ([NAN, INF, ['w' => -INF]] as $bad) {
+        try {
+            \FinSent\Http::encode($bad);
+            throw new \RuntimeException('expected JsonException');
+        } catch (\JsonException) {
+        }
+    }
+    eq(\FinSent\Http::encode(['t' => "ab\xC3"]), '{"t":"ab' . "\u{FFFD}" . '"}');           // a character cut in half: replaced, not an empty answer
+    eq(\FinSent\Http::encode(['x' => 1.0, 'u' => 'a/ş']), '{"x":1.0,"u":"a/ş"}');
+    $S = fn(array $b, string $k, ...$rest) => \FinSent\Http::str($b, $k, ...$rest);
+    eq($S(['text' => 'merhaba'], 'text'), 'merhaba');
+    eq($S(['symbol' => 1234], 'symbol'), '1234');
+    eq($S([], 'side', 'buy'), 'buy');
+    eq($S(['note' => null], 'note'), '');
+    foreach ([['x'], ['a' => 1], true, false] as $bad) {
+        throwsHttp(fn() => $S(['text' => $bad], 'text'), 400);                           // (string) would have made "Array" or "1"
+    }
+    throwsHttp(fn() => $S(['name' => str_repeat('ş', 11)], 'name', '', 10), 400);
+    eq($S(['name' => str_repeat('ş', 10)], 'name', '', 10), str_repeat('ş', 10));
+    eq([\FinSent\Http::finite('1.5'), \FinSent\Http::finite(2), \FinSent\Http::finite('1e400'), \FinSent\Http::finite('x'), \FinSent\Http::finite(null)],
+       [1.5, 2.0, null, null, null]);
+});
+
+check('cache: an answer is kept only when its handler read every parameter; the table is pruned to 90 % in one go', function () {
+    $C = \FinSent\Cache::class;
+    eq($C::unread([], []), []);
+    eq($C::unread(['range' => '1y', 'interval' => '1d'], ['range' => true, 'interval' => true, 'currency' => true]), []);
+    eq($C::unread(['x' => '1'], []), ['x']);                                                 // /api/overview?x=1: served, never kept
+    eq($C::unread(['limit' => '25', 'junk' => '2'], ['limit' => true, 'offset' => true]), ['junk']);
+    eq($C::unread([0 => 'a'], []), ['0']);
+    eq([$C::overflow(0), $C::overflow(5000), $C::overflow(5001), $C::overflow(30000)], [0, 0, 501, 25500]);
+    // the handlers read through Http, which notes each name
+    \FinSent\Http::$read = [];
+    $_GET = ['limit' => '5'];
+    \FinSent\Http::intQuery('limit', 1, 1, 10);
+    \FinSent\Http::dateQuery('from');
+    eq(array_keys(\FinSent\Http::$read), ['limit', 'from']);
+    $_GET = [];
+});
+
+check('schema: work runs once per server and database, and again after a failure', function () {
+    $name = 'test_' . bin2hex(random_bytes(4));
+    $file = __FILE__;
+    $mark = \FinSent\Schema::mark($name, $file);
+    try {
+        $runs = 0;
+        try {
+            \FinSent\Schema::once($name, $file, function () use (&$runs): void {
+                $runs++;
+                throw new \RuntimeException('database away');
+            });
+        } catch (\RuntimeException) {
+        }
+        eq([is_file($mark), $runs], [false, 1]);                                            // failed: no marker, so the next request tries again
+        \FinSent\Schema::once($name, $file, function () use (&$runs): void {
+            $runs++;
+        });
+        \FinSent\Schema::once($name, $file, function () use (&$runs): void {
+            $runs++;
+        });
+        eq([is_file($mark), $runs], [true, 2]);
+        \FinSent\Schema::reset();                                                            // a new request in the same server
+        \FinSent\Schema::once($name, $file, function () use (&$runs): void {
+            $runs++;
+        });
+        eq($runs, 2);
+        eq(str_contains(\FinSent\Schema::mark('owner_a/../b', $file), '/../'), false);
+    } finally {
+        @unlink($mark);
+        \FinSent\Schema::reset();
+    }
+});
+
+check('db: only a database that cannot be reached is a 503; a statement it refused is not', function () {
+    $e = function (string $msg, string|int $code, ?array $info = null): \PDOException {
+        $x = new \PDOException($msg, 0);
+        (new \ReflectionProperty(\Exception::class, 'code'))->setValue($x, $code);
+        $x->errorInfo = $info;
+        return $x;
+    };
+    $U = fn(\PDOException $x) => \FinSent\Db::unreachable($x);
+    eq($U($e('SQLSTATE[HY000] [2002] Connection refused', 2002)), true);                        // the constructor: an int code
+    eq($U($e('SQLSTATE[HY000]: General error: 2006 MySQL server has gone away', 'HY000', ['HY000', 2006, 'gone away'])), true);
+    eq($U($e('SQLSTATE[08S01]: Communication link failure', '08S01', ['08S01', 2013, 'lost'])), true);
+    eq($U($e('SQLSTATE[HY000]: General error: 9005 Region is unavailable', 'HY000', ['HY000', 9005, 'x'])), true);
+    foreach ([[1213, '40001'], [8022, 'HY000'], [8028, 'HY000'], [1317, '70100'], [3024, 'HY000']] as [$code, $state]) {
+        eq($U($e("SQLSTATE[$state]: $code", $state, [$state, $code, 'x'])), true);           // passes when sent again
+    }
+    eq($U($e("SQLSTATE[22032]: Invalid JSON text", '22032', ['22032', 3140, 'x'])), false);     // false written into a JSON column
+    eq($U($e("SQLSTATE[42S02]: Base table or view not found", '42S02', ['42S02', 1146, 'x'])), false);
+    eq($U($e('SQLSTATE[23000]: Integrity constraint violation', '23000', ['23000', 1062, 'dup'])), false);
+});
+
+check('KAP search: at least three letters, at most sixty, % _ and \\ searched as themselves', function () {
+    $D = \FinSent\Controllers\DisclosureController::class;
+    eq([$D::like(null), $D::like(''), $D::like('   ')], [null, null, null]);
+    throwsHttp(fn() => $D::like('a'), 400);
+    throwsHttp(fn() => $D::like(' ab '), 400);
+    try {
+        $D::like('ab');
+    } catch (\FinSent\HttpError $x) {
+        eq($x->getMessage(), 'Aramak için en az 3 harf yaz.');                            // sen, as the rest of the page
+    }
+    eq($D::like('kâr'), '%kâr%');                                                         // letters, not bytes
+    eq($D::like('%%%'), '%\\%\\%\\%%');                                                      // '%' alone matched every row
+    eq($D::like('a_b\\c'), '%a\\_b\\\\c%');
+    eq($D::like(str_repeat('ş', 80)), '%' . str_repeat('ş', 60) . '%');
+    eq([$D::SEARCH_MIN, $D::SEARCH_MAX, $D::SEARCH_YEARS], [3, 60, 2]);
+    $src = (string) file_get_contents((string) (new \ReflectionClass($D))->getFileName());
+    eq(substr_count($src, 'SELECT COUNT(*) AS n $sql'), 1);                               // one count, for the list without words
+});
+
+check('alerts: one check asks the source for ten symbols at most, those never asked and the oldest first', function () {
+    $A = \FinSent\Controllers\AlertController::class;
+    eq($A::toAsk([], 10), []);
+    eq($A::toAsk(['THYAO' => 30, 'ASELS' => null, 'GARAN' => 400, 'AKBNK' => 90], 10), ['ASELS', 'GARAN', 'AKBNK', 'THYAO']);
+    eq($A::toAsk(['B' => null, 'A' => null, 'C' => 5], 2), ['A', 'B']);
+    $ages = [];
+    foreach (range(1, 30) as $i) {
+        $ages["S$i"] = $i;
+    }
+    eq(count($A::toAsk($ages, $A::QUOTES_PER_CHECK)), 10);
+    eq($A::toAsk($ages, 3), ['S30', 'S29', 'S28']);
+    eq($A::toAsk(['1234' => null], 5), ['1234']);                                          // a numeric symbol stays text
+    // a symbol the source never answers has no quote file, but its last ask counts: it waits behind older ones
+    eq([$A::turnAge(null, null), $A::turnAge(null, 20), $A::turnAge(400, 20), $A::turnAge(30, null)], [null, 20, 20, 30]);
+    eq($A::toAsk(['BAD' => $A::turnAge(null, 40), 'GARAN' => $A::turnAge(400, null), 'NEW' => null], 2), ['NEW', 'GARAN']);
+    // Binance down does not stop the Yahoo symbols, and the reverse
+    eq([$A::sourceOf('BTCUSDT'), $A::sourceOf('THYAO'), $A::sourceOf('AAPL')], ['binance', 'yahoo', 'yahoo']);
+    $src = (string) file_get_contents((string) (new \ReflectionClass($A))->getFileName());
+    eq(preg_match('/\$sourceUp|break;/', $src), 0);
+});
+
+check('quote: only the source\'s own 404 marks a ticker as unknown; an empty answer is asked again next time', function () {
+    $src = (string) file_get_contents((string) (new \ReflectionClass(\FinSent\Controllers\MarketController::class))->getFileName());
+    eq(substr_count($src, '@touch($miss)'), 1);
+    eq(preg_match('/getStatusCode\(\) === 404\) \{\s*@touch\(\$miss\)/', $src), 1);
+});
+
+check('KAP search: no next page past the offset cap, so "Daha fazla" never answers the same rows again', function () {
+    $D = \FinSent\Controllers\DisclosureController::class;
+    $cap = $D::SEARCH_MAX_OFFSET;
+    eq($D::searchMore(26, 25, 0), [true, false]);
+    eq($D::searchMore(25, 25, 0), [false, false]);                                        // exactly one page: nothing after it
+    eq($D::searchMore(26, 25, $cap - 25), [true, false]);                                 // the next page starts at the cap
+    eq($D::searchMore(26, 25, $cap), [false, true]);                                      // more rows, but no page goes there
+    eq($D::searchMore(3, 25, $cap), [false, false]);
+    eq($D::searchMore(26, 25, $cap - 10), [false, true]);                                 // its next page would be clamped back
+});
+
+check('pair: one hedge ratio per window, so a beta that drifts does not move the z-score', function () {
+    $P = \FinSent\Controllers\PairController::class;
+    // A is exactly 2 x B every day: the spread is constant within any window whatever beta is fitted, so no z exists
+    $lb = $la = [];
+    mt_srand(7);
+    $p = 50.0;
+    for ($i = 0; $i < 200; $i++) {
+        $p *= 1 + (mt_rand(-100, 100) / 5000);
+        $lb[] = log($p);
+        $la[] = log(2 * $p);
+    }
+    $r = $P::rolling($la, $lb, 60);
+    eq(count($r['z']), 200);
+    eq(array_slice($r['z'], 0, 61), array_fill(0, 61, null));                           // the first window has no past
+    foreach (array_slice($r['corr'], 61) as $c) {
+        eq(abs($c - 1.0) < 1e-9, true);
+    }
+    foreach (array_slice($r['z'], 61) as $z) {
+        eq($z === null || abs($z) < 1e-6, true);
+    }
+    // A follows B with a small noise: the z of each day stays within a few sd
+    $la = [];
+    mt_srand(11);
+    foreach ($lb as $i => $v) {
+        $la[] = 0.3 + $v + mt_rand(-100, 100) / 20000;
+    }
+    $r = $P::rolling($la, $lb, 60);
+    foreach (array_slice($r['z'], 61) as $z) {
+        eq($z !== null && abs($z) < 5, true);
+    }
+});
+
+check('memory: plans and sources are kept within a size, and the history within its bound even at two turns', function () {
+    $M = \FinSent\Controllers\MemoryController::class;
+    $big = array_fill(0, 2000, ['symbol' => 'THYAO', 'weight' => 0.1, 'why' => str_repeat('x', 20)]);
+    $h = $M::cleanHistory([['role' => 'user', 'content' => 'a', 'plans' => $big, 'sources' => [['url' => 'https://x.com']]]]);
+    eq(array_key_exists('plans', $h[0]), false);                                           // over MAX_EXTRA_BYTES: not kept
+    eq($h[0]['sources'], [['url' => 'https://x.com']]);
+    $turn = fn(string $c) => ['role' => 'assistant', 'content' => $c];
+    $long = str_repeat('ş', 11000);                                                       // 22 KB each, 12000 characters at most
+    $list = array_map(fn($i) => $turn($long), range(1, 40));
+    $kept = $M::fit($list);
+    eq(strlen((string) json_encode($kept, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) <= 400_000, true);
+    eq(count($kept) > 0 && count($kept) < 40, true);
+    eq($M::fit([$turn('a'), $turn('b')]), [$turn('a'), $turn('b')]);
+    $huge = ['role' => 'assistant', 'content' => 'x', 'pad' => str_repeat('y', 500_000)];
+    eq($M::fit([$huge, $huge]), []);                                                        // never over the bound, even at two
 });
 
 echo "\n$passed passed, $failed failed\n";

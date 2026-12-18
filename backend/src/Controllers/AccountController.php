@@ -31,7 +31,7 @@ final class AccountController
             'signin' => Auth::mode(),                                                     // none | approval | access
             'logout' => Auth::mode() === 'access' ? '/cdn-cgi/access/logout' : null,      // approval: POST /api/giris/cik
             'access' => Auth::isOwner() ? ['pending' => SignIn::pendingCount()] : null,   // people waiting to be let in
-            'version' => self::version(),
+            'version' => \FinSent\Cache::build(),                                         // the deploy's commit, or the files' newest change (looked up once a minute)
             'llm' => Usage::status(),
             'feedback' => FeedbackController::counts(),
             // the owner's (or, at home, the copy's) display name from the settings; a guest's from their person row

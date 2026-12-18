@@ -23,6 +23,8 @@ final class FundController
     /** A stock with this much of its custody in investment funds counts as crowded (the custody study's top band). */
     public const DENSE_PCT = 30.0;
     public const MAX_BASKET = 12;
+    /** The largest weight a basket item may carry (weights are on any scale; a sum of a dozen of these stays finite). */
+    public const MAX_WEIGHT = 1e9;
 
     /** Sortable columns of the fund table: request name => SQL expression. */
     private const SORTS = [
@@ -455,6 +457,12 @@ final class FundController
     public static function analyse(array $items): array
     {
         $weights = [];
+        // a weight is a finite number up to MAX_WEIGHT: '1e400' reads as INF, and INF / INF in the shares is a NaN no answer can carry
+        foreach ($items as $it) {
+            if (is_array($it) && is_numeric($it['weight'] ?? null) && (($w = Http::finite($it['weight'])) === null || abs($w) > self::MAX_WEIGHT)) {
+                throw new HttpError(400, 'ağırlık geçersiz: ' . self::MAX_WEIGHT . "'a kadar bir sayı olmalı");
+            }
+        }
         // a fund given without a weight gets the average of the weights that were given (equal weights when none were)
         $given = array_values(array_filter(array_map(fn($it) => is_array($it) && is_numeric($it['weight'] ?? null) && (float) $it['weight'] > 0
             ? (float) $it['weight'] : null, $items), fn($w) => $w !== null));

@@ -232,9 +232,12 @@ final class MarketController
     public static function quote(string $symbol): array
     {
         $symbol = Http::symbol($symbol);
-        $cache = sys_get_temp_dir() . "/finsent_quote_$symbol.json";
+        $cache = self::quoteFile($symbol);
         if (is_file($cache) && time() - filemtime($cache) < 60 && ($kept = self::readJson($cache)) !== null) {
             return $kept + ['cached' => true];
+        }
+        if (!self::known($symbol)) {
+            throw new HttpError(404, "$symbol bulunamadı");          // a made-up symbol is never sent to the source
         }
         if (Markets::of($symbol) === 'crypto') {
             $out = self::cryptoQuote($symbol);
@@ -270,6 +273,44 @@ final class MarketController
         ];
         self::writeJson($cache, $out);
         return $out + ['cached' => false];
+    }
+
+    private static function quoteFile(string $symbol): string
+    {
+        return sys_get_temp_dir() . "/finsent_quote_$symbol.json";
+    }
+
+    /** Seconds since this symbol's quote file was written, or null when there is none (the alert check's turn order). */
+    public static function quoteAge(string $symbol): ?int
+    {
+        $file = self::quoteFile(Http::symbol($symbol));
+        $at = is_file($file) ? @filemtime($file) : false;
+        return $at === false ? null : max(0, time() - $at);
+    }
+
+    /** The kept quote of a symbol, whatever its age (the caller looked at quoteAge), or null. @return array<string,mixed>|null */
+    public static function keptQuote(string $symbol): ?array
+    {
+        $q = self::readJson(self::quoteFile(Http::symbol($symbol)));
+        return $q !== null && isset($q['price']) ? $q + ['cached' => true] : null;
+    }
+
+    /**
+     * Whether a symbol is one the app knows: an instrument, or a row in companies or market_daily (both by key). A
+     * database that cannot be asked does not stop a quote: the source is the fallback for exactly that case.
+     */
+    private static function known(string $symbol): bool
+    {
+        if (self::isInstrument($symbol)) {
+            return true;
+        }
+        try {
+            return Db::one('SELECT 1 AS k FROM companies WHERE symbol = ? UNION ALL SELECT 1 FROM market_daily WHERE symbol = ? LIMIT 1',
+                [$symbol, $symbol]) !== null;
+        } catch (\PDOException $e) {
+            error_log('[finsent] quote: ' . $e->getMessage());
+            return true;
+        }
     }
 
     /** Latest direction forecast (analogs + model) written by the pipeline. @return array<string,mixed> */
@@ -342,6 +383,8 @@ final class MarketController
         'USDTRY' => 'Dolar / TL', 'EURTRY' => 'Euro / TL', 'XU100' => 'BIST 100 endeksi', 'SPX' => 'S&P 500 endeksi',
     ];
     public const OZ = 31.1034768;       // grams in a troy ounce
+    /** How long the source's 404 for a ticker (unknown or delisted) is believed. */
+    private const NO_DATA_SECONDS = 600;
 
     public static function isInstrument(string $symbol): bool
     {
@@ -369,6 +412,11 @@ final class MarketController
         if (is_file($cache) && time() - filemtime($cache) < $ttl && ($kept = self::readJson($cache)) !== null) {
             return $kept;
         }
+        // a ticker the source does not know (its 404: unknown or delisted) is not asked again for a while
+        $miss = $cache . '.none';
+        if (is_file($miss) && time() - (int) @filemtime($miss) < self::NO_DATA_SECONDS) {
+            throw new HttpError(404, "$ticker için veri yok");
+        }
         self::checkSource('yahoo', 'Yahoo Finance verisi alınamadı');
         $client = new \GuzzleHttp\Client(['timeout' => $timeout, 'headers' => ['User-Agent' => 'finsent/1.0 (personal research project)']]
             + ($timeout < 20 ? ['connect_timeout' => 4] : []));
@@ -376,11 +424,18 @@ final class MarketController
             $resp = $client->get('https://query1.finance.yahoo.com/v8/finance/chart/' . rawurlencode($ticker),
                 ['query' => ['interval' => $yInt, 'range' => $yRange]]);
         } catch (\GuzzleHttp\Exception\GuzzleException $e) {
+            if ($e instanceof \GuzzleHttp\Exception\RequestException && $e->getResponse()?->getStatusCode() === 404) {
+                @touch($miss);                                       // about this ticker, not the source: others are still asked
+                throw new HttpError(404, "$ticker için veri yok");
+            }
             self::sourceFailed('yahoo', $ticker, $e);
             throw new HttpError(502, 'Yahoo Finance verisi alınamadı');
         }
         $res = json_decode((string) $resp->getBody(), true)['chart']['result'][0] ?? null;
         if (!$res || empty($res['timestamp'])) {
+            // No mark here: an empty answer for a real ticker (a day before its first delayed bar, a one-off) passes
+            // within a minute, and the quote's 5m/1d request shares this file; ten minutes without a price would
+            // leave paper orders and alerts with nothing at the open.
             throw new HttpError(404, "$ticker için gün içi veri yok");
         }
         $q = $res['indicators']['quote'][0];
