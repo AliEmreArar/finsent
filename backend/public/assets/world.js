@@ -331,7 +331,7 @@
 
         <div class="card reveal" style="margin-top:16px"><div class="card-head" style="flex-wrap:wrap"><h2>Alınıp satılabilir mi? Maliyetten sonra sepetler</h2>
           <div class="seg" id="sc-m">${have.map((k) => `<button data-m="${k}" class="${st.market === k ? 'on' : ''}">${esc(d.markets[k].name)}</button>`).join('')}</div></div>
-          <div class="tbl-wrap"><table class="tbl wt"><tr><th>Ölçü</th><th>Sepet</th>
+          <div class="tbl-wrap"><table class="tbl wt"><tr><th class="stick">Ölçü</th><th>Sepet</th>
             <th style="text-align:right" title="Sepetin, evrenin tamamını eşit ağırlıkla tutmaya göre yıllık farkı; maliyetler düşülmüş">Evrene göre, yılda</th><th style="text-align:right">t</th><th style="text-align:right">Önde olduğu yıl</th>
             <th style="text-align:right" title="Ölçü ile sonraki getiri arasındaki sıra korelasyonu">İlişki</th><th style="text-align:right">t</th><th style="text-align:right">Aynı yönlü yıl</th>
             <th style="text-align:right" title="En yüksek beşte bir − en düşük beşte bir, sonraki ${bars} gün">Üst − alt beşte bir</th></tr>

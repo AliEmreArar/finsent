@@ -80,3 +80,35 @@ test('tap targets grow on a touch screen only for what is tapped, not for status
   const selectors = touch.split(/[{}]/).filter((x, i) => i % 2 === 1).flatMap((x) => x.split(',').map((y) => y.trim()));
   assert.ok(!selectors.includes('.pill') && !selectors.includes('span.pill'), 'no rule for every pill');
 });
+
+test('the 72vh scroll box is lost only under the width where tables.js cuts the list short', () => {
+  // a rule on the page's width (@container view) also fired on a desktop with the assistant open, where nothing cut the list
+  assert.doesNotMatch(css, /@container[^{]*\{\s*\.tbl-wrap\.scroll/);
+  const lost = [...css.matchAll(/@media \(([^)]+)\)\s*\{\s*\.tbl-wrap\.scroll:not/g)].map((m) => m[1]);
+  assert.deepEqual(lost, ['max-width: 900px']);
+  assert.match(src, /const phone = window\.matchMedia\('\(max-width: 900px\)'\)/);
+});
+
+test('the ✕ in a pill stays above the pill\'s larger hit area on a touch screen', () => {
+  const touch = blocks('@media (pointer: coarse)');
+  assert.match(touch, /\.pill-x\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*1/);
+  // the drawings list is still built as a pill holding its ✕ (draw.js)
+  const draw = fs.readFileSync(path.join(assets, 'draw.js'), 'utf8');
+  assert.match(draw, /<span class="pill[^>]*>[\s\S]*?<button class="pill-x" data-del/);
+});
+
+test('where .stick names the rows, the header above them sticks too, above the headers that pass under it', () => {
+  assert.match(css, /table\.tbl :is\(td, th\)\.stick \{ position: sticky; left: 0/);
+  assert.match(css, /tr:first-child > th\.stick \{ z-index: 3; \}/);
+  // and such a table leaves the generic first-column rule, so the two never disagree
+  assert.match(css, /:not\(:has\(td\[rowspan\], \.stick\)\) tr > td:first-child/);
+  const world = fs.readFileSync(path.join(assets, 'world.js'), 'utf8');
+  assert.match(world, /<th class="stick">Ölçü<\/th><th>Sepet<\/th>/);
+  assert.match(world, /<td class="stick[^"]*" rowspan=/);
+  const lab = fs.readFileSync(path.join(assets, 'lab.js'), 'utf8');
+  assert.match(lab, /hm-tbl opt"><tr><th class="stick">/);
+  assert.match(lab, /<tr><th class="num stick">\$\{a\}<\/th>/);
+  // the saved strategies list starts with its checkboxes: no column sticks there
+  assert.match(lab, /<table class="tbl no-stick"><tr><th><\/th><th>Strateji<\/th>/);
+  assert.match(css, /:not\(\.no-stick\)/);
+});
