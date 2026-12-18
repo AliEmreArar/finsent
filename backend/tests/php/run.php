@@ -2441,6 +2441,29 @@ check('screener: a request\'s filters are checked (unknown names, words for numb
     }
 });
 
+check('screener: a preset\'s address is read whole, so its answer is kept and the warm-up after a push stores it', function () {
+    // ScreenController reads $_GET through Screener::fromQuery, not Http::query: without marking what it read,
+    // Cache::answer served every preset without keeping it and Cache::warm refused each one (400)
+    $S = \FinSent\Services\Screener::class;
+    $C = \FinSent\Cache::class;
+    $get = $_GET;
+    try {
+        foreach (['', ...$S::PRESETS, 'rsi_below=31&sort=rsi&dir=asc&min_price=', 'pattern=golden_cross&kind=bank&limit=5'] as $p) {
+            parse_str($p, $q);
+            $_GET = $q;
+            \FinSent\Http::$read = [];
+            eq(\FinSent\Controllers\ScreenController::filters(), $S::fromQuery($q), $p);
+            eq($C::unread($_GET, \FinSent\Http::$read), [], $p);
+        }
+        $_GET = ['rsi_below' => '30', 'junk' => '1'];                     // an unknown name is refused, never kept
+        \FinSent\Http::$read = [];
+        throwsHttp(fn() => \FinSent\Controllers\ScreenController::filters(), 400);
+    } finally {
+        $_GET = $get;
+        \FinSent\Http::$read = [];
+    }
+});
+
 check('screener SQL: filters on named columns with bound numbers, P/E and P/B only for a profit and equity, empty values sorted last', function () {
     $S = \FinSent\Services\Screener::class;
     $days = array_map(fn($i) => date('Y-m-d', strtotime("2026-12-17 -$i day")), range(0, 25));

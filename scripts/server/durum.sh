@@ -55,5 +55,13 @@ if [ "${1:-}" != "--json" ]; then
         1) echo "Zamanlayıcı: kurulu ama ESKİ: crontab.txt değişmiş (yeni işler ya da saatler). Güncellemek için: scripts/server/install-cron.sh" ;;
         *) echo "Zamanlayıcı: kurulu değil. Kurmak için: scripts/server/install-cron.sh" ;;
     esac
+    # The jobs run the code of this checkout: on another branch a `git pull` never brings main's code to them
+    # (read-only: no fetch; "behind" is as of the last fetch)
+    branch=$(git -C "$FINSENT_REPO" branch --show-current 2>/dev/null)
+    if [ "$branch" != "main" ]; then
+        echo "UYARI: işlerin çalıştığı kopya main dalında değil (${branch:-ayrık HEAD}): git pull main'i getirmez. Düzeltmek için: git -C $FINSENT_REPO checkout main && git -C $FINSENT_REPO pull --ff-only"
+    elif behind=$(git -C "$FINSENT_REPO" rev-list --count HEAD..origin/main 2>/dev/null) && [ "${behind:-0}" -gt 0 ]; then
+        echo "UYARI: işlerin çalıştığı kopya origin/main'in $behind commit gerisinde (son fetch'e göre): git -C $FINSENT_REPO pull --ff-only"
+    fi
 fi
 exit "$code"

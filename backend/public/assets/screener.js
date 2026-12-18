@@ -120,6 +120,9 @@
     if (SCR_VAL_SORTS.includes(f.sort)) { delete out.sort; delete out.dir; }
     return { f: out, dropped };
   }
+  // the notes under the list: cut short by the server, valuation filters dropped (no financial statements on this copy)
+  const scrNotes = (more, droppedCount) => (more ? '<p class="note">Liste uzun olduğu için kesildi; filtre ekleyince hepsi görünür.</p>' : '')
+    + (droppedCount ? '<p class="note">Bu kopyada mali tablo verisi yok; değerleme ve şirket türü filtreleri kaldırıldı.</p>' : '');
   // ---- end pure ----
 
   const PAGE = 100;                 // rows drawn at once; the rest one tap away (a phone draws 630 cards slowly)
@@ -261,12 +264,11 @@
       $('#scr-sort').onchange = (e) => resort(e.target.value, null);
       $('#scr-dir').onclick = () => resort(sort, dir === 'asc' ? 'desc' : 'asc');
       if (!data.as_of) { out.innerHTML = '<div class="empty">Fiyat verisi yok.</div>'; return; }
+      const cut = scrNotes(data.more, dropped.length);        // before the empty list's return, which shows it too
       if (!sorted.length) { out.innerHTML = `<div class="empty">Bu filtrelere uyan hisse yok. Bir filtreyi gevşet.</div>${cut}`; return; }
       const list = sorted.slice(0, shown);
       const more = sorted.length > shown ? `<div class="scr-more"><button type="button" class="btn" id="scr-more">${num(Math.min(PAGE, sorted.length - shown), 0)} hisse daha göster</button>
         <span class="muted small">${num(sorted.length - shown, 0)} kaldı</span></div>` : '';
-      const cut = (data.more ? '<p class="note">Liste uzun olduğu için kesildi; filtre ekleyince hepsi görünür.</p>' : '')
-        + (dropped.length ? '<p class="note">Bu kopyada mali tablo verisi yok; değerleme ve şirket türü filtreleri kaldırıldı.</p>' : '');
       if (narrow()) {
         // a phone: one card a stock, the numbers that are there as short labelled values
         out.innerHTML = `<div class="scr-cards">${list.map((r) => `<a class="scr-card" href="#/hisse/${esc(r.symbol)}">

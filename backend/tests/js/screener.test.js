@@ -11,7 +11,7 @@ const assets = path.join(__dirname, '../../public/assets');
 const src = fs.readFileSync(path.join(assets, 'screener.js'), 'utf8');
 const from = src.indexOf('// ---- pure:'), to = src.indexOf('// ---- end pure ----');
 assert.ok(from > 0 && to > from, 'the pure part is marked in screener.js');
-const S = new Function(`${src.slice(from, to)}; return { SCR_NUMS, SCR_FLAGS, SCR_SORTS, SCR_PRESETS, SCR_VAL, scrNum, scrNumStr, scrForm, scrNoVal, scrParse, scrQuery, scrIsPreset, scrSort, scrRows, scrCount };`)();
+const S = new Function(`${src.slice(from, to)}; return { SCR_NUMS, SCR_FLAGS, SCR_SORTS, SCR_PRESETS, SCR_VAL, scrNum, scrNumStr, scrForm, scrNoVal, scrParse, scrQuery, scrIsPreset, scrSort, scrRows, scrCount, scrNotes };`)();
 const php = fs.readFileSync(path.join(__dirname, '../../src/Services/Screener.php'), 'utf8');
 const block = (name) => php.slice(php.indexOf(`public const ${name} = [`), php.indexOf('];', php.indexOf(`public const ${name} = [`)));
 const keys = (name) => [...block(name).matchAll(/'([a-z0-9_]+)' => \[/g)].map((m) => m[1]);
@@ -135,4 +135,39 @@ test('the page is wired: a route, a sidebar link next to Tarama, a script tag, a
   assert.match(app, /const BIST_ONLY = new Set\(\[[^\]]*'tarayici'/);
   assert.ok(app.includes("href: '#/tarayici'"));
   assert.ok(app.includes("location.hash.split('?')[0].split('/')"), 'the router reads the page name before "?"');
+});
+
+test('the notes under the list: cut short, valuation filters dropped, both or none', () => {
+  assert.equal(S.scrNotes(false, 0), '');
+  assert.match(S.scrNotes(true, 0), /^<p class="note">Liste uzun olduğu için kesildi/);
+  assert.match(S.scrNotes(false, 2), /^<p class="note">Bu kopyada mali tablo verisi yok/);
+  assert.equal((S.scrNotes(true, 1).match(/<p class="note">/g) || []).length, 2);
+});
+
+test('draw(): no name is read before its const/let line (an empty list once froze the page on its skeleton)', () => {
+  // a const read above its declaration throws (the temporal dead zone) only on the path that reaches it: the zero-result
+  // return read `cut` before `const cut`, so a screen with no match never replaced the loading skeleton
+  const at = src.indexOf('function draw() {');
+  assert.ok(at > 0, 'draw() is in screener.js');
+  let depth = 0, end = at + 'function draw() '.length;
+  for (; end < src.length; end++) {
+    if (src[end] === '{') depth++;
+    else if (src[end] === '}' && --depth === 0) break;
+  }
+  const body = src.slice(at, end).replace(/[ \t]\/\/[^\n]*/g, '');     // without the comments
+  const names = [...body.matchAll(/^ {6}(?:const|let) ([^=;]+?)=/gm)].flatMap((m) => m[1].split(',').map((n) => n.trim()))
+    .filter((n) => /^[A-Za-z_$][\w$]*$/.test(n));
+  assert.ok(names.includes('cut') && names.includes('list'), names.join(','));
+  for (const n of names) {
+    const decl = body.search(new RegExp(`^ {6}(?:const|let) (?:[\\w$]+\\s*=[^,;\\n]*,\\s*)*${n}\\b`, 'm'));
+    const use = body.search(new RegExp(`(?<![.\\w$'])${n}\\b(?!\\s*:)`));
+    assert.ok(use >= decl, `${n} is read before its declaration in draw()`);
+  }
+});
+
+test('the empty list: draw() shows "no stock" and its notes, past the empty-result return', () => {
+  const at = src.indexOf('function draw() {');
+  const empty = src.indexOf("if (!sorted.length)", at), decl = src.indexOf('const cut = scrNotes(', at);
+  assert.ok(decl > at && empty > decl, 'the notes are made before the empty list returns');
+  assert.ok(src.slice(empty, src.indexOf('\n', empty)).includes('Bu filtrelere uyan hisse yok'));
 });

@@ -2096,3 +2096,17 @@ v2 satırları (eski günler) hâlâ okunabiliyor.
   Ana makinede `.env`'e `FINSENT_HOST_ALERTS=1` yazılırsa her `live-*` işi fiyat yazdıktan sonra bunu çalıştırır.
   Açmak sahibinin kararı (sunum veritabanına kişisel bir tabloya satır ekler). Web Push / e-posta yok: kapalı telefona
   bildirim hâlâ gitmez, ama kaçan bir geçiş artık kaybolmaz ve uygulama açılınca zilde görünür.
+
+## 43. Yayın öncesi düzeltmeler: tarayıcının saklanan cevapları, boş liste, işlerin kopyası (2026-12-18, denetim bulguları)
+
+- **Tarayıcı ön ayarları saklanmıyordu.** `Cache` paylaşılan bir cevabı yalnız işleyici adresin her parametresini
+  okuduysa saklar (`Http::$read`); `ScreenController` filtreleri `$_GET`'ten `Screener::fromQuery` ile okuyordu, yani
+  hiçbirini işaretlemiyordu. Sonuç: altı ön ayar her tıklamada TiDB'de yeniden hesaplanıyor, yayından sonraki ısıtma
+  her birinde 400 alıp beşincide duruyor, `/api/viop`'a hiç varmıyordu. Artık `ScreenController::filters()` geçen her
+  adı okunmuş sayar (bilinmeyen ad zaten 400). Test: run.php "a preset's address is read whole".
+- **Boş liste sayfayı iskelette donduruyordu** (`screener.js` draw(): `cut` tanımından önce okunuyordu). Notlar artık
+  saf `scrNotes()`'ta ve boş liste dönüşünden önce yapılıyor. Test: screener.test.js (draw() içinde tanımından önce
+  okunan ad yok).
+- **İşlerin kopyası main'de olmalı.** cron `~/Desktop/ali/finsent`'teki kodu çalıştırır; o kopya başka bir daldaysa
+  `git pull` main'i getirmez. `durum.sh` artık bunu (ve son fetch'e göre origin/main'in gerisinde olmayı) UYARI satırıyla
+  söyler.
