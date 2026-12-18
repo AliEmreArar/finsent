@@ -61,11 +61,45 @@ final class Screener
     public const MAX_LIMIT = 1000;
     /** the other query names the page may send */
     private const OTHER = ['kind', 'pattern', 'sort', 'dir', 'limit'];
+    /**
+     * The screens whose answers are kept (GET /api/screen is shared only for these and the bare address,
+     * and the warm-up asks for them: pipeline/finsent/cloud.py WARM): the page's preset chips, as the page
+     * sends them (screener.js SCR_PRESETS through scrQuery without the sort). Any other screen is computed
+     * each time: its numbers are free, so its addresses have no end.
+     */
+    public const PRESETS = [
+        'min_volume_mn=10&max_pe=10', 'rsi_below=30', 'min_volume_mn=10&min_volume_ratio=2', 'min_rank_20d=90',
+        'min_volume_mn=10&above_sma200=1', 'min_volume_mn=10&max_pb=1',
+    ];
+
+    /**
+     * Whether the answer to this request is kept: the bare screener or a preset, asked as the page asks for it.
+     * @param array<string|int,mixed> $q the query string
+     */
+    public static function kept(array $q): bool
+    {
+        foreach ($q as $v) {
+            if (!is_string($v)) {
+                return false;
+            }
+        }
+        ksort($q);                                      // in any order, as Cache::key keeps it
+        foreach (['', ...self::PRESETS] as $p) {
+            parse_str($p, $want);
+            ksort($want);
+            if ($q === $want) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /**
      * The filters of a request, checked: an unknown name, a number that is not one or a value
      * outside its list is refused (400), so a typo never quietly widens a screen and the kept answers
-     * (FinSent\Cache, by address) are only those of real screens.
+     * (FinSent\Cache, by address) are only those of real screens. A number is written the one way the
+     * page writes it ("10", "2.5", "-3": no thousands dots, no decimal comma, no trailing zero), so "10.000"
+     * can never be read as ten here when a Turkish reader meant ten thousand, and one screen has one address.
      * @param array<string,mixed> $q the query string
      * @return array<string,mixed>
      */
@@ -82,11 +116,10 @@ final class Screener
                 continue;                                       // an emptied field of the form: no filter
             }
             if (isset(self::RANGES[$k])) {
-                $n = str_replace(',', '.', $v);
-                if (!is_numeric($n) || !is_finite((float) $n)) {
-                    throw new HttpError(400, "$k: sayı olmalı");
+                if (!preg_match('/^-?(0|[1-9]\d{0,14})(\.\d{0,8}[1-9])?$/', $v) || $v === '-0') {
+                    throw new HttpError(400, "$k: sayı olmalı, nokta ondalık ayracı ve binlik ayraçsız (10, 2.5, -3)");
                 }
-                $f[$k] = (float) $n;
+                $f[$k] = (float) $v;
             } elseif (isset(self::FLAGS[$k])) {
                 if (!in_array($v, ['1', '0', 'true', 'false'], true)) {
                     throw new HttpError(400, "$k: 1 ya da 0 olmalı");
@@ -120,8 +153,10 @@ final class Screener
             if (is_bool($v)) {
                 $v = $v ? '1' : '0';
             }
-            if (is_int($v) || is_float($v) || is_string($v)) {
-                $q[(string) $k] = (string) $v;
+            if (is_int($v) || is_float($v)) {
+                $q[(string) $k] = is_finite((float) $v) ? self::num((float) $v) : 'x';   // written as the page writes it
+            } elseif (is_string($v)) {
+                $q[(string) $k] = $v;
             }
         }
         return self::fromQuery($q);
@@ -129,20 +164,27 @@ final class Screener
 
     /**
      * Checked filters as the page's query string, in a fixed order (the page writes the same one:
-     * screener.js scrQuery). Without `limit`: the page asks for the whole market.
+     * screener.js scrQuery): every name fromQuery takes but `limit` (the page asks for the whole market).
      * @param array<string,mixed> $f
      */
     public static function query(array $f): string
     {
         $q = [];
-        foreach (array_merge(array_keys(self::RANGES), array_keys(self::FLAGS), ['kind', 'sort', 'dir']) as $k) {
+        foreach (array_merge(array_keys(self::RANGES), array_keys(self::FLAGS), ['kind', 'pattern', 'sort', 'dir']) as $k) {
             if (!isset($f[$k]) || $f[$k] === false) {
                 continue;
             }
             $v = $f[$k];
-            $q[$k] = $v === true ? '1' : (is_float($v) && floor($v) === $v && abs($v) < 1e15 ? (string) (int) $v : (string) $v);
+            $q[$k] = $v === true ? '1' : (is_float($v) || is_int($v) ? self::num((float) $v) : (string) $v);
         }
         return http_build_query($q);
+    }
+
+    /** A number the one way fromQuery takes it (screener.js scrNumStr writes the same): 10, 2.5, -0.125 */
+    public static function num(float $v): string
+    {
+        $s = rtrim(rtrim(sprintf('%.8F', $v), '0'), '.');
+        return $s === '-0' ? '0' : $s;
     }
 
     /** @param array<string,mixed> $f */

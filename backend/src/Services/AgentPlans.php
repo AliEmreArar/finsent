@@ -1181,7 +1181,7 @@ final class AgentPlans
             }
         } elseif ($page === 'tarayici' && is_array($a['screen'] ?? null) && $a['screen']) {
             try {                                                              // the screener with a screen: checked as the page's own request is
-                $q = Screener::query(Screener::fromArgs($a['screen']));
+                $q = Screener::query(Screener::fromArgs(array_diff_key($a['screen'], ['from_page' => 1])));   // screen_stocks' own flag is no filter
             } catch (HttpError $e) {
                 return ['error' => 'screen: ' . $e->getMessage()];
             }

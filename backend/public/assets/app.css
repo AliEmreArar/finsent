@@ -1164,7 +1164,11 @@ details.vp-more[open] > summary::before { content: "▾ "; }
 .scr-head { flex-wrap: wrap; }
 .scr-head h2 { white-space: nowrap; }
 .scr-sortbar { display: none; align-items: center; gap: 8px; margin-bottom: 10px; }
-.scr-tbl th[data-sort] { cursor: pointer; white-space: nowrap; user-select: none; }
+.scr-tbl th[data-sort] { white-space: nowrap; user-select: none; }
+/* the head's button looks like the head: it is there for the keyboard and screen readers */
+.scr-tbl th[data-sort] > button { all: unset; cursor: pointer; }
+.scr-tbl th[data-sort] > button:focus-visible { outline: 2px solid var(--line-2); outline-offset: 2px; border-radius: 4px; }
+.scr-fld .field[aria-invalid] { border-color: var(--down); }
 .scr-tbl th.num { text-align: right; }
 .scr-tbl th.on { color: var(--text); }
 .scr-tbl td.num { text-align: right; }
@@ -1179,5 +1183,5 @@ details.vp-more[open] > summary::before { content: "▾ "; }
   .scr-sortbar { display: flex; }
   .scr-form { padding: 12px 14px; }
   .scr-groups { grid-template-columns: 1fr; }
-  .scr-fld .field { font-size: 16px; }              /* under 16 px a phone zooms the page in on focus */
+  .scr-fld .field, .scr-sortbar .field { font-size: 16px; }    /* under 16 px a phone zooms the page in on focus */
 }

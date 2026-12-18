@@ -53,7 +53,7 @@ final class AgentTools
             $fn('compare_stocks', 'Compare two stocks: return correlation, beta, relative performance and the current spread z-score.', [
                 'a' => $sym, 'b' => $sym, 'range' => ['type' => 'string', 'enum' => ['1y', '3y', '5y', 'all']],
             ], ['a', 'b']),
-            $fn('screen_stocks', 'Screen all Borsa İstanbul stocks on the latest day, the same screener as the app\'s "Hisse tarayıcı" page (#/tarayici; the reply gives the page address with these filters, to offer as a link). Combine any filters. Percent values in percent (3 = 3 %), money in million TL.', [
+            $fn('screen_stocks', 'Screen all Borsa İstanbul stocks on the latest day, the same screener as the app\'s "Hisse tarayıcı" page (#/tarayici; the reply gives the page address with these filters, to offer as a link). Combine any filters. Percent values in percent (3 = 3 %), money in million TL. Without a volume filter it keeps stocks trading at least 20 mn TL a day (not with from_page). `total` is how many stocks match; `stocks` is the first `limit` of them.', [
                 'rsi_below' => ['type' => 'number'], 'rsi_above' => ['type' => 'number'],
                 'above_sma50' => ['type' => 'boolean'], 'below_sma50' => ['type' => 'boolean'],
                 'above_sma200' => ['type' => 'boolean'], 'below_sma200' => ['type' => 'boolean'],
@@ -77,6 +77,7 @@ final class AgentTools
                            'description' => 'forecast_5d / forecast_20d: by the forecast model\'s rank among all stocks (percent, 100 = best) over 5 or 20 sessions; a relative ranking, not a direction call; stocks without a reliable rank at that horizon are left out'],
                 'dir' => ['type' => 'string', 'enum' => ['asc', 'desc'], 'description' => 'optional; each sort has its natural direction (pe, pb, rsi ascending)'],
                 'limit' => ['type' => 'integer', 'description' => 'default 15, at most 40'],
+                'from_page' => ['type' => 'boolean', 'description' => 'true when the filters are the screen in the context (the user\'s screener page): no 20 mn TL volume floor and no stocks left out for lacking a model rank, so the list is the one on their screen'],
             ]),
             $fn('backtest_strategy', 'Backtest a simple long/flat daily strategy on one stock vs buy-and-hold, with costs. sma_cross: long when SMA(fast) > SMA(slow). rsi_reversion: buy when RSI < low, sell when RSI > high. breakout: buy on N-day high close, sell on M-day low close.', [
                 'symbol' => $sym,
@@ -1331,33 +1332,51 @@ final class AgentTools
      */
     private static function screen(array $a): array
     {
-        $q = $a;
-        if (isset($q['min_volume_try'])) {
-            $q['min_volume_mn'] = is_numeric($q['min_volume_try']) ? (float) $q['min_volume_try'] / 1e6 : $q['min_volume_try'];
-            unset($q['min_volume_try']);
-        }
-        $q += ['min_volume_mn' => 20];                                   // 20 million TL a day: the stocks one can trade
-        if (($q['sort'] ?? null) === 'forecast') {
-            $q['sort'] = 'forecast_5d';                                    // the old name: the 5-session rank
-        }
-        if (preg_match('/^forecast_(5d|20d)$/', $q['sort'] ?? '', $m)) {
-            $q += ["min_rank_{$m[1]}" => 0];                            // a stock without a reliable rank is not listed by it
-        }
-        $limit = max(1, min(40, (int) ($q['limit'] ?? 15)));
-        unset($q['limit']);
         try {
-            $f = Screener::fromArgs($q);
+            [$f, $limit] = self::screenFilters($a);
         } catch (HttpError $e) {
             return ['error' => $e->getMessage()];
         }
-        $r = Screener::run($f + ['limit' => $limit]);
-        return ['as_of' => $r['as_of'], 'forecast_as_of' => $r['forecast_as_of'], 'filters' => $f, 'count' => $r['count'], 'more_match' => $r['more'],
-                'stocks' => $r['stocks'], 'page' => rtrim('#/tarayici?' . Screener::query($f), '?'),
+        // the whole match is read (the page reads as much), so `total` is the count the page shows, not the limit
+        $r = Screener::run($f + ['limit' => Screener::MAX_LIMIT]);
+        return ['as_of' => $r['as_of'], 'forecast_as_of' => $r['forecast_as_of'], 'filters' => $f,
+                'total' => $r['count'], 'count' => min($limit, $r['count']), 'more_match' => $r['more'] || $r['count'] > $limit,
+                'stocks' => array_slice($r['stocks'], 0, $limit), 'page' => rtrim('#/tarayici?' . Screener::query($f), '?'),
                 'columns_note' => 'change_pct = günlük, change_5d_pct / change_20d_pct = 5 ve 20 seanslık değişim (%); volume_ratio = günün işlem hacmi / '
                     . 'son 20 seansın ortalaması; mcap_mn_try = piyasa değeri (mn TL, kapanış × ödenmiş sermaye); pe = F/K (son 12 ay net kâr, zararda boş), '
                     . 'pb = PD/DD; kind = bank | insurer | company (mali tablo türü; sektör verisi yok).',
                 'forecast_note' => 'forecast_rank_5d_pct / forecast_rank_20d_pct: tahmin modelinin hisseyi 5 ve 20 seanslık görünümde bütün hisseler '
                     . 'arasında kaçıncı yüzdelikte sıraladığı (100 = en iyi). Göreli sıralamadır, yön tahmini değil; boşsa o ufukta güvenilir sinyal yoktur.'];
+    }
+
+    /**
+     * screen_stocks' arguments as the screener's checked filters and the number of rows to list. The
+     * assistant's own screens get a 20 mn TL floor and leave unranked stocks out of a model sort; a screen
+     * from the page (from_page) is taken as it is, so "bu listede" is about the list the user sees.
+     * @param array<string,mixed> $a
+     * @return array{0:array<string,mixed>,1:int}
+     */
+    public static function screenFilters(array $a): array
+    {
+        $q = $a;
+        $page = !empty($q['from_page']);
+        unset($q['from_page']);
+        if (isset($q['min_volume_try'])) {
+            $q['min_volume_mn'] = is_numeric($q['min_volume_try']) ? (float) $q['min_volume_try'] / 1e6 : $q['min_volume_try'];
+            unset($q['min_volume_try']);
+        }
+        if (!$page) {
+            $q += ['min_volume_mn' => 20];                               // 20 million TL a day: the stocks one can trade
+        }
+        if (($q['sort'] ?? null) === 'forecast') {
+            $q['sort'] = 'forecast_5d';                                    // the old name: the 5-session rank
+        }
+        if (!$page && preg_match('/^forecast_(5d|20d)$/', $q['sort'] ?? '', $m)) {
+            $q += ["min_rank_{$m[1]}" => 0];                            // a stock without a reliable rank is not listed by it
+        }
+        $limit = max(1, min(40, (int) ($q['limit'] ?? 15)));
+        unset($q['limit']);
+        return [Screener::fromArgs($q), $limit];
     }
 
     // ------------------------------------------------------------------ backtest

@@ -33,6 +33,7 @@ use FinSent\Controllers\StrategyController;
 use FinSent\Controllers\TakasController;
 use FinSent\Controllers\ViopController;
 use FinSent\Controllers\WorldController;
+use FinSent\Services\Screener;
 
 /**
  * Every address of the JSON API. `shared` marks the answers that are the same for every visitor
@@ -97,7 +98,9 @@ final class Routes
         $router->get('/api/kap-live', [DisclosureController::class, 'fresh']);               // disclosures newer than a page's kept list: they arrive every few minutes, without a data version
         $router->get('/api/news-alert/{symbol}', [DisclosureController::class, 'newsAlert']);   // not kept: a strongly negative disclosure raises the badge when it arrives
         $router->shared('/api/patterns', [PatternController::class, 'list']);
-        $router->shared('/api/screen', [ScreenController::class, 'run']);             // the stock screener (#/tarayici); unknown filters are refused, so only real screens are kept
+        // the stock screener (#/tarayici): kept for the bare address and the preset screens only; a screen of typed numbers
+        // has no end of addresses (as a search has none), so it is computed each time
+        $router->shared('/api/screen', [ScreenController::class, 'run'], fn(): bool => Screener::kept($_GET));
         $router->shared('/api/pair/{a}/{b}', [PairController::class, 'show']);
         $router->get('/api/drawings/{symbol}', [DrawingController::class, 'show']);
         $router->post('/api/drawings/{symbol}', [DrawingController::class, 'save']);

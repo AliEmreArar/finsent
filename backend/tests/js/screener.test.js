@@ -11,7 +11,7 @@ const assets = path.join(__dirname, '../../public/assets');
 const src = fs.readFileSync(path.join(assets, 'screener.js'), 'utf8');
 const from = src.indexOf('// ---- pure:'), to = src.indexOf('// ---- end pure ----');
 assert.ok(from > 0 && to > from, 'the pure part is marked in screener.js');
-const S = new Function(`${src.slice(from, to)}; return { SCR_NUMS, SCR_FLAGS, SCR_SORTS, SCR_PRESETS, scrParse, scrQuery, scrIsPreset, scrSort, scrRows, scrCount };`)();
+const S = new Function(`${src.slice(from, to)}; return { SCR_NUMS, SCR_FLAGS, SCR_SORTS, SCR_PRESETS, SCR_VAL, scrNum, scrNumStr, scrForm, scrNoVal, scrParse, scrQuery, scrIsPreset, scrSort, scrRows, scrCount };`)();
 const php = fs.readFileSync(path.join(__dirname, '../../src/Services/Screener.php'), 'utf8');
 const block = (name) => php.slice(php.indexOf(`public const ${name} = [`), php.indexOf('];', php.indexOf(`public const ${name} = [`)));
 const keys = (name) => [...block(name).matchAll(/'([a-z0-9_]+)' => \[/g)].map((m) => m[1]);
@@ -33,6 +33,56 @@ test('the address: known filters only, numbers as numbers (a comma too), the res
   assert.deepEqual(S.scrParse('?min_change_5d=-3'), { min_change_5d: -3 });
 });
 
+test('a number typed in the form is read the Turkish way: thousands dots, a decimal comma', () => {
+  assert.equal(S.scrNum('10.000'), 10000);                 // ten thousand mn ₺, not ten
+  assert.equal(S.scrNum('1.000,5'), 1000.5);
+  assert.equal(S.scrNum('8.307,3'), 8307.3);               // pasted from the Hacim column
+  assert.equal(S.scrNum('2,5'), 2.5);
+  assert.equal(S.scrNum('1,5'), 1.5);
+  assert.equal(S.scrNum('1.5'), 1.5);                      // a dot with other than three digits after it: a decimal point
+  assert.equal(S.scrNum('-3'), -3);
+  assert.equal(S.scrNum('−4,5'), -4.5);
+  assert.equal(S.scrNum(' 1 000 '), 1000);
+  for (const bad of ['abc', '1.2.3', '1,2,3', '1e3', '', '10.00.0', ',']) assert.ok(Number.isNaN(S.scrNum(bad)), bad);
+});
+
+test('the form: a field that holds no number is named, not dropped', () => {
+  assert.deepEqual(S.scrForm({ min_mcap_mn: '10.000', max_mcap_mn: '1.000,5', max_pb: '2,5', min_price: '  ', kind: 'bank', above_sma200: true, pattern: 'golden_cross' }),
+    { f: { max_pb: 2.5, min_mcap_mn: 10000, max_mcap_mn: 1000.5, above_sma200: true, kind: 'bank', pattern: 'golden_cross' }, bad: [] });
+  assert.deepEqual(S.scrForm({ max_pe: 'on', rsi_below: '30', kind: 'tech', pattern: "x' OR 1" }), { f: { rsi_below: 30 }, bad: ['max_pe'] });
+  assert.deepEqual(S.scrForm({ min_mcap_mn: '1e20' }).bad, ['min_mcap_mn']);
+  // what the form shows (tr-TR, as fill() writes it) is read back as the same number
+  for (const n of [10000, 1000.5, 2.5, -3, 0.125, 1234567.25]) {
+    const shown = new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 8 }).format(n);
+    assert.equal(S.scrNum(shown), n, shown);
+  }
+});
+
+test('numbers in the address are written one way, as the server takes them (Screener::num)', () => {
+  assert.equal(S.scrNumStr(10), '10');
+  assert.equal(S.scrNumStr(2.5), '2.5');
+  assert.equal(S.scrNumStr(0.1 + 0.2), '0.3');
+  assert.equal(S.scrNumStr(-0.125), '-0.125');
+  assert.equal(S.scrNumStr(1e-12), '0');
+  assert.equal(S.scrQuery({ min_mcap_mn: 10000, min_volume_ratio: 1.234 }), 'min_volume_ratio=1.234&min_mcap_mn=10000');
+  // the address is the machine's: a dot is a decimal point there, so 1.234 written by the page comes back as 1.234
+  assert.deepEqual(S.scrParse(`?${S.scrQuery({ min_volume_ratio: 1.234 })}`), { min_volume_ratio: 1.234 });
+});
+
+test('a pattern: read, written after the kind (as Screener::query writes it), counted, and only a plain name', () => {
+  assert.deepEqual(S.scrParse('?pattern=golden_cross&kind=bank'), { kind: 'bank', pattern: 'golden_cross' });
+  assert.deepEqual(S.scrParse('?pattern=Golden%20Cross'), {});
+  assert.equal(S.scrQuery({ pattern: 'golden_cross', kind: 'bank', max_pe: 10, sort: 'pe', dir: 'desc' }), 'max_pe=10&kind=bank&pattern=golden_cross&sort=pe&dir=desc');
+  assert.equal(S.scrCount({ pattern: 'golden_cross', max_pe: 10 }), 2);
+  assert.ok(php.includes("['kind', 'pattern', 'sort', 'dir']"), 'the server writes kind, pattern, sort, dir in that order too');
+});
+
+test('without the financial statements the valuation filters and sorts are taken out, and named', () => {
+  assert.deepEqual(S.scrNoVal({ max_pe: 10, kind: 'bank', rsi_below: 30, sort: 'pe', dir: 'desc' }), { f: { rsi_below: 30 }, dropped: ['max_pe', 'kind'] });
+  assert.deepEqual(S.scrNoVal({ rsi_below: 30, sort: 'rsi' }), { f: { rsi_below: 30, sort: 'rsi' }, dropped: [] });
+  for (const k of S.SCR_VAL) assert.ok(k === 'kind' || S.SCR_NUMS.includes(k), k);
+});
+
 test('the query string: a fixed order, the natural direction left out, and back again unchanged', () => {
   assert.equal(S.scrQuery({ rsi_below: 30, max_pe: 10, above_sma200: true, kind: 'bank', sort: 'pe', dir: 'asc' }),
     'rsi_below=30&max_pe=10&above_sma200=1&kind=bank&sort=pe');
@@ -50,6 +100,9 @@ test('the presets: every filter and sort is one the server knows; a preset is li
     assert.deepEqual(S.scrParse(`?${S.scrQuery(p.f)}`), p.f, p.id);          // survives the address
     assert.ok(S.scrIsPreset({ ...p.f, sort: 'symbol' }, p), p.id);
   }
+  // the server keeps exactly these screens (and the bare address), asked without the sort as load() asks
+  const presets = [...block('PRESETS').matchAll(/'([a-z0-9_=&.]+)'/g)].map((m) => m[1]);
+  assert.deepEqual(presets.sort(), S.SCR_PRESETS.map((p) => S.scrQuery(p.f, false)).sort());
   const cheap = S.SCR_PRESETS.find((p) => p.id === 'cheap');
   assert.ok(!S.scrIsPreset({ ...cheap.f, rsi_below: 30 }, cheap));
   assert.ok(!S.scrIsPreset({}, cheap));

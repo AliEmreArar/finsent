@@ -99,6 +99,9 @@ WARM = (
     "/api/market/XU100?range=1y&interval=1d", "/api/market/BTCUSDT?range=1m", "/api/market/SPX?range=1m",           # the benchmarks
     "/api/gold-analysis", "/api/metals", "/api/pipeline",
     "/api/screen",                  # the stock screener opened without filters: the whole market, every stock joined once
+    # its preset chips (Screener::PRESETS, the only other screens the copy keeps), a second each on the cloud database
+    "/api/screen?min_volume_mn=10&max_pe=10", "/api/screen?rsi_below=30", "/api/screen?min_volume_mn=10&min_volume_ratio=2",
+    "/api/screen?min_rank_20d=90", "/api/screen?min_volume_mn=10&above_sma200=1", "/api/screen?min_volume_mn=10&max_pb=1",
     "/api/viop",                    # last: a copy that does not serve it yet answers 404 (that address's failure, after the others)
 )
 WARM_MINUTES = 30                      # how long a warm-up's key is good for

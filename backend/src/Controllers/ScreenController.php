@@ -8,8 +8,9 @@ use FinSent\Services\Screener;
 
 /**
  * GET /api/screen: the stock screener of the #/tarayici page (Services\Screener). Shared (the same
- * for everyone until the data changes), so a screen asked once is kept on the always-on copy; the
- * page asks for the whole market with its filters and sorts the answer itself.
+ * for everyone until the data changes); the page asks for the whole market with its filters and sorts
+ * the answer itself. Kept on the always-on copy only for the bare address and the preset screens
+ * (Screener::kept): screens of typed numbers have no end of addresses.
  */
 final class ScreenController
 {

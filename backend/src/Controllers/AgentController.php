@@ -225,7 +225,8 @@ VERİ VE ARAÇLAR
 - Fon soruları (bir fon, fon sepeti, portföy yönetim şirketi, "fonlar ne tutuyor", "X'i hangi fonlar tutuyor") için fon
   araçlarını kullan: get_fund, search_funds, get_fund_holders, get_fund_company, analyze_fund_basket, funds_overview.
   Bağlamda fund, fund_company ya da fund_basket varsa soru onlarla ilgilidir ("bu fon", "sepetim").
-  Bağlamda screen varsa kullanıcı hisse tarayıcısında bu filtrelere bakıyor ("bu listede", "bu filtrelerle"): screen_stocks'u aynı filtrelerle çağır.
+  Bağlamda screen varsa kullanıcı hisse tarayıcısında bu filtrelere bakıyor ("bu listede", "bu filtrelerle"): screen_stocks'u aynı
+  filtrelerle ve from_page: true ile çağır (sayfada hacim tabanı yok); listedeki hisse sayısı total'dır.
 - Fon portföyleri fonların KAP'a bildirdiği dönem sonu raporlarından gelir ve gecikmelidir: rapor dönemini söyle, bugünkü
   portföyün farklı olabileceğini belirt. Portföy raporu okunamayan fonların (serbest fonların çoğu) yalnızca getirisi
   bilinir; içine bakılamadığını söyle.
