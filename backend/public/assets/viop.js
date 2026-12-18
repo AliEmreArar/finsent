@@ -477,7 +477,7 @@
       const list = viopSort(g.stocks.filter((a) => !q || a.asset.includes(q)), st.sort.key, st.sort.dir);
       const shown = q || st.all ? list : list.slice(0, 15);
       box.innerHTML = `<div class="tbl-wrap"><table class="tbl wt wl">${sortHead(COLS, st.sort)}${shown.map((a) => `<tr>
-        <td style="white-space:nowrap"><a href="#/viop/${esc(a.asset)}"><b>${esc(a.asset)}</b></a> <a class="muted" href="#/hisse/${esc(a.asset)}" title="Hisse sayfası">↗</a></td>
+        <td style="white-space:nowrap"><a href="#/viop/${esc(a.asset)}"><b>${esc(a.asset)}</b></a> <a class="muted vp-go" href="#/hisse/${esc(a.asset)}" title="Hisse sayfası">↗</a></td>
         <td class="num">${price(a, a.near_settle)}</td><td class="num">${chgOr(a.near_chg)}</td>
         <td class="num vp-wide">${a.spot_src === 'close' ? price(a, a.spot) : '–'}</td><td class="num" title="${esc(spotTitle(a))}">${pct(a.basis)}</td>
         <td class="num vp-wide">${pct(a.carry, 1, false)}</td><td class="num">${money(a.fut_value_tl)}</td><td class="num">${num(a.fut_oi, 0)}</td>

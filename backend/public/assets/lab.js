@@ -1092,8 +1092,8 @@
     if (res.keys.length === 2) {
       const [k1, k2] = res.keys;
       const at = (a, b) => res.rows.find((r) => r.params[k1] === a && r.params[k2] === b);
-      html = `<div class="tbl-wrap"><table class="tbl hm-tbl opt"><tr><th>${esc(lab(k1))} ↓ / ${esc(lab(k2))} →</th>${res.axes[1].map((b) => `<th class="num">${b}</th>`).join('')}</tr>
-        ${res.axes[0].map((a) => `<tr><th class="num">${a}</th>${res.axes[1].map((b) => { const r = at(a, b); const v = r?.[metric];
+      html = `<div class="tbl-wrap"><table class="tbl hm-tbl opt"><tr><th class="stick">${esc(lab(k1))} ↓ / ${esc(lab(k2))} →</th>${res.axes[1].map((b) => `<th class="num">${b}</th>`).join('')}</tr>
+        ${res.axes[0].map((a) => `<tr><th class="num stick">${a}</th>${res.axes[1].map((b) => { const r = at(a, b); const v = r?.[metric];
           return `<td class="num hm opt-cell ${r === best ? 'best' : ''}" style="background:${shade(v)}" data-a="${a}" data-b="${b}" title="${r?.error ? esc(r.error) : `${r?.trades ?? 0} işlem`}">${r?.error ? '!' : fmt(v)}</td>`; }).join('')}</tr>`).join('')}</table></div>`;
     } else {
       const [k1] = res.keys;
@@ -1346,9 +1346,9 @@
     box.innerHTML = `<div class="toolbar" style="margin:0 0 12px"><span class="muted small">Karşılaştırma dönemi</span>
         <input type="date" class="field sm" id="sl-from" value="${yearsAgo(5)}"><span class="muted">→</span><input type="date" class="field sm" id="sl-to" value="${today}">
         <button class="btn sm primary" id="sl-go" disabled>Seçilenleri karşılaştır</button><span class="muted small" id="sl-st"></span></div>
-      <div class="tbl-wrap"><table class="tbl"><tr><th></th><th>Strateji</th><th>Semboller</th><th>Dönem</th><th>Yıllık</th><th>Al-tut</th><th>Düşüş</th><th>Sharpe</th><th>İşlem</th><th></th><th></th></tr>
+      <div class="tbl-wrap"><table class="tbl no-stick"><tr><th></th><th>Strateji</th><th>Semboller</th><th>Dönem</th><th>Yıllık</th><th>Al-tut</th><th>Düşüş</th><th>Sharpe</th><th>İşlem</th><th></th><th></th></tr>
       ${strategies.map((st) => { const r = st.last_result || {}; const c = st.config || {};
-        return `<tr><td><input type="checkbox" class="sl-pick" value="${st.id}" style="accent-color:var(--accent)"></td><td><a href="#/strateji/${st.id}"><b>${esc(st.name)}</b></a><div class="muted small clamp">${esc(st.description || '')}</div></td>
+        return `<tr><td><input type="checkbox" class="sl-pick" value="${st.id}" style="accent-color:var(--accent)"></td><td class="wrap"><a href="#/strateji/${st.id}"><b>${esc(st.name)}</b></a><div class="muted small clamp">${esc(st.description || '')}</div></td>
           <td class="small">${esc((c.symbols || []).slice(0, 5).join(', '))}${(c.symbols || []).length > 5 ? ` +${c.symbols.length - 5}` : ''}</td>
           <td class="small muted">${r.from ? `${fdate(r.from)} – ${fdate(r.to)}` : '–'}</td>
           <td class="num ${dirCls(r.cagr)}">${pct(r.cagr, 1)}</td><td class="num muted">${pct(r.buyHoldCagr, 1)}</td><td class="num down">${pct(r.maxDrawdown, 1)}</td>
@@ -1390,7 +1390,7 @@
       <div style="height:300px"><canvas id="sl-chart"></canvas></div>
       <div class="tbl-wrap" style="margin-top:14px"><table class="tbl"><tr><th>Strateji</th><th>Toplam</th><th>Yıllık</th><th>Al-tut yıllık</th><th>Düşüş</th><th>Sharpe</th><th>Sortino</th><th>İşlem</th><th>Kazanma</th><th>Piyasada</th></tr>
         ${rows.map((x) => x.error ? `<tr><td><b>${esc(x.name)}</b></td><td colspan="9" class="down small">${esc(x.error)}</td></tr>` : (() => { const m = x.r.metrics;
-          return `<tr><td><b>${esc(x.name)}</b><div class="muted small">${esc(x.r.symbols.slice(0, 4).join(', '))}${x.r.symbols.length > 4 ? '…' : ''}</div></td><td class="num ${dirCls(m.totalReturn)}">${pct(m.totalReturn, 1)}</td>
+          return `<tr><td class="wrap sm"><b>${esc(x.name)}</b><div class="muted small">${esc(x.r.symbols.slice(0, 4).join(', '))}${x.r.symbols.length > 4 ? '…' : ''}</div></td><td class="num ${dirCls(m.totalReturn)}">${pct(m.totalReturn, 1)}</td>
             <td class="num ${dirCls(m.cagr)}"><b>${pct(m.cagr, 1)}</b></td><td class="num muted">${pct(x.r.buyHold.metrics.cagr, 1)}</td><td class="num down">${pct(m.maxDrawdown, 1)}</td>
             <td class="num">${ratio(m.sharpe)}</td><td class="num">${ratio(m.sortino)}</td><td class="num">${m.trades}</td><td class="num">${m.winRate !== null ? `%${num(m.winRate * 100, 0)}` : '–'}</td>
             <td class="num">${m.exposure !== null ? `%${num(m.exposure * 100, 0)}` : '–'}</td></tr>`; })()).join('')}</table></div>

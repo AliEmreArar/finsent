@@ -794,7 +794,7 @@ html { scrollbar-color: var(--line-2) transparent; }
 .stack.fill > :last-child { flex: 1 1 auto; }
 /* a long table on its own: bounded, the header stays in sight; the page still scrolls on past it */
 .tbl-wrap.scroll { max-height: min(72vh, 660px); overflow: auto; }
-.tbl-wrap.scroll th, .fill-scroll th { position: sticky; top: 0; z-index: 1; background: var(--panel); box-shadow: inset 0 -1px 0 var(--line); }
+.tbl-wrap.scroll th, .fill-scroll th { position: sticky; top: 0; z-index: 2; background: var(--panel); box-shadow: inset 0 -1px 0 var(--line); }
 /* lists in two columns when the page is wide enough */
 .news-cols, .cols-2 { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 36px; }
 .news-cols > :not(.news), .rows.cols-2 > :not(.row) { grid-column: 1 / -1; }
@@ -1144,3 +1144,75 @@ details.vp-more[open] > summary::before { content: "▾ "; }
 /* installed on the home screen: no rubber band past the page's ends, the bar stays where the thumb is */
 @media (display-mode: standalone) { html, body { overscroll-behavior-y: none; } }
 /* ---------------------------------------------------------------- end of phone menu */
+
+/* ---------------------------------------------------------------- phones: text boxes, wide tables, the alarm list, tap targets */
+/* iOS zooms the page into any text box whose type is under 16 px when it takes the focus, and does not zoom back out:
+   the fixed bars then sit half off the screen. 16 px on a phone, then; pinch-zoom itself stays on (no maximum-scale). */
+@media (max-width: 900px) {
+  .search input, .field, .field.sm, .agent-input textarea, .sym-input input, .lab-param-num, select, textarea,
+  input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]):not([type=hidden]):not([type=color]) { font-size: 16px; }
+  .search input { padding-top: 7px; padding-bottom: 7px; }      /* the larger type, the same bar height */
+  .field.sm { padding: 4px 8px; }
+  .lab-editor .CodeMirror { font-size: 16px; }      /* CodeMirror types into the editor itself on a phone (contenteditable): its type is the one iOS reads */
+}
+
+/* the alarm list: on a phone the bell is not the right-most button (feedback, the avatar and the assistant follow it), so a
+   330 px list hung from its right edge ran off the left of the screen. There it hangs from the top bar and takes its width. */
+@media (max-width: 900px) {
+  #bell-wrap { position: static; }
+  #bell { position: relative; }      /* the unread count stays on the bell */
+  #bell-menu { left: max(10px, env(safe-area-inset-left)); right: max(10px, env(safe-area-inset-right)); top: calc(100% + 4px); width: auto;
+               max-height: min(70vh, 480px); overscroll-behavior: contain; }
+}
+
+/* a table wider than its card (tables.js marks it .ovf): the edge with more table beyond it fades, so it reads as one that scrolls,
+   and the first column (the name of the row) stays in sight while the rest moves under it. Not in a table whose first column
+   spans rows nor in one whose rows are named by a <th>: there .stick marks the cells that name the rows and the header above
+   them (a header that scrolled away would leave the next column's heading over the names). Not in the option chain, whose middle
+   column is its key, nor in a table marked .no-stick (a first column of checkboxes is not the name of the row). */
+.tbl-wrap.ovf-r { -webkit-mask-image: linear-gradient(to left, transparent, #000 28px); mask-image: linear-gradient(to left, transparent, #000 28px); }
+.tbl-wrap.ovf > table.tbl:not(.vp-chain):not(.no-stick):not(:has(td[rowspan], .stick)) tr > td:first-child:not([colspan]),
+.tbl-wrap.ovf > table.tbl:not(.vp-chain):not(.no-stick):not(:has(td[rowspan], .stick)) tr:first-child > th:first-child:not([colspan]),
+.tbl-wrap.ovf > table.tbl :is(td, th).stick { position: sticky; left: 0; z-index: 1; background: var(--panel); box-shadow: inset -1px 0 0 var(--line); }
+.tbl-wrap.ovf > table.tbl:not(.vp-chain):not(.no-stick):not(:has(td[rowspan], .stick)) tr:first-child > th:first-child:not([colspan]),
+.tbl-wrap.ovf > table.tbl tr:first-child > th.stick { z-index: 3; }      /* the corner stays above the headers that pass under it */
+.tbl-wrap.ovf.ovf-l > table.tbl:not(.vp-chain):not(.no-stick):not(:has(td[rowspan], .stick)) tr > td:first-child:not([colspan]),
+.tbl-wrap.ovf.ovf-l > table.tbl:not(.vp-chain):not(.no-stick):not(:has(td[rowspan], .stick)) tr:first-child > th:first-child:not([colspan]),
+.tbl-wrap.ovf.ovf-l > table.tbl :is(td, th).stick { box-shadow: inset -1px 0 0 var(--line), 6px 0 8px -4px rgba(0,0,0,.55); }      /* rows have moved under it */
+/* a long list on a phone shows its first rows and a button for the rest (tables.js) */
+.tbl-wrap tr.cap-x { display: none; }
+.tbl-more { margin-top: 10px; }
+@media (min-width: 641px) { .m-only { display: none !important; } }      /* a control only a phone needs (world.js: the market picker) */
+@media (max-width: 640px) {
+  /* a cell's text stays on one line: the numbers no longer squeeze the names into three or four lines and the table scrolls
+     instead. The few cells that hold a sentence or a long name say so (.wrap) and fold at a readable width. */
+  .tbl-wrap > table.tbl td { white-space: nowrap; }
+  .tbl-wrap > table.tbl:not(.vp-chain) :is(th, td) { padding-left: 6px; padding-right: 6px; }      /* a column more on the screen */
+  .tbl-wrap > table.tbl td.wrap { white-space: normal; min-width: 150px; }
+  .tbl-wrap > table.tbl td.wrap.sm { min-width: 96px; }
+  .tbl-wrap > table.tbl td.wrap.lg { min-width: 240px; }      /* a sentence: fewer, longer lines */
+  .tbl-wrap > table.tbl:not(.vp-chain) td .sharebar { min-width: 120px; }      /* a share bar keeps a length to compare by in a table that scrolls */      /* a short label (a broker, a measure) beside a few numbers */
+  .m-hide { display: none !important; }      /* a column the page can do without on a phone (a long company name beside its ticker, a fee) */
+  .mk-off { display: none !important; }      /* tables of three markets side by side show the chosen one (world.js) */
+}
+/* the long list stops being a box that scrolls inside the page (a swipe on it no longer scrolls the page): it runs its
+   full height. A short history pane with its own height (style="max-height") keeps it. The header no longer stays on
+   top there: a sticky cell cannot leave a box that scrolls sideways. tables.js cuts such lists short under the same
+   900 px: only the screen's width, not the page's (a desktop with the assistant open has a narrow page, and a list
+   there that lost its box with nothing to cut it ran 15 000 px). Keep the two in step. */
+@media (max-width: 900px) { .tbl-wrap.scroll:not([style*="max-height"]) { max-height: none; overflow-y: visible; } }
+
+/* a finger is wider than a pointer: what is tapped (chips, small links, the links in table rows) gets a larger hit area.
+   The visible size of the inline links stays: the padding is taken back by a negative margin. Status pills (span.pill) are not buttons. */
+@media (pointer: coarse) {
+  /* a little larger to the eye, and 4 px more on every side to the finger: 40 px, no overlap across the 8 px gap */
+  a.pill, button.pill, .lab-ex, .lab-tpl, #draw-list .pill { position: relative; min-height: 32px; padding: 5px 11px; }
+  a.pill::after, button.pill::after, .lab-ex::after, .lab-tpl::after, #draw-list .pill::after { content: ""; position: absolute; inset: -4px; }
+  /* the ✕ inside a pill (a drawing, a symbol chip) sits above the pill's larger hit area, or a tap on it would select the
+     drawing and never delete it; it gets its own larger area, taken back by a negative margin */
+  .pill-x { position: relative; z-index: 1; padding: 8px 8px 8px 6px; margin: -8px -8px -8px -2px; }
+  .chips { gap: 8px; }
+  .linkbtn, a.hint, :is(.note, .news .meta, .card-head) a:not(.btn):not(.pill) { display: inline-block; padding: 10px 4px; margin: -10px -4px; }
+  table.tbl td a:not(.btn):not(.pill) { display: inline-block; padding: 8px 0; margin: -8px 0; }
+  table.tbl td a.vp-go { padding: 8px 10px 8px 4px; margin: -8px -10px -8px -4px; }      /* VİOP's small ↗ to the stock page, beside the contract's own link */
+}

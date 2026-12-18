@@ -151,16 +151,17 @@
       </div>
       <div class="card" style="margin-top:16px" id="pp-follow"></div>
       <div class="card" style="margin-top:16px"><div class="card-head"><h2>Pozisyonlar</h2><span class="hint">son kapanış fiyatıyla</span></div>
-        ${a.positions.length ? `<div class="tbl-wrap"><table class="tbl"><tr><th>Sembol</th><th>Adet</th><th>Ort. maliyet</th><th>Fiyat</th><th>Gün</th><th>Değer</th><th>Ağırlık</th><th>K/Z</th><th></th></tr>
-          ${a.positions.map((p) => `<tr><td><a href="#/hisse/${esc(p.symbol)}"><b>${esc(p.symbol)}</b></a></td><td class="num">${qty(p.shares)}</td><td class="num">${px(p.avg_price)}</td>
-            <td class="num">${px(p.price)}</td><td>${p.day_change !== null ? chg(p.day_change, 1) : ''}</td><td class="num">${tl(p.value)}</td><td class="num">%${num(p.weight * 100, 0)}</td>
-            <td class="num ${dirCls(p.pnl)}">${tl(p.pnl)} <span class="small">(${pct(p.pnl_pct, 1)})</span></td>
+        ${a.positions.length ? `<div class="tbl-wrap"><table class="tbl"><tr><th>Sembol</th><th>K/Z</th><th>Değer</th><th>Gün</th><th>Fiyat</th><th>Adet</th><th>Ort. maliyet</th><th>Ağırlık</th><th></th></tr>
+          ${a.positions.map((p) => `<tr><td><a href="#/hisse/${esc(p.symbol)}"><b>${esc(p.symbol)}</b></a></td>
+            <td class="num ${dirCls(p.pnl)}">${tl(p.pnl)} <span class="small">(${pct(p.pnl_pct, 1)})</span></td><td class="num">${tl(p.value)}</td>
+            <td>${p.day_change !== null ? chg(p.day_change, 1) : ''}</td><td class="num">${px(p.price)}</td><td class="num">${qty(p.shares)}</td><td class="num">${px(p.avg_price)}</td>
+            <td class="num">%${num(p.weight * 100, 0)}</td>
             <td><button class="linkbtn pp-sellall" data-s="${esc(p.symbol)}">Tümünü sat</button></td></tr>`).join('')}</table></div>` : '<div class="empty">Henüz pozisyon yok. Sağdaki formdan ilk alımını yap ya da Strateji Laboratuvarı\'ndaki sinyalleri buraya uygula.</div>'}</div>
       <div class="card" style="margin-top:16px"><div class="card-head"><h2>İşlem geçmişi</h2>
         <div class="toolbar" style="margin:0;gap:6px"><button class="btn sm" id="pp-reset">Sıfırla</button><button class="btn sm" id="pp-del">Portföyü sil</button></div></div>
-        ${a.trades.length ? `<div class="tbl-wrap scroll" style="max-height:420px"><table class="tbl flat"><tr><th>Zaman</th><th>Sembol</th><th>Yön</th><th>Adet</th><th>Fiyat</th><th>Tutar</th><th>Komisyon</th><th>Fiyat kaynağı</th><th>Not</th></tr>
+        ${a.trades.length ? `<div class="tbl-wrap scroll" style="max-height:420px"><table class="tbl flat"><tr><th>Zaman</th><th>Sembol</th><th>Yön</th><th>Adet</th><th>Fiyat</th><th>Tutar</th><th class="m-hide">Komisyon</th><th class="m-hide">Fiyat kaynağı</th><th>Not</th></tr>
           ${a.trades.map((t) => `<tr><td>${fdate(t.traded_at, true)}</td><td><b>${esc(t.symbol)}</b></td><td><span class="pill ${t.side === 'buy' ? 'pos' : 'neg'}">${t.side === 'buy' ? 'AL' : 'SAT'}</span></td>
-            <td class="num">${qty(t.shares)}</td><td class="num">${px(t.price)}</td><td class="num">${tl(t.shares * t.price)}</td><td class="num">${num(t.fee)}</td><td class="muted small">${esc(t.price_source)}</td><td class="muted small${String(t.note || '').length > 28 ? ' wrap' : ''}">${esc(t.note || '')}</td></tr>`).join('')}</table></div>` : '<div class="empty">İşlem yok.</div>'}</div>`;
+            <td class="num">${qty(t.shares)}</td><td class="num">${px(t.price)}</td><td class="num">${tl(t.shares * t.price)}</td><td class="num m-hide">${num(t.fee)}</td><td class="muted small m-hide">${esc(t.price_source)}</td><td class="muted small${String(t.note || '').length > 28 ? ' wrap' : ''}">${esc(t.note || '')}</td></tr>`).join('')}</table></div>` : '<div class="empty">İşlem yok.</div>'}</div>`;
 
     renderFollow(a);
     const h = a.history;
