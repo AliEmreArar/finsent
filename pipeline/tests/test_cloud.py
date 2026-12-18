@@ -271,6 +271,11 @@ def test_every_warmed_address_is_one_the_app_keeps():
         assert re.fullmatch(r"/api/[A-Za-z0-9_./%?&=,+:-]{1,300}", address), address          # Cache::warmPath's own test
         assert any(rx.match(path) for rx in shared), f"{path} is not a shared route"
         assert not re.search(r"(^|&)q=", query) and "interval=15m" not in query and "interval=1h" not in query and "interval=4h" not in query
+    # the screener keeps the bare address and its presets only (Screener::kept): each preset is warmed, nothing else of it
+    php = (Path(__file__).resolve().parents[2] / "backend" / "src" / "Services" / "Screener.php").read_text(encoding="utf-8")
+    presets = re.findall(r"'([a-z0-9_=&.]+)'", php[php.index("public const PRESETS = ["):php.index("];", php.index("public const PRESETS = ["))])
+    assert len(presets) >= 6
+    assert sorted(a.partition("?")[2] for a in cloud.WARM if a.startswith("/api/screen")) == sorted(["", *presets])
 
 
 def test_a_warm_up_writes_its_key_as_a_hash_and_removes_it(monkeypatch):

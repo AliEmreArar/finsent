@@ -30,7 +30,7 @@ const MARKETS = {
   crypto: { name: 'Kripto', long: 'Kripto paralar', currency: 'USD', benchmark: 'BTCUSDT', benchName: 'Bitcoin', asset: 'Coin', search: 'Coin, hisse, altın ara… (BTC, ETH, altın)', pair: 'ETHUSDT/BTCUSDT' },
   us: { name: 'ABD', long: 'ABD hisseleri', currency: 'USD', benchmark: 'SPX', benchName: 'S&P 500', asset: 'Hisse', search: 'Hisse, coin, altın ara… (AAPL, NVDA, dolar)', pair: 'AAPL/MSFT' },
 };
-const BIST_ONLY = new Set(['bildirimler', 'sinyaller', 'model', 'takas', 'akd', 'fonlar', 'viop']);
+const BIST_ONLY = new Set(['bildirimler', 'sinyaller', 'model', 'takas', 'akd', 'fonlar', 'viop', 'tarayici']);
 let MARKET = (() => { try { const m = localStorage.getItem('finsent.market'); return MARKETS[m] ? m : 'bist'; } catch { return 'bist'; } })();
 // decimals a price needs: 2 from one upwards, four significant digits below (a coin can cost a millionth of a dollar)
 const pxDec = (p) => { const a = Math.abs(Number(p)); return !isFinite(a) || a === 0 || a >= 1 ? 2 : Math.min(12, 3 - Math.floor(Math.log10(a))); };
@@ -2286,7 +2286,8 @@ const SEARCH_PAGES = [
   { href: '#/takas', title: 'Takas', keys: 'takas saklama kimde' },
   { href: '#/akd', title: 'Aracı kurum dağılımı (AKD)', keys: 'akd araci kurum dagilimi kim aldi kim satti' },
   { href: '#/fonlar', title: 'Fonlar', keys: 'fon fonlar yatirim fonu tefas' },
-  { href: '#/tarama', title: 'Tarama', keys: 'tarama olcu olculer' },
+  { href: '#/tarayici', title: 'Hisse tarayıcı', keys: 'tarayici hisse tarayici tarama filtre screener fk f/k pd/dd rsi ucuz hisse' },
+  { href: '#/tarama', title: 'Tarama: üç piyasada ölçüler', keys: 'tarama olcu olculer' },
   { href: '#/strateji', title: 'Strateji laboratuvarı', keys: 'strateji stratejiler backtest geri test laboratuvar' },
   { href: '#/portfoy', title: 'Sanal portföy', keys: 'portfoy portfolyo sanal portfoy cuzdan' },
   { href: '#/analiz', title: 'Analiz', keys: 'analiz metin duygu' },
@@ -2495,9 +2496,11 @@ const ROUTES = { piyasa: pageMarket, hisse: pageStock, cift: (v, a) => pagePair(
   madenler: (v) => window.pageMetals(v),
   binance: (v) => window.pageBinance(v),
   profil: (v, a) => window.pageProfile(v, a),
-  tarama: (v) => window.pageScan(v) };
+  tarama: (v) => window.pageScan(v),
+  tarayici: (v) => window.pageScreener(v) };
 async function route() {
-  const [, name = 'piyasa', arg] = location.hash.split('/');
+  // a page's own settings may follow "?" (the screener's filters): they are the page's to read, not part of its name
+  const [, name = 'piyasa', arg] = location.hash.split('?')[0].split('/');
   const page = ROUTES[name] || pageMarket;
   if (BIST_ONLY.has(name) && MARKET !== 'bist') await setMarket('bist', false);     // these pages exist for Borsa İstanbul only
   $$('.sidebar nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === (ROUTES[name] ? (name === 'stratejiler' ? 'strateji' : name) : 'piyasa')));

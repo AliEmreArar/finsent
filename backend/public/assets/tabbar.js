@@ -11,7 +11,7 @@
   // The sheet's groups, in the order a phone shows them. A section missing here still shows, under the last group.
   const GROUPS = [
     { name: 'Piyasalar', routes: ['piyasa', 'hisse', 'cift', 'madenler', 'fonlar', 'viop'] },
-    { name: 'Analiz araçları', routes: ['bildirimler', 'sinyaller', 'model', 'takas', 'akd', 'tarama', 'analiz'] },
+    { name: 'Analiz araçları', routes: ['bildirimler', 'sinyaller', 'model', 'takas', 'akd', 'tarama', 'tarayici', 'analiz'] },
     { name: 'İşlem ve hesap', routes: ['strateji', 'portfoy', 'binance', 'profil', 'sistem'] },      // one row: Sistem alone would take a heading and a row
   ];
   // routes: the sections in the sidebar's order -> [{ name, routes }] without empty groups

@@ -328,6 +328,7 @@ Açık kalanlar (2026-12-14, §35):
   - `#/viop`, `#/viop/opsiyon`, `#/viop/{DAYANAK}`: VİOP, vadeli işlem ve opsiyon piyasası, gün sonu (§35; `assets/viop.js`, `window.pageViop`; hisse sayfasında `#vp-card`);
   - `#/madenler`: kıymetli madenler (altın, gümüş, platin, paladyum, dolar, euro; sarrafiye; §30c; `assets/metals.js`, `window.pageMetals`);
   - `#/akd`, `#/tarama`, `#/portfoy`: aracı kurum dağılımı (§26), üç piyasada tarama (§28), sanal portföy (§13);
+  - `#/tarayici`: hisse tarayıcı (BIST). `GET /api/screen` (`Services/Screener.php`) bütün hisseleri tek sorguda süzer; asistanın `screen_stocks`'u da aynısını kullanır. Filtreler adreste (`#/tarayici?max_pe=10`); sektör verisi yok, tür = mali tablo biçimi (banka/sigorta/şirket);
   - `#/strateji`, `#/strateji/{id}`, `#/strateji/t-{şablon}`: Strateji Laboratuvarı (§13);
   - `#/stratejiler`: kayıtlı stratejiler;
   - `#/analiz`: serbest metin analizi;

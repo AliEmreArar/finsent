@@ -2394,5 +2394,109 @@ check('patterns: the direction filter, and the record that decides which labels 
     eq($P::withRecord([['pattern' => 'hammer', 'direction' => 'bullish']], null), [['pattern' => 'hammer', 'direction' => 'bullish']]);
 });
 
+check('screener: a request\'s filters are checked (unknown names, words for numbers, values outside the lists are refused)', function () {
+    $S = \FinSent\Services\Screener::class;
+    eq($S::fromQuery(['max_pe' => '10', 'rsi_below' => '30.5', 'above_sma200' => '1', 'below_sma50' => 'false', 'kind' => 'bank',
+                      'sort' => 'pe', 'dir' => 'asc', 'min_price' => '', 'limit' => '50']),
+       ['max_pe' => 10.0, 'rsi_below' => 30.5, 'above_sma200' => true, 'below_sma50' => false, 'kind' => 'bank', 'sort' => 'pe', 'dir' => 'asc', 'limit' => 50]);
+    eq($S::fromQuery([]), []);
+    throwsHttp(fn() => $S::fromQuery(['foo' => '1']), 400);
+    throwsHttp(fn() => $S::fromQuery(['max_pe' => 'ucuz']), 400);
+    throwsHttp(fn() => $S::fromQuery(['max_pe' => 'INF']), 400);
+    // a number only as the page writes it: "10.000" is never read as ten (a Turkish reader means ten thousand), and
+    // one screen has one address ("10", not "10.0", "010", "1e1" or "10,0")
+    foreach (['10.000', '1.000,5', '30,5', '10.0', '010', '1e1', '-0', '0x1A', '.5', '5.'] as $bad) {
+        throwsHttp(fn() => $S::fromQuery(['min_mcap_mn' => $bad]), 400);
+    }
+    eq($S::fromQuery(['min_change_5d' => '-3', 'max_pb' => '0.75', 'min_mcap_mn' => '10000']), ['min_change_5d' => -3.0, 'max_pb' => 0.75, 'min_mcap_mn' => 10000.0]);
+    eq([$S::num(10.0), $S::num(2.5), $S::num(-0.125), $S::num(0.1 + 0.2), $S::num(-0.0), $S::num(20000000 / 1e6)], ['10', '2.5', '-0.125', '0.3', '0', '20']);
+    throwsHttp(fn() => $S::fromQuery(['max_pe' => ['1', '2']]), 400);
+    throwsHttp(fn() => $S::fromQuery(['above_sma200' => 'yes']), 400);
+    throwsHttp(fn() => $S::fromQuery(['kind' => 'tech']), 400);
+    throwsHttp(fn() => $S::fromQuery(['sort' => 'pe; DROP TABLE x']), 400);
+    throwsHttp(fn() => $S::fromQuery(['dir' => 'up']), 400);
+    throwsHttp(fn() => $S::fromQuery(['pattern' => "x' OR 1"]), 400);
+    throwsHttp(fn() => $S::fromQuery(['limit' => '-1']), 400);
+    // the assistant's JSON arguments, and back to the page's address in a fixed order
+    eq($S::fromArgs(['max_pe' => 10, 'above_sma200' => true, 'sort' => 'pe', 'x' => null]), ['max_pe' => 10.0, 'above_sma200' => true, 'sort' => 'pe']);
+    eq($S::query(['sort' => 'pe', 'max_pe' => 10.0, 'rsi_below' => 30.5, 'above_sma200' => true, 'below_sma50' => false, 'limit' => 5]),
+       'rsi_below=30.5&max_pe=10&above_sma200=1&sort=pe');
+    eq($S::fromArgs(['min_volume_ratio' => 1.234, 'max_pe' => 1e-9]), ['min_volume_ratio' => 1.234, 'max_pe' => 0.0]);   // floats as the page writes them
+    // the page's address carries every filter: a pattern too, so the assistant's link shows the list it named
+    eq($S::query($S::fromArgs(['pattern' => 'golden_cross'])), 'pattern=golden_cross');
+    $all = ['min_price' => 1.5, 'max_price' => 900, 'min_change_pct' => -2, 'max_change_pct' => 5, 'min_change_5d' => -3, 'max_change_5d' => 8,
+            'min_change_20d' => -10, 'max_change_20d' => 30, 'rsi_above' => 40, 'rsi_below' => 70, 'min_volume_mn' => 20, 'min_volume_ratio' => 1.25,
+            'min_rank_5d' => 50, 'min_rank_20d' => 60, 'max_pe' => 12, 'max_pb' => 2, 'min_mcap_mn' => 10000, 'max_mcap_mn' => 500000, 'min_roe' => 15,
+            'above_sma50' => true, 'below_sma200' => true, 'kind' => 'company', 'pattern' => 'golden_cross', 'sort' => 'pe', 'dir' => 'desc'];
+    $f = $S::fromArgs($all);
+    parse_str($S::query($f), $back);
+    eq($S::fromQuery($back), $f);                                               // every name fromArgs takes comes back (limit aside)
+    eq(count($f), count($all));
+    // only the bare screener and the presets are kept, in any order; a typed screen is computed each time
+    eq([$S::kept([]), $S::kept(['rsi_below' => '30']), $S::kept(['max_pe' => '10', 'min_volume_mn' => '10']), $S::kept(['rsi_below' => '31']),
+        $S::kept(['rsi_below' => '30', 'sort' => 'rsi']), $S::kept(['rsi_below' => ['30']])], [true, true, true, false, false, false]);
+    foreach ($S::PRESETS as $p) {
+        parse_str($p, $q);
+        eq($S::query($S::fromQuery($q)), $p, $p);                               // written the one way the page and the server write it
+    }
+});
+
+check('screener SQL: filters on named columns with bound numbers, P/E and P/B only for a profit and equity, empty values sorted last', function () {
+    $S = \FinSent\Services\Screener::class;
+    $days = array_map(fn($i) => date('Y-m-d', strtotime("2026-12-17 -$i day")), range(0, 25));
+    [$sql, $p] = $S::sql(['max_pe' => 10.0, 'rsi_below' => 30.0, 'above_sma50' => true, 'kind' => 'bank', 'sort' => 'pe'], $days, '2026-12-16', 701);
+    eq($p, [30.0, 10.0, 'bank']);                                              // in RANGES order, then the kind
+    foreach (['s.rsi < ?', 's.pe <= ?', 's.pct_vs_sma50 > 0', 's.kind = ?', 'ORDER BY s.pe IS NULL, s.pe ASC, s.symbol LIMIT 701',
+              'CASE WHEN fs.net_profit_ttm > 0 THEN', 'CASE WHEN fs.equity > 0 THEN', 'CASE WHEN fs.shares > 0 THEN m.close * fs.shares END',
+              "m5.trade_date = '2026-12-12'", "m20.trade_date = '2026-11-27'", "trade_date >= '2026-11-27' AND trade_date < '2026-12-17'",
+              "fc.as_of = '2026-12-16'", "m.trade_date = '2026-12-17'", 'm.volume_try > 0', 'LEFT JOIN financial_summary fs'] as $part) {
+        eq(str_contains($sql, $part), true, $part);
+    }
+    eq(substr_count($sql, '?'), count($p));
+    // a direction asked for, the symbol sort, a pattern, the limit's bounds, and a database without the financial tables
+    [$sql] = $S::sql(['sort' => 'volume', 'dir' => 'asc'], $days, null, 5);
+    eq(str_contains($sql, 'ORDER BY s.volume_mn_try IS NULL, s.volume_mn_try ASC, s.symbol LIMIT 5'), true);
+    eq(str_contains($sql, "fc.as_of = '1970-01-01'"), true);                  // no forecast day: the join finds nothing
+    [$sql, $p] = $S::sql(['sort' => 'symbol', 'pattern' => 'hammer'], ['2026-12-17'], null, 99999, false);
+    eq([str_contains($sql, 'ORDER BY s.symbol ASC LIMIT ' . ($S::MAX_LIMIT + 1)), str_contains($sql, 'pt.pattern = ?'), $p], [true, true, ['hammer']]);
+    eq([str_contains($sql, 'financial_summary'), str_contains($sql, "m5.trade_date = '1970-01-01'")], [false, true]);   // one day of history: no 5-day change
+    [$sql] = $S::sql([], ["2026-12-17' OR '1"], null, 10);
+    eq(str_contains($sql, "OR '1"), false);
+    eq($S::typed(['symbol' => 'A', 'kind' => null, 'fin_period' => '2026-09', 'close' => '1.50', 'pe' => null]),
+       ['symbol' => 'A', 'kind' => null, 'fin_period' => '2026-09', 'close' => 1.5, 'pe' => null]);
+});
+
+check('screener: the assistant opens the page with a screen, and the page\'s screen reaches the assistant checked', function () {
+    $r = \FinSent\Services\AgentPlans::page(['page' => 'tarayici', 'screen' => ['max_pe' => 10, 'rsi_below' => 30, 'sort' => 'pe'], 'market' => 'us']);
+    eq([$r['opened'], $r['_event']['market']], ['#/tarayici?rsi_below=30&max_pe=10&sort=pe', null]);       // a Borsa İstanbul page
+    eq(\FinSent\Services\AgentPlans::page(['page' => 'tarayici'])['opened'], '#/tarayici');
+    eq(str_starts_with(\FinSent\Services\AgentPlans::page(['page' => 'tarayici', 'screen' => ['bogus' => 1]])['error'] ?? '', 'screen: '), true);
+    $C = \FinSent\Controllers\AgentController::class;
+    $S = \FinSent\Services\Screener::class;
+    eq($C::screenContext(['page' => 'tarayici', 'screen' => 'max_pe=10&above_sma200=1']), ['screen' => ['max_pe' => 10.0, 'above_sma200' => true]]);
+    eq($C::screenContext(['page' => 'tarayici', 'screen' => 'max_pe=abc']), []);
+    eq($C::screenContext(['page' => 'tarayici', 'screen' => 'pattern=golden_cross']), ['screen' => ['pattern' => 'golden_cross']]);
+    eq(\FinSent\Services\AgentPlans::page(['page' => 'tarayici', 'screen' => ['pattern' => 'golden_cross', 'from_page' => true]])['opened'], '#/tarayici?pattern=golden_cross');
+    // "bu listede": the page's screen is run as it is (no volume floor, unranked stocks kept); the assistant's own gets the floor
+    $T = \FinSent\Services\AgentTools::class;
+    parse_str('rsi_below=30&sort=forecast_20d', $q);
+    eq($T::screenFilters(['rsi_below' => 30, 'sort' => 'forecast_20d', 'from_page' => true]), [$S::fromQuery($q), 15]);
+    eq($T::screenFilters(['rsi_below' => 30, 'sort' => 'forecast_20d', 'limit' => 99]),
+       [['rsi_below' => 30.0, 'sort' => 'forecast_20d', 'min_volume_mn' => 20.0, 'min_rank_20d' => 0.0], 40]);
+    eq($T::screenFilters(['min_volume_try' => 5e6])[0], ['min_volume_mn' => 5.0]);
+    throwsHttp(fn() => $T::screenFilters(['max_pe' => 'ucuz']), 400);
+    eq($C::screenContext(['page' => 'hisse', 'screen' => 'max_pe=10']), []);
+    eq($C::screenContext(['page' => 'tarayici']), []);
+    $tools = array_column(array_filter(\FinSent\Services\AgentTools::definitions(), fn($t) => isset($t['name'])), null, 'name');
+    $props = (array) $tools['screen_stocks']['parameters']['properties'];
+    foreach (['max_pe', 'max_pb', 'min_volume_ratio', 'min_change_20d', 'above_sma50', 'min_rank_20d', 'kind'] as $k) {
+        eq(isset($props[$k]), true, $k);
+    }
+    $page = (array) $tools['open_app_page']['parameters']['properties'];
+    eq(in_array('tarayici', $page['page']['enum'], true), true);
+    eq(in_array(['GET', '/api/screen'], array_map(fn($r) => [$r[0], $r[1]],
+        (fn() => $this->routes)->call(\FinSent\Routes::build())), true), true);
+});
+
 echo "\n$passed passed, $failed failed\n";
 exit($failed ? 1 : 0);

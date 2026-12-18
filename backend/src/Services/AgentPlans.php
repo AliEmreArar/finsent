@@ -35,8 +35,8 @@ final class AgentPlans
     public const TOOLS = ['propose_paper_portfolio', 'propose_paper_orders', 'propose_paper_change', 'propose_alerts'];
     public const RANK_BY = ['composite', 'model', 'momentum', 'low_volatility', 'liquidity', 'news'];
     public const PAGES = ['piyasa', 'hisse', 'cift', 'bildirimler', 'sinyaller', 'model', 'takas', 'akd', 'fonlar', 'viop', 'madenler', 'tarama',
-                          'strateji', 'stratejiler', 'portfoy', 'analiz'];
-    private const BIST_PAGES = ['bildirimler', 'sinyaller', 'model', 'takas', 'akd', 'fonlar', 'viop'];
+                          'tarayici', 'strateji', 'stratejiler', 'portfoy', 'analiz'];
+    private const BIST_PAGES = ['bildirimler', 'sinyaller', 'model', 'takas', 'akd', 'fonlar', 'viop', 'tarayici'];
     /** A symbol whose newest bar is this many days behind its market's newest day is not traded any more. */
     private const STALE_DAYS = 10;
     /** A rebalance leaves alone a position that is off its target by less than this share of the portfolio. */
@@ -1179,6 +1179,13 @@ final class AgentPlans
             } elseif (preg_match('/^[A-Za-z0-9]{1,12}$/', $s)) {
                 $hash .= '/' . ViopController::canonical(strtoupper($s));
             }
+        } elseif ($page === 'tarayici' && is_array($a['screen'] ?? null) && $a['screen']) {
+            try {                                                              // the screener with a screen: checked as the page's own request is
+                $q = Screener::query(Screener::fromArgs(array_diff_key($a['screen'], ['from_page' => 1])));   // screen_stocks' own flag is no filter
+            } catch (HttpError $e) {
+                return ['error' => 'screen: ' . $e->getMessage()];
+            }
+            $hash .= $q !== '' ? "?$q" : '';
         }
         if (in_array($page, self::BIST_PAGES, true)) {
             $market = null;                                                    // these pages switch to Borsa İstanbul themselves

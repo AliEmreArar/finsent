@@ -32,7 +32,7 @@
 
   const MARKET = { bist: 'Borsa İstanbul', crypto: 'Kripto', us: 'ABD hisseleri' };
   const KIND = { paper_create: 'Yeni sanal portföy', paper_orders: 'Sanal portföy emirleri', paper_manage: 'Sanal portföy', alerts: 'Alarmlar' };
-  const PAGES = ['piyasa', 'hisse', 'cift', 'bildirimler', 'sinyaller', 'model', 'takas', 'akd', 'fonlar', 'viop', 'madenler', 'tarama', 'strateji', 'stratejiler', 'portfoy', 'analiz'];
+  const PAGES = ['piyasa', 'hisse', 'cift', 'bildirimler', 'sinyaller', 'model', 'takas', 'akd', 'fonlar', 'viop', 'madenler', 'tarama', 'tarayici', 'strateji', 'stratejiler', 'portfoy', 'analiz'];
 
   /** A plan as the panel keeps it: the plan, where it stands, and what applying it gave. */
   function record(plan, session) {
@@ -157,11 +157,12 @@
     return `[Panel notu: ${t} planı kartta onay bekliyor; henüz uygulanmadı.]`;
   }
 
-  /** Where an open_app_page event may take the browser: a page of the app and nothing else. */
+  /** Where an open_app_page event may take the browser: a page of the app and nothing else. The screener alone takes
+   *  its filters after "?" (plain names, numbers and the few words of its lists; the page reads only the ones it knows). */
   function navTarget(ev) {
-    const m = /^#\/([a-z]+)((?:\/[A-Za-z0-9]{1,12}){0,2})$/.exec(String((ev && ev.hash) || ''));
-    if (!m || !PAGES.includes(m[1])) return null;
-    return { hash: `#/${m[1]}${m[2]}`, market: MARKET[ev.market] ? ev.market : null };
+    const m = /^#\/([a-z]+)((?:\/[A-Za-z0-9]{1,12}){0,2})(\?[a-z0-9_=&.-]{1,400})?$/.exec(String((ev && ev.hash) || ''));
+    if (!m || !PAGES.includes(m[1]) || (m[3] && m[1] !== 'tarayici')) return null;
+    return { hash: `#/${m[1]}${m[2]}${m[3] || ''}`, market: MARKET[ev.market] ? ev.market : null };
   }
 
   // ------------------------------------------------------------------ the card

@@ -51,6 +51,8 @@ test('after signing in the app opens on the page asked for, and nothing else', (
   assert.equal(G.nextUrl('#/hisse/THYAO'), '/#/hisse/THYAO');
   assert.equal(G.nextUrl('#/profil/sifre'), '/#/profil/sifre');
   assert.equal(G.nextUrl('#/hisse/%C4%B0SCTR'), '/#/hisse/%C4%B0SCTR');
+  assert.equal(G.nextUrl('#/tarayici?max_pe=10&rsi_below=30.5'), '/#/tarayici?max_pe=10&rsi_below=30.5');   // the screener's filters
+  assert.equal(G.nextUrl('#/tarayici?a=<b>'), '/');
   assert.equal(G.nextUrl('#x'), '/');
   assert.equal(G.nextUrl('#/a"><script>'), '/');
   assert.equal(G.nextUrl('#//evil.example'), '/#//evil.example');            // still on this site: "/#//…" is a hash
