@@ -1264,6 +1264,7 @@ details.vp-more[open] > summary::before { content: "▾ "; }
 .st-quote { text-align: right; }
 .st-actions { display: flex; align-items: center; gap: 6px; }        /* the stock's own buttons (watchlist, alert) */
 .st-actions:empty { display: none; }
+.st-actions .st-alarm { white-space: nowrap; }      /* a narrow head (a phone, a long price) moves the buttons under the name, never breaks the label */
 .st-body { display: flex; flex-direction: column; }
 .st-body > * { min-width: 0; }
 .st-sum { margin-top: 16px; }
