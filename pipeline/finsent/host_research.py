@@ -6,7 +6,7 @@ so this host does them itself.
     finsent host research            # nightly(): after the day's bars are stored (daily-bist)
     finsent host gold                # gold(): after metals' and currencies' bars (daily-instrument)
     finsent host research-weekly     # weekly(): Saturday, when no market of ours but crypto trades
-    finsent forecast-now | forecast-train | gold-now | model-basket | kap-topics    # the pieces, by hand
+    finsent forecast-now | forecast-train | gold-now | model-basket | kap-topics | pattern-track    # the pieces, by hand
 
 research         The newest finished session in the local price stores that the serving database
                  has no forecasts of: the direction forecast with ranges for every stock (the
@@ -18,8 +18,9 @@ gold             The newest stored day of gold (XAUUSD in the serving table) tha
                  asked of the source), the walk-forward study when it is a week behind, the ranges
                  of ounce and gram gold and silver.
 research-weekly  The direction models trained again on the week's data (the evening forecasts use
-                 them from Monday), the stock range study, the KAP topic study. Each is skipped
-                 when it already reaches the newest session, or is younger than six days.
+                 them from Monday), the stock range study, the KAP topic study, the technical
+                 signals' track record. Each is skipped when it already reaches the newest
+                 session, or is younger than six days.
 
 Every write is additive: REPLACE or upsert by primary key in one transaction opened after the
 computing, so a run that fails leaves the serving rows as they were. None of the jobs leaves a
@@ -302,6 +303,16 @@ def _topics(settings: Settings, force: bool = False) -> dict:
     return {"wrote": True, **kap_topics.run(settings)}
 
 
+def _pattern_track(settings: Settings, force: bool = False) -> dict:
+    from . import pattern_track
+
+    with mysql_sink.connect(settings) as conn:
+        had = pattern_track.stored(conn)
+    if had and not force and had["age_hours"] < TOPICS_FRESH_HOURS:
+        return {"skipped": f"the record is {had['age_hours'] // 24} days old"}
+    return {"wrote": True, **pattern_track.run(settings, force=force)}
+
+
 def weekly(settings: Settings, now: datetime, force: bool = False) -> dict:
     """The job ``research-weekly``: each part on its own, a failed one does not stop the next."""
     day = newest_session(settings, now.date())
@@ -312,6 +323,7 @@ def weekly(settings: Settings, now: datetime, force: bool = False) -> dict:
     host._step(out, "ranges", _ranges, settings, day, force)
     host._step(out, "gold_study", _weekly_gold, settings, now, force)
     topics = host._step(out, "kap_topics", _topics, settings, force)
-    if topics.get("wrote"):                    # /api/kap-topics is a kept answer; the models and the study files show with the next forecast
+    track = host._step(out, "pattern_track", _pattern_track, settings, force)
+    if topics.get("wrote") or track.get("wrote"):    # /api/kap-topics and /api/patterns are kept answers; the models and the study files show with the next forecast
         host._step(out, "pending", lambda: {"version_owed": bool(host.mark_pending(settings, "research-weekly"))})
     return out

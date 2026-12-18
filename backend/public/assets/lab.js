@@ -914,17 +914,18 @@
     chart('lab-eq', {
       type: 'line',
       data: { labels: pick(r.dates), datasets: ds.map((d) => ({ ...d, data: pick(d.data) })) },
-      options: { maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false },
+      options: { maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false }, onResize: fitDates(8),
         plugins: { legend: { display: false }, tooltip: { ...tooltip, displayColors: true, callbacks: { title: (it) => fdt(it[0].label), label: (c) => ` ${c.dataset.label}: ${fmtMoney(c.parsed.y)}` } } },
-        scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 8, maxRotation: 0, callback(v) { return tick(this.getLabelForValue(v)); } } },
-          y: { type: scale === 'log' ? 'logarithmic' : 'linear', position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, ticks: { maxTicksLimit: 6, callback: (v) => fmtMoney(v) } } } },
+        scales: { x: { grid: { display: false }, ticks: dateTicks('lab-eq', 8, { callback(v) { return tick(this.getLabelForValue(v)); } }) },
+          y: { type: scale === 'log' ? 'logarithmic' : 'linear', position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, ...(scale === 'log' ? { afterBuildTicks: thinLogTicks } : {}),
+            ticks: { maxTicksLimit: 6, callback: (v) => fmtMoney(v) } } } },
     });
     chart('lab-dd', {
       type: 'line',
       data: { labels: pick(r.dates), datasets: [{ data: pick(r.drawdown).map((x) => x * 100), borderColor: css('--down'), borderWidth: 1.2, pointRadius: 0, fill: true, backgroundColor: 'rgba(194,65,59,.18)', tension: 0 }] },
       options: { maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false },
         plugins: { legend: { display: false }, tooltip: { ...tooltip, callbacks: { title: (it) => fdt(it[0].label), label: (c) => `%${num(c.parsed.y, 1)}` } } },
-        scales: { x: { display: false }, y: { position: 'right', max: 0, grid: { color: 'rgba(255,255,255,.04)' }, ticks: { maxTicksLimit: 3, callback: (v) => `%${v}` } } } },
+        scales: { x: { display: false }, y: { position: 'right', max: 0, grid: { color: 'rgba(255,255,255,.04)' }, ticks: { maxTicksLimit: 3, callback: tickPctTr } } } },
     });
   }
 
@@ -1002,7 +1003,7 @@
     chart('lab-years', {
       type: 'bar', data: { labels: years, datasets: sets },
       options: { maintainAspectRatio: false, animation: false, plugins: { legend: { display: true, labels: { boxWidth: 10, boxHeight: 10 } }, tooltip: { ...tooltip, displayColors: true, callbacks: { label: (c) => ` ${c.dataset.label}: %${num(c.parsed.y, 1)}` } } },
-        scales: { x: { grid: { display: false } }, y: { position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, ticks: { callback: (v) => `%${v}` } } } },
+        scales: { x: { grid: { display: false } }, y: { position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, ticks: { callback: tickPctTr } } } },
     });
   }
   function yearlyOf(dates, eq) {
@@ -1186,10 +1187,10 @@
     chart('roll-chart', { type: 'line', data: { labels: pick.map((x) => x.end), datasets: [
       { label: 'Strateji', data: pick.map((x) => x.strategy * 100), borderColor: C.strat, borderWidth: 1.8, pointRadius: 0, tension: 0, fill: false },
       { label: 'Al-tut', data: pick.map((x) => x.reference * 100), borderColor: C.bh, borderWidth: 1.2, borderDash: [4, 3], pointRadius: 0, tension: 0, fill: false }] },
-      options: { maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false },
+      options: { maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false }, onResize: fitDates(8),
         plugins: { legend: { display: true, labels: { boxWidth: 10, boxHeight: 2 } }, tooltip: { ...tooltip, displayColors: true, callbacks: { title: (it) => `${fdt(pick[it[0].dataIndex].start)} → ${fdt(it[0].label)}`, label: (c) => ` ${c.dataset.label}: %${num(c.parsed.y, 1)}` } } },
-        scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 8, maxRotation: 0, callback(v) { return String(this.getLabelForValue(v)).slice(0, 7); } } },
-          y: { position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, ticks: { callback: (v) => `%${v}` } } } } });
+        scales: { x: { grid: { display: false }, ticks: dateTicks('roll-chart', 8, { callback(v) { return String(this.getLabelForValue(v)).slice(0, 7); } }) },
+          y: { position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, ticks: { callback: tickPctTr } } } } });
   }
 
   async function tabMonteCarlo(r, box) {
@@ -1213,7 +1214,7 @@
     const C = COLORS();
     chart('mc-paths', { type: 'line', data: { labels: mc.paths[0].map((_, i) => i), datasets: mc.paths.map((p, i) => ({ data: p.map((x) => (x - 1) * 100), borderColor: i === 0 ? C.strat : 'rgba(163,162,157,.18)', borderWidth: i === 0 ? 1.6 : 1, pointRadius: 0, tension: 0 })) },
       options: { maintainAspectRatio: false, animation: false, events: [], plugins: { legend: { display: false }, tooltip: { enabled: false } },
-        scales: { x: { display: false }, y: { position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, ticks: { callback: (v) => `%${v}` } } } } });
+        scales: { x: { display: false }, y: { position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, ticks: { callback: tickPctTr } } } } });
     const lo = Math.min(...mc.finals), hi = Math.max(...mc.finals), bins = 30, w = (hi - lo) / bins || 1;
     const counts = new Array(bins).fill(0);
     mc.finals.forEach((x) => counts[Math.min(bins - 1, Math.floor((x - lo) / w))]++);
@@ -1221,7 +1222,7 @@
     const ai = Math.min(bins - 1, Math.max(0, Math.floor((actual - lo) / w)));
     chart('mc-hist', { type: 'bar', data: { labels: labels.map((x) => `%${num(x * 100, 0)}`), datasets: [{ data: counts, backgroundColor: labels.map((x, i) => (i === ai ? C.strat : x < 0 ? 'rgba(194,65,59,.55)' : 'rgba(53,173,110,.45)')), borderRadius: 2, barPercentage: 1, categoryPercentage: 0.95 }] },
       options: { maintainAspectRatio: false, animation: false, plugins: { legend: { display: false }, tooltip: { ...tooltip, callbacks: { label: (c) => `${c.parsed.y} senaryo` } } },
-        scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 7, maxRotation: 0 } }, y: { display: false } } } });
+        scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 7, maxRotation: 0, autoSkipPadding: 12 } }, y: { display: false } } } });
   }
 
   function tabLog(r, box) {
@@ -1404,9 +1405,9 @@
       let last = null; const base = ref.benchmark.equity[0];
       ds.push({ label: 'BIST 100', data: dates.map((d) => { if (bmap.has(d)) last = bmap.get(d); return last === null ? null : (last / base) * 100; }), borderColor: '#5a5955', borderWidth: 1.2, borderDash: [4, 3], pointRadius: 0, fill: false, tension: 0, spanGaps: true }); }
     chart('sl-chart', { type: 'line', data: { labels: dates, datasets: ds },
-      options: { maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false },
+      options: { maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false }, onResize: fitDates(8),
         plugins: { legend: { display: false }, tooltip: { ...tooltip, displayColors: true, callbacks: { title: (it) => fdate(it[0].label), label: (c) => ` ${c.dataset.label}: ${num(c.parsed.y, 1)}` } } },
-        scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 8, maxRotation: 0, callback(v) { return String(this.getLabelForValue(v)).slice(0, 7); } } },
-          y: { type: 'logarithmic', position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, ticks: { maxTicksLimit: 6, callback: (x) => num(x, 0) } } } } });
+        scales: { x: { grid: { display: false }, ticks: dateTicks('sl-chart', 8, { callback(v) { return String(this.getLabelForValue(v)).slice(0, 7); } }) },
+          y: { type: 'logarithmic', position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, afterBuildTicks: thinLogTicks, ticks: { callback: (x) => num(x, 0) } } } } });
   }
 })();

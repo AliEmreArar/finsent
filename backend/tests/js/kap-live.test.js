@@ -65,6 +65,14 @@ test('filters decide as the list address would', () => {
     [true, false, false, false]);
 });
 
+test('words match as the server LIKE does: case, circumflexes and Turkish letters do not count', () => {
+  // utf8mb4_general_ci: 'kar payi' finds 'Kâr Payı' on the server, so a row arriving later must be kept by it too
+  const d = row(1, '2026-12-04 18:00:00', { subject: 'Kâr Payı Dağıtım İşlemlerine İlişkin Bildirim', summary: '', rationale: '' });
+  assert.deepEqual(['kar payi', 'KAR PAYI', 'kâr payı', 'islemlerine', 'ISLEMLERINE', 'dagitim', 'ILISKIN'].map((q) => K.fits(d, { q })), [true, true, true, true, true, true, true]);
+  assert.deepEqual(['kar payi dagitimi', 'temettu'].map((q) => K.fits(d, { q })), [false, false]);
+  assert.equal(K.fits({ ...d, subject: 'Şirket Genel Kurulu' }, { q: 'sirket genel' }), true);
+});
+
 test('the next question asks from twenty minutes before the newest disclosure the server named', () => {
   assert.equal(K.since('2026-12-04 18:51:39'), '2026-12-04 18:31:39');
   assert.equal(K.since('2026-12-05 00:05:00'), '2026-12-04 23:45:00');  // over midnight

@@ -72,6 +72,7 @@ final class AnalysisController
         $patterns = Db::all('SELECT trade_date, pattern, direction, ROUND(strength, 2) AS strength FROM patterns
                               WHERE symbol = ? AND trade_date > DATE_SUB(?, INTERVAL 30 DAY)
                               ORDER BY trade_date DESC LIMIT 25', [$symbol, $asOf]);
+        $patterns = PatternController::withRecord($patterns, PatternController::track());
         $disclosures = Db::all('SELECT DATE(d.published_at) AS day, d.subject, s.label, ROUND(s.score, 2) AS score,
                                        s.event_type, s.key_points
                                   FROM disclosures d ' . \FinSent\Sentiment::join('d', true) . '
@@ -176,7 +177,13 @@ final class AnalysisController
     {
         $bull = $bear = 0.0;
         $signals = [];
+        $measured = false;
         foreach ($ctx['patterns_last_30d'] as $p) {
+            // a pattern whose past signals did no better than the average stock adds nothing to the reading
+            $measured = $measured || array_key_exists('record', $p);
+            if (array_key_exists('record', $p) && ($p['record']['verdict'] ?? null) !== 'agrees') {
+                continue;
+            }
             if ($p['direction'] === 'bullish') {
                 $bull += (float) $p['strength'];
             } elseif ($p['direction'] === 'bearish') {
@@ -193,7 +200,7 @@ final class AnalysisController
             $rsi = $price['rsi_14'];
             $signals[] = $rsi > 70 ? "RSI $rsi: aşırı alım bölgesi." : ($rsi < 30 ? "RSI $rsi: aşırı satım bölgesi." : "RSI $rsi: nötr bölge.");
         }
-        $signals[] = sprintf('Son 30 günde formasyon skoru: yükseliş %.2f / düşüş %.2f.', $bull, $bear);
+        $signals[] = sprintf('Son 30 günde formasyon skoru%s: yükseliş %.2f / düşüş %.2f.', $measured ? ' (yalnızca geçmişte yönünü tutanlar)' : '', $bull, $bear);
         $signals[] = sprintf('Son 60 günde %d KAP bildirimi, toplam duygu skoru %.2f.', count($ctx['disclosures_last_60d']), $sent);
         $tech = $bull - $bear;
         $bias = ($tech > 0.5 && $sent >= 0) || ($sent > 0.5 && $tech >= 0) ? 'bullish'

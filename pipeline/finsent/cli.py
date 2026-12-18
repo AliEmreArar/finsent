@@ -142,6 +142,10 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("jarvis-push", help="upload a compact snapshot to the Jarvis assistant (JARVIS_URL/JARVIS_TOKEN)")
     kt = sub.add_parser("kap-topics", help="KAP event-type study (reaction and 20-day drift by topic) -> research_results; prices from the local stores, Borsa İstanbul only")
     kt.add_argument("--force", action="store_true", help="write the study also when it has far fewer events than the stored one (refused by default)")
+    pt = sub.add_parser("pattern-track", help="what each technical signal did over the next 5 and 20 sessions against the average stock "
+                                              "-> research_results 'pattern_track' (#/sinyaller keeps an arrow only where this backs it)")
+    pt.add_argument("--force", action="store_true", help="write the record also when it has far fewer signals than the stored one (refused by default)")
+    pt.add_argument("--dry-run", action="store_true", help="compute and print the rows; write nothing")
     fn = sub.add_parser("forecast-now", help="the direction forecast with price ranges for the newest stored session -> forecasts (the saved models; "
                                              "trained first when there are none); a day that has its forecasts is left alone")
     fn.add_argument("--day", type=_d, help="another session than the newest in the local price stores")
@@ -585,6 +589,10 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "kap-topics":
         from .kap_topics import run as kap_topics_run
         print(json.dumps(kap_topics_run(settings, force=args.force), indent=2, default=str))
+        return
+    if args.cmd == "pattern-track":
+        from .pattern_track import run as pattern_track_run
+        print(json.dumps(pattern_track_run(settings, force=args.force, dry_run=args.dry_run), indent=2, default=str))
         return
     if args.cmd in ("forecast-now", "forecast-train", "gold-now", "research-now"):
         from . import host_research

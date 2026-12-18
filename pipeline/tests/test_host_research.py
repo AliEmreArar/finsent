@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from finsent import alpha, forecast, forecast3, gold_forecast as gf, host, host_research as hr, kap_topics as kt, model_files, mysql_sink
+from finsent import alpha, forecast, forecast3, gold_forecast as gf, host, host_research as hr, kap_topics as kt, model_files, mysql_sink, pattern_track as ptk
 from finsent.config import get_settings
 
 DAY = date(2026, 12, 4)                    # a Friday
@@ -341,6 +341,8 @@ def test_the_weekly_parts_are_independent_and_skip_what_is_done(monkeypatch, tmp
     monkeypatch.setattr(hr, "_weekly_gold", lambda s, now, force=False: {"skipped": "the gold job keeps it (reaches 2026-12-04)"})
     monkeypatch.setattr(kt, "stored", lambda conn: {"n_events": 85_041, "prices": None, "age_hours": 5})      # young, but made from every market's rows
     monkeypatch.setattr(kt, "run", lambda s: ran.append("topics") or {"rows": 87, "events": 85_041, "period": ["2021-01-04", "2026-12-04"]})
+    monkeypatch.setattr(ptk, "stored", lambda conn: None)                                                  # never computed
+    monkeypatch.setattr(ptk, "run", lambda s, force=False: ran.append("track") or {"signals": 68_795, "patterns": 15})
     monkeypatch.setattr(host, "mark_pending", lambda where, reason: ran.append(("pending", reason)) or "k")
 
     @contextmanager
@@ -350,15 +352,16 @@ def test_the_weekly_parts_are_independent_and_skip_what_is_done(monkeypatch, tmp
     monkeypatch.setattr(mysql_sink, "connect", connect)
     out = hr.weekly(None, datetime(2026, 12, 5, 4, 30))
     assert out["ok"] is False and "MemoryError" in out["models"]["error"]                # the training failed ...
-    assert ran == ["ranges", "topics", ("pending", "research-weekly")]                   # ... and the rest was done
+    assert ran == ["ranges", "topics", "track", ("pending", "research-weekly")]          # ... and the rest was done
     assert out["kap_topics"]["rows"] == 87 and out["gold_study"]["skipped"]
     # a second run the same week: nothing left to do
     ran.clear()
     model_files.write_json(tmp_path / "forecast_v3.json", {"evidence_as_of": "2026-12-04"})
     model_files.write_json(forecast.range_study_path(None), {"as_of": "2026-12-04", "1": {"coverage_90": 0.89}})
     monkeypatch.setattr(kt, "stored", lambda conn: {"n_events": 85_041, "prices": "bist", "age_hours": 5})
+    monkeypatch.setattr(ptk, "stored", lambda conn: {"n_signals": 68_795, "age_hours": 5})
     out = hr.weekly(None, datetime(2026, 12, 5, 4, 30))
-    assert out["ok"] and ran == [] and all("skipped" in out[k] for k in ("models", "ranges", "gold_study", "kap_topics")) and "pending" not in out
+    assert out["ok"] and ran == [] and all("skipped" in out[k] for k in ("models", "ranges", "gold_study", "kap_topics", "pattern_track")) and "pending" not in out
 
 
 def test_the_dispatcher_knows_the_three_jobs():

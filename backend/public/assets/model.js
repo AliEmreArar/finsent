@@ -14,6 +14,24 @@
   const KIND = { foreign: 'Yabancı saklama', fund: 'Fon', bank: 'Banka', broker: 'Aracı kurum', other: 'Diğer' };
   const quint = (r) => (r >= 0.8 ? ['en iyi beşte bir', 'pos'] : r >= 0.6 ? ['üst orta', ''] : r > 0.4 ? ['orta', ''] : r > 0.2 ? ['alt orta', ''] : ['en zayıf beşte bir', 'neg']);
   const C = () => ({ model: css('--accent'), universe: '#d8d6cf', index: '#8a8984' });
+  // The record nobody could have fitted (alpha.live_record): the basket in force from the close it was taken at, and
+  // every basket since the first was published, against the universe and BIST 100 over the same sessions. The page
+  // leans on a backtest; this is the number that builds or breaks trust in it, so it stands above the table.
+  function liveRecord(L) {
+    if (!L || !L.chained) return '';
+    const cur = L.current || L.chained, ch = L.chained, one = !L.current || ch.periods <= 1;
+    const stat = (label, v, d) => `<div class="stat"><div class="l">${label}</div><div class="v num ${dirCls(v)}">${pct(v, 1)}</div><div class="d">${d}</div></div>`;
+    // the gap of two returns, in points: '1,8%' would read as 1,8 per cent of the universe's result
+    const gap = cur.basket !== null && cur.universe !== null ? cur.basket - cur.universe : null;
+    return `<div class="stats" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:12px">
+        ${stat(L.current ? 'Bu sepet' : `Yayından beri (${num(ch.periods, 0)} sepet)`, cur.basket, `${fdate(cur.from)} kapanışından beri · ${num(cur.sessions, 0)} işlem günü`)}
+        ${stat(`Evren (eşit ağırlık)`, cur.universe, gap === null ? 'aynı günler' : `sepet ${num(Math.abs(gap) * 100, 1)} puan ${gap >= 0 ? 'önde' : 'geride'}`)}
+        ${stat('BIST 100', cur.index, 'aynı günler')}</div>
+      ${one ? '' : `<p class="note" style="margin:0 0 10px">Yayından beri (${fdate(ch.from)}, ${num(ch.periods, 0)} sepet, zincirleme): sepet
+        <b class="${dirCls(ch.basket)}">${pct(ch.basket, 1)}</b> · evren ${pct(ch.universe, 1)} · BIST 100 ${pct(ch.index, 1)}</p>`}
+      <p class="note" style="margin:0 0 12px">Bu, sepet yayımlandıktan sonraki sonuçtur; yukarıdaki geçmiş sınamasından ayrıdır. Sepet, seçildiği günün ertesindeki
+        kapanışta alınmış sayılır; maliyet ve tavan/taban kilitleri dahildir. Birkaç haftalık sonuç tek başına bir şey kanıtlamaz.</p>`;
+  }
   // Fund-share bands of the custody study (scripts/takas_overlay_lab.py), lowest first
   const BANDS = ['yok', '%0–1', '%1–3', '%3–7', '%7–15', '%15–30', "%30'un üzeri"];
   const PENSION_BANDS = ['yok', '%0–0,5', '%0,5–2', '%2–5', "%5'in üzeri"];
@@ -30,15 +48,18 @@
     v.innerHTML = `<div class="page-head"><div><h1>Model sepeti</h1>
       <div class="sub">En çok işlem gören hisseler arasında, önümüzdeki bir ayda evrenin önünde kalması en olası olanlar · geçmiş sınamasıyla birlikte</div></div></div>
       <div id="mb">${skel(420)}</div>`;
+    // the answer can come after the user has moved on: then the header and the chart are another page's
+    const page = Live.page;
     let d;
-    try { d = await api('/model-basket'); } catch (e) { $('#mb').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    try { d = await api('/model-basket'); } catch (e) { if (page === Live.page) $('#mb').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    if (page !== Live.page) return;
     const b = d.backtest, r = d.rules, s = d.signal, c1 = r.cost_bps_per_side[0], c2 = r.cost_bps_per_side[1];
     $('#asof').textContent = `Son işlem günü: ${fdate(d.as_of)}`;
     const yearRows = b.by_year.map((y) => `<tr><td>${y.year}</td><td class="num ${dirCls(y.strategy)}">${pct(y.strategy, 0)}</td>
       <td class="num ${dirCls(y.bench)}">${pct(y.bench, 0)}</td><td class="num ${dirCls(y.excess)}" style="white-space:nowrap"><b>${arrow(y.excess)} ${pct(Math.abs(y.excess), 1, false)}</b></td></tr>`).join('');
     const qMax = Math.max(...b.quintiles.map((x) => Math.abs(x))) || 1;
     const table = (rows, sinceCol) => `<div class="tbl-wrap"><table class="tbl"><tr><th>Hisse</th><th>Şirket</th><th title="Sepetin seçildiği gün, evrendeki sırası (100 = en iyi)">Skor sırası</th>
-      <th title="Son kapanışa göre sırası">Bugün</th>${sinceCol ? '<th>Sinyalden beri</th>' : '<th>Son 20 gün</th>'}<th title="Evren içinde oynaklık sırası (düşük = sakin)">Oynaklık</th>
+      <th title="Son kapanışa göre sırası">Bugün</th>${sinceCol ? '<th title="Sinyal günündeki kapanıştan beri (sepet bir sonraki günün kapanışında alınır)">Sinyalden beri</th>' : '<th>Son 20 gün</th>'}<th title="Evren içinde oynaklık sırası (düşük = sakin)">Oynaklık</th>
       <th title="52 haftalık zirveye yakınlık sırası">Zirveye yakınlık</th><th title="Takasta emeklilik ve yatırım fonlarının payı. Bilgi amaçlıdır; sepetin seçiminde kullanılmaz">Fon payı</th><th>Günlük işlem</th></tr>
       ${rows.map((x) => `<tr><td>${symLink(x.symbol)}</td><td class="muted small">${esc(cleanTitle(x.title || '').slice(0, 34))}</td>
         <td class="num">${num(x.score_pct * 100, 0)}</td><td class="num">${x.score_pct_today === null ? '–' : num(x.score_pct_today * 100, 0)}</td>
@@ -93,6 +114,7 @@
         ${d.entered.length || d.left.length ? `<div class="chips" style="margin-bottom:12px">
           ${d.entered.map((x) => `<a class="pill pos" href="#/hisse/${esc(x)}" title="Sepete girdi">+ ${esc(x)}</a>`).join('')}
           ${d.left.map((x) => `<a class="pill" href="#/hisse/${esc(x)}" title="Sepetten çıktı">− ${esc(x)}</a>`).join('')}</div>` : ''}
+        ${liveRecord(d.live)}
         ${table(d.basket, true)}
         <div class="toolbar" style="margin:14px 0 0;align-items:center" id="mb-follow"></div>
         <p class="note" style="margin:10px 0 0">${esc(d.disclaimer)}</p>
@@ -111,11 +133,11 @@
     chart('mb-chart', {
       type: 'line',
       data: { labels: b.curve.dates, datasets: sets.map(([label, data, c, w, dash]) => ({ label, data: data.map((x) => x * 100), borderColor: c, borderWidth: w, borderDash: dash, pointRadius: 0, pointHoverRadius: 3, fill: false, tension: 0 })) },
-      options: { maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false },
+      options: { maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false }, onResize: fitDates(8),
         plugins: { legend: { display: false }, tooltip: { ...tooltip, displayColors: true, boxWidth: 8, boxHeight: 2,
           callbacks: { title: (it) => fdate(it[0].label), label: (c) => ` ${c.dataset.label}: ${num(c.parsed.y, 0)}` } } },
-        scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 8, maxRotation: 0, callback(v) { return String(this.getLabelForValue(v)).slice(0, 4); } } },
-          y: { type: 'logarithmic', position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, ticks: { maxTicksLimit: 6, callback: (x) => num(x, 0) } } } },
+        scales: { x: { grid: { display: false }, ticks: dateTicks('mb-chart', 8, { callback(v) { return String(this.getLabelForValue(v)).slice(0, 4); } }) },
+          y: { type: 'logarithmic', position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, afterBuildTicks: thinLogTicks, ticks: { callback: (x) => num(x, 0) } } } },
     });
     renderFollowers(d);
   };
@@ -253,9 +275,11 @@
   // ------------------------------------------------------------------ page: takas (market-wide and one holder)
   window.pageTakas = async function pageTakas(v, arg) {
     if (arg === 'kurum') return pageBroker(v, decodeURIComponent(location.hash.split('/')[3] || ''));
-    v.innerHTML = `<div class="page-head"><div><h1>Takas</h1><div class="sub">Hisseler hangi kurumlarda duruyor; kim topluyor, kim azaltıyor</div></div></div><div id="tkp">${skel(420)}</div>`;
+    v.innerHTML = `<div class="page-head"><div><h1>Takas</h1><div class="sub">Hisseler hangi kurumlarda duruyor; kim topluyor, kim azaltıyor<span id="tk-day"></span></div></div></div><div id="tkp">${skel(420)}</div>`;
+    const page = Live.page;
     let d;
-    try { d = await api('/takas'); } catch (e) { $('#tkp').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    try { d = await api('/takas'); } catch (e) { if (page === Live.page) $('#tkp').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    if (page !== Live.page) return;
     if (!d.ready) { $('#tkp').innerHTML = '<div class="empty">Takas verisi henüz yüklenmedi. Akşamki veri akışı çalışınca dolacak.</div>'; return; }
     // `sign`: a list of risers holds rises only and a list of fallers falls only (with few symbols loaded the answer's
     // "bottom five" can be the same rising stock as its "top five")
@@ -266,6 +290,9 @@
       <span style="width:84px;text-align:right">${delta(Number(x[key]), d2)}</span></a>`).join('')}</div>` : `<div class="empty">${none}</div>`;
     };
     const brokers = d.brokers.slice(0, 40);
+    // custody is published a session after trading: the date every list below is of, where it is read before them
+    $('#tk-day').textContent = ` · ${fdate(d.as_of)} takası`;
+    $('#asof').textContent = `Takas: ${fdate(d.as_of)}`;
     $('#tkp').innerHTML = `
       <div class="grid g-4">
         <div class="card reveal"><div class="card-head"><h2>Yabancı saklama payı en çok artanlar</h2><span class="hint">1 ayda, puan</span></div>${rows(d.foreign_up, 'foreign_m1', 1, 'Bu dönemde payı artan yok')}</div>
@@ -285,9 +312,13 @@
   };
 
   async function renderTakasStudy() {
-    const box = $('#tk-study');
+    const page = Live.page;
     let st;
-    try { st = await api('/takas-study'); } catch { box.remove(); return; }
+    try { st = await api('/takas-study'); } catch { st = null; }
+    // the card is gone once the user has moved on
+    const box = page === Live.page && $('#tk-study');
+    if (!box) return;
+    if (!st) { box.remove(); return; }
     const sig = (st.signals || []).filter((x) => x.f20 && x.f20.ic !== null);
     if (!sig.length) { box.remove(); return; }
     const NAMES = { d_foreign_1m: 'Yabancı payı, 1 aylık değişim', d_foreign_3m: 'Yabancı payı, 3 aylık değişim', foreign: 'Yabancı payı, düzey',

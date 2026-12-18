@@ -87,7 +87,10 @@
     return { items, added, changed: changed.filter((id) => !gone.has(id)), dropped };
   }
 
-  const lower = (s) => String(s ?? '').toLocaleLowerCase('tr');
+  // Text as the server's LIKE compares it: the column is utf8mb4_general_ci, where case, circumflexes and the Turkish
+  // letters do not count (kâr = kar, ş = s, ı = i = İ = I). An exact match here kept 'kar payi' out of every row that
+  // arrived after the first page, though the server had matched the same rows on it.
+  const fold = (s) => String(s ?? '').toLocaleLowerCase('tr').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ı/g, 'i');
 
   /**
    * Whether a row belongs in a list with these filters, the way GET /api/disclosures would decide:
@@ -98,8 +101,8 @@
     if (f.symbol && String(d.symbol || '').toUpperCase() !== String(f.symbol).toUpperCase()) return false;
     if (f.label && d.label !== f.label) return false;
     if (f.q) {
-      const q = lower(f.q).trim();
-      if (q && ![d.subject, d.summary, d.rationale].some((t) => lower(t).includes(q))) return false;
+      const q = fold(f.q).trim();
+      if (q && ![d.subject, d.summary, d.rationale].some((t) => fold(t).includes(q))) return false;
     }
     if (f.strong && !(d.label && d.label !== 'neutral' && Math.abs(Number(d.score)) >= 0.5)) return false;
     return true;

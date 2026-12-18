@@ -248,6 +248,31 @@ const PATTERN = {
   volume_spike: ['Hacim patlaması', 'İşlem hacmi olağanın çok üzerinde.'],
 };
 const DIR = { bullish: ['Yükseliş', 'pos', '▲'], bearish: ['Düşüş', 'neg', '▼'], neutral: ['Kararsız', 'neu', '•'] };
+// What a pattern's own past says of its arrow (GET /api/patterns `track`, pipeline/finsent/pattern_track.py): what its
+// signals did over the next 5 sessions against the same day's average stock. A green or red arrow reads as "buy" or
+// "sell"; it is kept only where the record backs the label. Elsewhere the row gets the neutral dot and says why.
+// { label, word, cls, icon, tag, line, short, rank }: word is the label where it may be read as a direction (backed, or
+// nothing measured at all), '' elsewhere; rank orders a list by evidence (backed first, reversed last). The record was
+// measured on signals of at least track.min_strength: a weaker one (``strength`` given and below it) is not covered by it.
+const PATTERN_TAG = { none: 'yön kanıtı yok', reversed: 'geçmişte ters yönde' };
+function patternRecord(track, pattern, direction, strength) {
+  const [label, cls, icon] = DIR[direction] || DIR.neutral;
+  if (!track || direction === 'neutral' || !DIR[direction]) return { label, word: label, cls, icon, tag: '', line: '', short: '', rank: 1 };
+  const weak = strength !== undefined && strength !== null && Number(strength) + 1e-9 < (track.min_strength ?? 0);
+  if (weak) return { label, word: '', cls: 'neu', icon: DIR.neutral[2], tag: PATTERN_TAG.none, line: 'Zayıf sinyal: geçmiş yalnızca güçlü sinyaller için ölçüldü', short: '', rank: 1 };
+  const t = track.rows?.[`${pattern}|${direction}`];
+  const verdict = t ? t.verdict : 'none';
+  const has = t && t.ex5 !== null && t.ex5 !== undefined;
+  const line = has ? `Geçmişte 5 günde ortalama hisseye göre ${pct(t.ex5, 1)} (${num(t.n, 0)} sinyal)` : '';
+  // a list row on a phone has room for this much; it still names the baseline, or it reads as the stock's own return
+  const short = has ? `ort. hisseye göre 5 günde ${pct(t.ex5, 1)}` : '';
+  if (verdict === 'agrees') return { label, word: label, cls, icon, tag: '', line, short, rank: 0 };
+  return { label, word: '', cls: 'neu', icon: DIR.neutral[2], tag: PATTERN_TAG[verdict] || PATTERN_TAG.none, line, short, rank: verdict === 'reversed' ? 2 : 1 };
+}
+// the default filter of #/sinyaller: what its button says, before the record exists and after
+const supportedButton = (track) => (track
+  ? ['Yönü tutanlar', 'Geçmişte, maliyet öncesi, etiketinin yönünde ve bir al-sat maliyetinden büyük sonuç vermiş formasyonlar']
+  : ['Yön bildirenler', 'Yön bildiren bütün formasyonlar (geçmiş kayıt henüz yok)']);
 function patternDetail(p) {
   const d = p.detail || {};
   if (d.volume_ratio) return `Hacim 20 günlük ortalamanın ${num(d.volume_ratio, 1)} katı`;
@@ -277,6 +302,14 @@ Chart.defaults.font.family = 'Inter, system-ui, sans-serif';
 Chart.defaults.font.size = 11;
 Chart.defaults.animation.duration = 900;
 Chart.defaults.animation.easing = 'easeOutQuart';
+// axes and tooltips without a callback are formatted by Intl with this locale; left unset it is the browser's, and a
+// phone in English shows '16,000' (sixteen, to a Turkish reader) under a headline of '10.922,50'
+Chart.defaults.locale = 'tr-TR';
+// a percent tick in the site's own format ('2,5%', as pct() writes it): a hand-built `${v}%` prints '2.5%' whatever the locale
+const tickNum = (v) => num(v, [0, 1].find((d) => Math.abs(v * 10 ** d - Math.round(v * 10 ** d)) < 1e-6) ?? 2);
+const tickPct = (v) => `${tickNum(v)}%`;
+// the Lab writes percents the Turkish way ('%10', its tooltips and figures too): its axes follow, so one chart never mixes the two
+const tickPctTr = (v) => `%${tickNum(v)}`;
 const tooltip = { backgroundColor: '#18181b', borderColor: '#2e2e32', borderWidth: 1, titleColor: '#f4f4f2', bodyColor: '#a3a29d', padding: 10, displayColors: false, cornerRadius: 8 };
 const charts = {};
 const INSTRUMENTS = new Set(['ALTIN', 'XAUUSD', 'GUMUS', 'XAGUSD', 'PLATIN', 'PALADYUM', 'XPTUSD', 'XPDUSD', 'USDTRY', 'EURTRY', 'XU100', 'SPX']);
@@ -297,6 +330,20 @@ function areaGradient(ctx, color) {
 }
 // how many dates fit along the bottom of a line chart: on a narrow canvas (a phone, a small card) six run into each other
 const xTicks = (width, wide = 6) => (width > 0 && width < 420 ? Math.min(3, wide) : wide);
+// the dated x axis of a chart drawn without lineChart(): as many dates as the canvas holds, with a gap so two labels never
+// touch ('9 Eyl 202412 Haz 2025'); fitDates() recounts them when the canvas changes width
+const dateTicks = (id, wide = 6, more = {}) => ({ maxTicksLimit: xTicks(document.getElementById(id)?.parentElement?.clientWidth || 0, wide),
+  maxRotation: 0, autoSkipPadding: 12, ...more });
+const fitDates = (wide = 6) => (c, size) => { c.options.scales.x.ticks.maxTicksLimit = xTicks(size.width, wide); };
+// a log axis puts a tick at every 1..9 of a decade (and ignores maxTicksLimit), which stacks into an unreadable block on a
+// short chart: keep 1, 2 and 5 of each decade, or, over a narrow range where that leaves fewer than three, every n-th one
+function thinLogTicks(axis) {
+  const t = axis.ticks; if (t.length <= 6) return;
+  const lead = (v) => v / 10 ** Math.floor(Math.log10(v) + 1e-9);
+  const keep = t.filter((x) => x.value > 0 && [1, 2, 5].some((k) => Math.abs(lead(x.value) - k) < 1e-6));
+  const every = Math.ceil(t.length / 5);
+  axis.ticks = keep.length >= 3 ? keep : t.filter((_, i) => i % every === 0);
+}
 function lineChart(id, labels, values, color, opts = {}) {
   const el = document.getElementById(id); if (!el) return;
   const wide = opts.ticks ?? 6;
@@ -313,6 +360,10 @@ function lineChart(id, labels, values, color, opts = {}) {
 }
 
 // ------------------------------------------------------------------ shared UI pieces
+// The index card's breadth and volume count every BIST stock of the day (OverviewController::market), not the hundred
+// in the index under its heading; the brief beside it quotes the press's BIST 100 figures, so each says what it counts.
+const breadthWord = (n) => `Borsa geneli, ${num(n, 0)} hisse`;
+const heroVolume = (v) => (Number(v) > 0 ? ` · borsa geneli işlem hacmi ${money(Number(v))}` : '');
 const symLink = (s) => `<a href="#/hisse/${esc(s)}" class="sym">${esc(s)}</a>`;
 function moverRows(rows) {
   if (!rows?.length) return '<div class="empty">Veri yok</div>';
@@ -512,8 +563,8 @@ async function pageMarket(v) {
     const val = $('#idx-val');
     if (first) countUp(val, last, 2); else { val._count = (val._count || 0) + 1; val.textContent = num(last, 2); }
     const b = live ? live.breadth : (m.breadth || {});
-    const tot = Number(b.up || 0) + Number(b.down || 0) + Number(b.flat || 0) || 1;
-    const vol = Number(b.volume) > 0 ? ` · işlem hacmi ${money(Number(b.volume))}` : '';
+    const n = Number(b.up || 0) + Number(b.down || 0) + Number(b.flat || 0), tot = n || 1;
+    const vol = heroVolume(b.volume);
     $('#idx-meta').innerHTML = idxLive
       ? `${chg(ch)}<span class="pill acc">${Live.word(instLive)}</span><span class="muted small">${esc(Live.when({ ...instLive, as_of: idxLive.bar_time }))}</span>`
       : `${chg(ch)}<span class="muted small">${fdate(m.as_of)} kapanış${vol}</span>`;
@@ -521,7 +572,7 @@ async function pageMarket(v) {
       <span style="flex-grow:${b.flat};background:var(--neutral)"></span><span style="flex-grow:${b.down};background:var(--down)"></span></div>
       <div class="legend-row"><span><span class="sw" style="background:var(--up)"></span>${b.up} yükselen</span>
       <span><span class="sw" style="background:var(--neutral)"></span>${b.flat} değişmeyen</span>
-      <span><span class="sw" style="background:var(--down)"></span>${b.down} düşen</span><span class="muted">%${num(b.up / tot * 100, 0)} yükselişte${live ? ` · ${esc(Live.short(live.a))}${vol}` : ''}</span></div>`;
+      <span><span class="sw" style="background:var(--down)"></span>${b.down} düşen</span><span class="muted">${breadthWord(n)}: %${num(b.up / tot * 100, 0)} yükselişte${live ? ` · ${esc(Live.short(live.a))}${vol}` : ''}</span></div>`;
   };
   const drawMovers = () => {
     $('#gainers').innerHTML = moverRows(live ? live.gainers : m.gainers);
@@ -780,12 +831,12 @@ async function pageStock(v, sym) {
   const recent = pats.items.filter((p) => (Date.parse(m.to) - Date.parse(p.trade_date)) / 864e5 <= 60);
   $('#sig').innerHTML = recent.length ? recent.slice(0, 10).map((p) => {
     const [name, desc] = PATTERN[p.pattern] || [p.pattern, ''];
-    const [dl, dc, da] = DIR[p.direction] || DIR.neutral;
+    const R = patternRecord(pats.track, p.pattern, p.direction, p.strength);
     const det = patternDetail(p);
-    return `<div class="signal"><div class="ic ${dc}">${da}</div><div style="flex:1;min-width:0">
-      <div class="t">${esc(name)} <span class="muted small" style="font-weight:400">· ${fdate(p.trade_date)}</span></div>
-      <div class="d">${esc(desc)}${det ? ` <span class="muted">(${esc(det)})</span>` : ''}</div></div>
-      <div title="Sinyal gücü"><div class="note">${dl}</div><div class="strength"><i style="width:${Math.round(p.strength * 100)}%"></i></div></div></div>`;
+    return `<div class="signal"><div class="ic ${R.cls}">${R.icon}</div><div style="flex:1;min-width:0">
+      <div class="t">${esc(name)} <span class="muted small" style="font-weight:400">· ${fdate(p.trade_date)}</span>${R.tag ? ` <span class="pill">${R.tag}</span>` : ''}</div>
+      <div class="d">${esc(desc)}${det ? ` <span class="muted">(${esc(det)})</span>` : ''}</div>${R.line ? `<div class="muted small">${R.line}</div>` : ''}</div>
+      <div title="Sinyal gücü"><div class="note">${R.word}</div><div class="strength"><i style="width:${Math.round(p.strength * 100)}%"></i></div></div></div>`;
   }).join('') : '<div class="empty">Son 60 günde belirgin sinyal yok</div>';
   $('#kap-n').textContent = disc.total ? `${disc.total} bildirim` : '';
   $('#kap').innerHTML = disc.items.length ? disc.items.map((d) => newsItem(d, false)).join('') : '<div class="empty">Bu hisse için KAP bildirimi yok</div>';
@@ -1329,7 +1380,7 @@ function drawAnalogs(f) {
         tooltip: { ...tooltip, filter: (i) => i.datasetIndex === f.analogs.length,
           callbacks: { title: (c) => (c[0].label === 'Bugün' ? 'Bugün' : `${c[0].label} işlem günü`), label: (c) => `Medyan ${pct(c.parsed.y / 100, 1)}` } } },
       scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 6 } },
-        y: { position: 'right', ticks: { callback: (v) => `${v}%` }, grid: { color: (c) => (c.tick.value === 0 ? 'rgba(255,255,255,.18)' : 'rgba(255,255,255,.04)') } } } },
+        y: { position: 'right', ticks: { callback: tickPct }, grid: { color: (c) => (c.tick.value === 0 ? 'rgba(255,255,255,.18)' : 'rgba(255,255,255,.04)') } } } },
   });
 }
 
@@ -1491,14 +1542,14 @@ async function pagePair(v, a, b) {
     chart('p-price', { type: 'line', data: { labels: s.dates.map((x) => fdate(x)), datasets: [
         { label: a, data: s.a, borderColor: css('--accent'), borderWidth: 1.8, pointRadius: 0, tension: .15 },
         { label: b, data: s.b, borderColor: '#d4d3ce', borderWidth: 1.4, pointRadius: 0, tension: .15 }] },
-      options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { display: false }, tooltip: { ...tooltip, displayColors: true } },
-        scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 7, maxRotation: 0 } }, y: { position: 'right', grid: { color: 'rgba(255,255,255,.04)' } } } } });
+      options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, onResize: fitDates(7), plugins: { legend: { display: false }, tooltip: { ...tooltip, displayColors: true } },
+        scales: { x: { grid: { display: false }, ticks: dateTicks('p-price', 7) }, y: { position: 'right', grid: { color: 'rgba(255,255,255,.04)' } } } } });
     chart('p-z', { type: 'line', data: { labels: s.dates.map(fshort), datasets: [
         { data: s.z, borderColor: '#d4d3ce', borderWidth: 1.2, pointRadius: 0, tension: .1 },
         { data: s.z.map(() => 2), borderColor: 'rgba(194,65,59,.5)', borderDash: [4, 4], borderWidth: 1, pointRadius: 0 },
         { data: s.z.map(() => -2), borderColor: 'rgba(53,173,110,.5)', borderDash: [4, 4], borderWidth: 1, pointRadius: 0 }] },
-      options: { maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { ...tooltip, filter: (i) => i.datasetIndex === 0, callbacks: { label: (c) => `z = ${num(c.parsed.y, 2)}` } } },
-        scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 4, maxRotation: 0 } }, y: { position: 'right', grid: { color: (c) => (c.tick.value === 0 ? 'rgba(255,255,255,.18)' : 'rgba(255,255,255,.04)') } } } } });
+      options: { maintainAspectRatio: false, onResize: fitDates(4), plugins: { legend: { display: false }, tooltip: { ...tooltip, filter: (i) => i.datasetIndex === 0, callbacks: { label: (c) => `z = ${num(c.parsed.y, 2)}` } } },
+        scales: { x: { grid: { display: false }, ticks: dateTicks('p-z', 4) }, y: { position: 'right', grid: { color: (c) => (c.tick.value === 0 ? 'rgba(255,255,255,.18)' : 'rgba(255,255,255,.04)') } } } } });
     $('#p-z-note').textContent = `Makas = log(${a}) − beta × log(${b}). +2σ üstü: ${a} ${b}'ya göre pahalı; −2σ altı: ucuz. Kesikli çizgiler ±2σ.`;
     renderPairResearch(d);
   };
@@ -1576,9 +1627,9 @@ function renderPairResearch(d) {
   const E = dly.equity_oos;
   const lines = [['pairs', 'Çift işlemi', css('--accent'), 2.2], ['switch', 'Ucuz olana geç', '#d4d3ce', 1.6], [B, `${B} tut`, '#8a8984', 1.2], [A, `${A} tut`, '#5a5955', 1.2]];
   chart('bt-eq', { type: 'line', data: { labels: E.dates.map((x) => fdate(x)), datasets: lines.map(([k, l, c, w]) => ({ label: l, data: E[k], borderColor: c, borderWidth: w, pointRadius: 0, tension: .15 })) },
-    options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+    options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, onResize: fitDates(6),
       plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, boxHeight: 2, color: '#a3a29d' } }, tooltip: { ...tooltip, displayColors: true, callbacks: { label: (c) => `${c.dataset.label}: ${num(c.parsed.y, 2)}x` } } },
-      scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 6, maxRotation: 0 } }, y: { type: 'logarithmic', position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, ticks: { callback: (v) => `${num(v, 1)}x` } } } } });
+      scales: { x: { grid: { display: false }, ticks: dateTicks('bt-eq', 6) }, y: { type: 'logarithmic', position: 'right', grid: { color: 'rgba(255,255,255,.04)' }, afterBuildTicks: thinLogTicks, ticks: { callback: (v) => `${num(v, 1)}x` } } } } });
   if (cu?.oos_trades_long?.length) {
     let eq = 1; const pts = cu.oos_trades_long.map((t) => (eq *= 1 + t.r - 0.002));
     let eg = 1; const gross = cu.oos_trades_long.map((t) => (eg *= 1 + t.r));
@@ -1586,7 +1637,7 @@ function renderPairResearch(d) {
         { label: 'Maliyetsiz', data: gross.map((x) => (x - 1) * 100), borderColor: '#d4d3ce', borderWidth: 1.4, pointRadius: 0, stepped: true },
         { label: '10 bp/taraf', data: pts.map((x) => (x - 1) * 100), borderColor: css('--accent'), borderWidth: 2, pointRadius: 0, stepped: true }] },
       options: { maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, boxHeight: 2, color: '#a3a29d' } }, tooltip: { ...tooltip, callbacks: { title: (c) => `${c[0].label}. işlem`, label: (c) => `${c.dataset.label}: ${pct(c.parsed.y / 100, 1)}` } } },
-        scales: { x: { grid: { display: false }, title: { display: true, text: 'işlem sırası', color: '#6e6d68' } }, y: { position: 'right', ticks: { callback: (v) => `${v}%` }, grid: { color: (c) => (c.tick.value === 0 ? 'rgba(255,255,255,.18)' : 'rgba(255,255,255,.04)') } } } } });
+        scales: { x: { grid: { display: false }, title: { display: true, text: 'işlem sırası', color: '#6e6d68' } }, y: { position: 'right', ticks: { callback: tickPct }, grid: { color: (c) => (c.tick.value === 0 ? 'rgba(255,255,255,.18)' : 'rgba(255,255,255,.04)') } } } } });
   }
 }
 
@@ -1639,7 +1690,7 @@ async function pageImpact(v) {
       options: { indexAxis: 'y', maintainAspectRatio: false,
         plugins: { legend: { position: 'bottom', labels: { boxWidth: 8, boxHeight: 8, color: '#a3a29d' } },
           tooltip: { ...tooltip, displayColors: true, callbacks: { label: (c) => { const r = types[names[c.dataIndex]][c.datasetIndex ? 'negative' : 'positive']; return `${c.dataset.label}: ${pct(c.parsed.x / 100, 2)} · ${num(r?.n, 0)} olay`; } } } },
-        scales: { x: { grid: { color: (c) => (c.tick.value === 0 ? 'rgba(255,255,255,.25)' : 'rgba(255,255,255,.04)') }, ticks: { callback: (x) => `${x}%` } },
+        scales: { x: { grid: { color: (c) => (c.tick.value === 0 ? 'rgba(255,255,255,.25)' : 'rgba(255,255,255,.04)') }, ticks: { callback: tickPct } },
           y: { grid: { display: false }, ticks: { color: '#a3a29d' } } } } });
     const years = [...new Set(d.by_year.map((r) => r.y))];
     const Y = (l) => years.map((y) => { const r = d.by_year.find((x) => x.y === y && x.label === l); return r && r.n >= 20 ? Number(r.car_3d) * 100 : null; });
@@ -1647,7 +1698,7 @@ async function pageImpact(v) {
         { label: 'Olumlu', data: Y('positive'), borderColor: css('--up'), backgroundColor: css('--up'), borderWidth: 2, pointRadius: 3, tension: .25 },
         { label: 'Olumsuz', data: Y('negative'), borderColor: css('--down'), backgroundColor: css('--down'), borderWidth: 2, pointRadius: 3, tension: .25 }] },
       options: { maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { boxWidth: 8, boxHeight: 8, color: '#a3a29d' } }, tooltip: { ...tooltip, displayColors: true, callbacks: { label: (c) => `${c.dataset.label}: ${pct(c.parsed.y / 100, 2)}` } } },
-        scales: { x: { grid: { display: false } }, y: { position: 'right', ticks: { callback: (x) => `${x}%` }, grid: { color: (c) => (c.tick.value === 0 ? 'rgba(255,255,255,.25)' : 'rgba(255,255,255,.04)') } } } } });
+        scales: { x: { grid: { display: false } }, y: { position: 'right', ticks: { callback: tickPct }, grid: { color: (c) => (c.tick.value === 0 ? 'rgba(255,255,255,.25)' : 'rgba(255,255,255,.04)') } } } } });
     const cell = (r) => (r ? `<td class="num ${dirCls(r.car_3d)}">${pct(Number(r.car_3d), 2)}</td><td class="num muted">${num(r.n, 0)}</td>` : '<td class="muted">–</td><td></td>');
     $('#i-table').innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Bildirim türü</th><th>Olumlu → 3g</th><th>n</th><th>Olumsuz → 3g</th><th>n</th><th>Nötr → 3g</th><th>n</th></tr></thead><tbody>
       ${Object.keys(types).sort((a, b) => (EVENT[a] || a).localeCompare(EVENT[b] || b, 'tr')).map((t) => `<tr><td>${esc(EVENT[t] || t)}</td>${cell(types[t].positive)}${cell(types[t].negative)}${cell(types[t].neutral)}</tr>`).join('')}</tbody></table></div>
@@ -1739,30 +1790,70 @@ async function pageNewsFeed(v, says = () => {}) {
 }
 
 // ------------------------------------------------------------------ page: signals
+// the evidence card of #/sinyaller: every measured pattern, backed ones first, with what its signals did afterwards
+function patternEvidence(track) {
+  if (!track) return '';
+  const rows = Object.entries(track.rows).map(([k, t]) => { const [pattern, direction] = k.split('|'); return { pattern, direction, t, R: patternRecord(track, pattern, direction) }; })
+    .filter((x) => x.direction !== 'neutral').sort((a, b) => a.R.rank - b.R.rank || b.t.n - a.t.n);
+  const word = { agrees: ['yönünü tuttu', 'pos'], none: ['belirgin etkisi yok', ''], reversed: ['geçmişte ters yönde', 'neg'] };
+  return `<div class="card reveal" style="margin-top:16px"><div class="card-head"><h2>Bu formasyonlar geçmişte ne yaptı?</h2>
+      <span class="hint">${fdate(track.from)} – ${fdate(track.to)} · güçlü sinyaller</span></div>
+    <div class="tbl-wrap scroll"><table class="tbl"><tr><th>Formasyon</th><th>Yön</th><th>Sinyal</th><th title="Sinyal günündeki kapanıştan 5 işlem günü sonrasına, aynı gün ortalama hisseye göre">5 gün</th>
+      <th title="Aynı ölçü, 20 işlem günü">20 gün</th><th>Yorum</th></tr>
+      ${rows.map(({ pattern, direction, t }) => { const [w, c] = word[t.verdict] || word.none; return `<tr><td>${esc((PATTERN[pattern] || [pattern])[0])}</td>
+        <td title="${DIR[direction][0]}">${DIR[direction][2]}</td><td class="num">${num(t.n, 0)}</td><td class="num ${dirCls(t.ex5)}">${pct(t.ex5, 2)}</td>
+        <td class="num ${dirCls(t.ex20)}">${pct(t.ex20, 2)}</td><td>${c ? `<span class="pill ${c}">${w}</span>` : `<span class="muted small">${w}</span>`}</td></tr>`; }).join('')}</table></div>
+    <p class="note" style="margin:10px 0 0">Formasyonlar fiyatın ne yaptığını betimler; al-sat önerisi değildir. Tablodaki rakamlar, sitenin sakladığı güçlü sinyallerin
+      ardından hissenin aynı gün bütün hisselerin ortalamasına göre ne yaptığıdır. "Yönünü tuttu" için ortalamanın etiketin yönünde, tesadüf sayılamayacak
+      kadar belirgin (t ≥ ${num(track.t_min ?? 2, 0)}) ve en az ${pct(track.min_edge ?? 0.005, 1, false)} olması gerekir. Rakamlar komisyon ve alış-satış farkı
+      düşülmeden hesaplandı. Geçmiş ortalamalar tek tek hisseler için hüküm değildir.</p></div>`;
+}
+
 async function pageSignals(v) {
-  v.innerHTML = `<div class="page-head"><div><h1>Teknik sinyaller</h1><div class="sub">Son işlem gününde tespit edilen formasyonlar</div></div></div>
-    <div class="toolbar"><div class="seg" id="s-dir"><button data-d="directional" class="on">Yön bildirenler</button><button data-d="bullish">▲ Yükseliş</button><button data-d="bearish">▼ Düşüş</button><button data-d="neutral">• Kararsız</button></div>
+  v.innerHTML = `<div class="page-head"><div><h1>Teknik sinyaller</h1><div class="sub">Son işlem gününde tespit edilen formasyonlar · her birinin geçmişiyle</div></div></div>
+    <div class="toolbar"><div class="seg" id="s-dir"><button data-d="supported" class="on" >Yönü tutanlar</button><button data-d="bullish">▲ Yükseliş</button><button data-d="bearish">▼ Düşüş</button><button data-d="neutral">• Kararsız</button></div>
       <div class="seg" id="s-str"><button data-s="0">Hepsi</button><button data-s="0.5" class="on">Güçlü</button><button data-s="0.8">Çok güçlü</button></div>
       <input class="field" type="date" id="s-date"></div>
     <div class="grid g-hero"><div class="card follow tall"><div class="card-head"><h2>Sinyaller</h2><span class="hint" id="s-count"></span></div><div id="s-list" class="fill-scroll">${skel(420)}</div></div>
-      <div class="card col"><div class="card-head"><h2>Dağılım</h2><span class="hint">Formasyon türüne göre</span></div><div class="chart-fill" style="min-height:340px"><canvas id="s-chart"></canvas></div></div></div>`;
-  let dir = 'directional', str = '0.5', shown = 30;
-  const load = async () => {
-    const p = new URLSearchParams({ limit: 200, min_strength: str });
-    if (dir && dir !== 'directional') p.set('direction', dir);
-    if ($('#s-date').value) p.set('date', $('#s-date').value);
-    const r = await api(`/patterns?${p}`);
-    if (dir === 'directional') { r.items = r.items.filter((x) => x.direction !== 'neutral'); r.summary = r.summary.filter((x) => x.direction !== 'neutral'); }
-    if (!$('#s-date').value && r.items[0]) $('#s-date').value = r.items[0].trade_date;
-    $('#s-count').textContent = `${num(r.items.length, 0)} sinyal`;
-    $('#s-list').innerHTML = r.items.length ? `<div class="rows cols-2 wide">${r.items.slice(0, shown).map((x) => {
-      const [name] = PATTERN[x.pattern] || [x.pattern]; const [dl, dc, da] = DIR[x.direction] || DIR.neutral;
-      return `<a class="row" href="#/hisse/${esc(x.symbol)}"><span class="signal" style="padding:0;border:0"><span class="ic ${dc}">${da}</span></span>
-        <span class="sym">${esc(x.symbol)}</span><span style="flex:1;min-width:0">${esc(name)}<div class="muted small">${esc(patternDetail(x))}</div></span>
+      <div class="card col"><div class="card-head"><h2>Dağılım</h2><span class="hint">Formasyon türüne göre</span></div><div class="chart-fill" style="min-height:340px"><canvas id="s-chart"></canvas></div></div></div>
+    <div id="s-evidence"></div>`;
+  const page = Live.page;
+  let dir = 'supported', str = '0.5', shown = 30, last = null, asked = 0;
+  // the list as last answered; "Daha fazla göster" draws more of it without asking again
+  const draw = () => {
+    const r = last;
+    const items = r.items.map((x) => ({ x, R: patternRecord(r.track, x.pattern, x.direction, x.strength) }))
+      .sort((a, b) => a.R.rank - b.R.rank || b.x.strength - a.x.strength);       // evidence first, then strength
+    $('#s-count').textContent = `${num(r.total ?? r.items.length, 0)} sinyal${r.total > r.items.length ? ` · ilk ${num(r.items.length, 0)}` : ''}`;
+    $('#s-list').innerHTML = items.length ? `<div class="rows cols-2 wide">${items.slice(0, shown).map(({ x, R }) => {
+      const [name] = PATTERN[x.pattern] || [x.pattern];
+      const sub = [patternDetail(x), R.short].filter(Boolean).map(esc).join(' · ');
+      return `<a class="row" href="#/hisse/${esc(x.symbol)}"><span class="signal" style="padding:0;border:0"><span class="ic ${R.cls}" title="${esc(R.label)}">${R.icon}</span></span>
+        <span class="sym">${esc(x.symbol)}</span><span style="flex:1;min-width:0">${esc(name)}${R.tag ? ` <span class="pill">${R.tag}</span>` : ''}<div class="muted small">${sub}</div></span>
         <span class="px num">${num(x.close)}</span>${chg(x.pct_change)}</a>`;
-    }).join('')}</div>${r.items.length > shown ? '<div style="text-align:center;margin-top:12px"><button class="btn" id="s-more">Daha fazla göster</button></div>' : ''}`
-      : '<div class="empty">Bu filtrede sinyal yok</div>';
-    $('#s-more').onclick = () => { shown += 30; load(); };
+    }).join('')}</div>${items.length > shown ? '<div style="text-align:center;margin-top:12px"><button class="btn" id="s-more">Daha fazla göster</button></div>' : ''}`
+      : `<div class="empty">${dir === 'supported' && r.track ? 'Bu tarihte geçmişte yönünü tutmuş bir formasyon yok' : 'Bu filtrede sinyal yok'}</div>`;
+    if ($('#s-more')) $('#s-more').onclick = () => { shown += 30; draw(); };
+  };
+  const load = async () => {
+    const p = new URLSearchParams({ limit: 500, min_strength: str, direction: dir });
+    if ($('#s-date').value) p.set('date', $('#s-date').value);
+    const mine = ++asked;                              // a slower earlier answer must not overwrite a later filter's
+    let r;
+    try { r = await api(`/patterns?${p}`); } catch (e) {
+      if (page !== Live.page || mine !== asked) return;
+      $('#s-count').textContent = '';
+      $('#s-list').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+      return;
+    }
+    if (page !== Live.page || mine !== asked) return;
+    last = r;
+    // before the record is first computed the default is every pattern that names a direction, and says so
+    const b = $('#s-dir [data-d="supported"]');
+    [b.textContent, b.title] = supportedButton(r.track);
+    if (!$('#s-date').value && r.items[0]) $('#s-date').value = r.items[0].trade_date;
+    draw();
+    $('#s-evidence').innerHTML = patternEvidence(r.track);
     const agg = {};
     r.summary.forEach((s) => { const k = (PATTERN[s.pattern] || [s.pattern])[0]; agg[k] = agg[k] || { bullish: 0, bearish: 0, neutral: 0 }; agg[k][s.direction] += Number(s.n); });
     const names = Object.keys(agg).sort((a, b) => (agg[b].bullish + agg[b].bearish + agg[b].neutral) - (agg[a].bullish + agg[a].bearish + agg[a].neutral));
@@ -1773,8 +1864,8 @@ async function pageSignals(v) {
         scales: { x: { stacked: true, grid: { color: 'rgba(255,255,255,.04)' } }, y: { stacked: true, grid: { display: false }, ticks: { color: '#a3a29d' } } } } });
   };
   $$('#s-dir button').forEach((b) => b.onclick = () => { $$('#s-dir button').forEach((x) => x.classList.toggle('on', x === b)); dir = b.dataset.d; shown = 30; load(); });
-  $$('#s-str button').forEach((b) => b.onclick = () => { $$('#s-str button').forEach((x) => x.classList.toggle('on', x === b)); str = b.dataset.s; load(); });
-  $('#s-date').onchange = load;
+  $$('#s-str button').forEach((b) => b.onclick = () => { $$('#s-str button').forEach((x) => x.classList.toggle('on', x === b)); str = b.dataset.s; shown = 30; load(); });
+  $('#s-date').onchange = () => { shown = 30; load(); };
   load();
 }
 
@@ -2181,6 +2272,7 @@ async function route() {
   window.Tabbar?.sync();                               // a phone's bottom tabs light the same page (tabbar.js)
   if (window.__pageCleanup) { try { window.__pageCleanup(); } catch { /* ignore */ } window.__pageCleanup = null; }
   Live.reset();                                         // the page that watched live prices is gone
+  $('#asof').textContent = '';                          // so is its date: a page that says none must not show the last one's
   if (lw && name !== 'hisse') { lw.remove(); lw = null; }
   if (name !== 'hisse') { window.__stock = null; window.__chartRefs = null; }
   const v = $('#view');
