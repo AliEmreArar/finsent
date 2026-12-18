@@ -127,8 +127,9 @@ final class FundController
                                   SUM(h.custody_pct) AS custody_pct, MAX(h.funds_line_pct) AS funds_line_pct, MAX(h.adv) AS adv
                              $held LEFT JOIN companies c ON c.symbol = h.symbol
                             WHERE h.kind = 'tr' GROUP BY h.symbol, c.title ORDER BY value DESC LIMIT 25");
+        // a share above the whole custody is a misread count, not the largest holder (the pipeline leaves such shares blank)
         $crowded = Db::all("SELECT h.code, f.name, f.founder, h.symbol, h.value, h.pct_total, h.days_adv, h.custody_pct, h.funds_line_pct
-                              $held WHERE h.kind = 'tr' AND h.custody_pct IS NOT NULL ORDER BY h.custody_pct DESC LIMIT 15");
+                              $held WHERE h.kind = 'tr' AND h.custody_pct IS NOT NULL AND h.custody_pct <= 100 ORDER BY h.custody_pct DESC LIMIT 15");
         $illiquid = Db::all("SELECT h.code, f.name, f.founder, h.symbol, h.value, h.pct_total, h.days_adv, h.custody_pct
                                $held WHERE h.kind = 'tr' AND h.days_adv IS NOT NULL AND h.pct_total >= 2 ORDER BY h.days_adv DESC LIMIT 15");
         // net_flow stays NULL for a company whose reports leave the flow lines blank: unknown, not zero
@@ -151,8 +152,10 @@ final class FundController
     /**
      * What the funds added and cut between their two newest reports, per stock, valued at the newest
      * report's price. Lot counts are restated in today's shares (fund_holdings.adj): a bonus issue
-     * between the two reports multiplies every holder's lots and is not a purchase. Null while no
-     * fund has two reports loaded.
+     * between the two reports multiplies every holder's lots and is not a purchase. A fund's line
+     * with adj 0 (a value read from the wrong column: lots worth nothing at the close) says nothing
+     * about what it bought, so that fund is left out of the stock's sums. Null while no fund has two
+     * reports loaded.
      * @return array<string,mixed>|null
      */
     private static function changes(): ?array
@@ -166,7 +169,8 @@ final class FundController
                     SUM(CASE WHEN h.period <> f.period THEN h.value ELSE 0 END) AS prev_value
                FROM fund_holdings h JOIN funds f ON f.code = h.code
               WHERE h.kind = 'tr' AND f.period >= ? AND $prev IS NOT NULL AND h.period IN (f.period, $prev)
-              GROUP BY h.symbol, h.code", [self::currentFrom()]);
+              GROUP BY h.symbol, h.code
+             HAVING SUM(CASE WHEN h.adj = 0 THEN 1 ELSE 0 END) = 0", [self::currentFrom()]);
         if (!$rows) {
             return null;
         }
@@ -296,6 +300,10 @@ final class FundController
                     $h['prev_nominal'] = $was;
                     $h['restated'] = abs($restate - 1.0) > 0.001 ? $restate : null;
                     $h['change_pct'] = $was > 0 ? ((float) $h['nominal'] - $was) / $was * 100 : null;      // null: a new position
+                    if (self::misread($h['adj'] ?? null) || (isset($before[$key]) && self::misread($before[$key]['adj'] ?? null))) {
+                        $h['change_pct'] = null;            // a line read from the wrong columns: no change to tell ("–", not "yeni")
+                        $h['restated'] = null;
+                    }
                     unset($before[$key]);
                 }
                 unset($h);
@@ -325,6 +333,12 @@ final class FundController
         return $a / $b;
     }
 
+    /** A holding whose value was read from the wrong columns (fund_holdings.adj 0): its lots say nothing about a change. */
+    public static function misread(mixed $adj): bool
+    {
+        return $adj !== null && $adj !== '' && (float) $adj == 0.0;
+    }
+
     /** GET /api/funds/stock/{symbol}: the funds that hold a stock. @return array<string,mixed> */
     public static function stock(string $symbol): array
     {
@@ -337,12 +351,18 @@ final class FundController
             "SELECT h.code, f.name, f.founder, f.founder_key, f.umbrella, f.nav, h.period, h.nominal, h.value, h.pct_total, h.days_adv,
                     h.custody_pct, h.funds_line_pct, $prev AS prev_period,
                     (SELECT p.nominal * COALESCE(p.adj, 1) / COALESCE(NULLIF(h.adj, 0), 1) FROM fund_holdings p
-                      WHERE p.code = h.code AND p.symbol = h.symbol AND p.kind = h.kind AND p.period = $prev) AS prev_nominal
+                      WHERE p.code = h.code AND p.symbol = h.symbol AND p.kind = h.kind AND p.period = $prev) AS prev_nominal,
+                    h.adj, (SELECT p.adj FROM fund_holdings p
+                             WHERE p.code = h.code AND p.symbol = h.symbol AND p.kind = h.kind AND p.period = $prev) AS prev_adj
                " . self::held() . " WHERE h.kind = 'tr' AND h.symbol = ? ORDER BY h.value DESC", [$symbol]);
         foreach ($rows as &$r) {
             $was = $r['prev_nominal'] !== null ? (float) $r['prev_nominal'] : ($r['prev_period'] !== null ? 0.0 : null);
             $r['change_pct'] = $was === null ? null : ($was > 0 ? ((float) $r['nominal'] - $was) / $was * 100 : null);
             $r['is_new'] = $was === 0.0;
+            if (self::misread($r['adj']) || self::misread($r['prev_adj'])) {      // read from the wrong columns: neither new nor changed
+                [$r['change_pct'], $r['is_new']] = [null, false];
+            }
+            unset($r['adj'], $r['prev_adj']);
         }
         unset($r);
         $exited = Db::all(

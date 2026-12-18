@@ -270,6 +270,7 @@ def main(argv: list[str] | None = None) -> None:
     fx.add_argument("--batch", type=int, default=20, help="texts written per transaction (raise it while a download is running)")
     rp = sub.add_parser("funds-reparse", help="run the report parser again over the stored reports")
     rp.add_argument("--unread", action="store_true", help="only the reports that could not be read before")
+    rp.add_argument("--dry-run", action="store_true", help="say which (fund, month) readings would change, and keep the store as it is")
     sub.add_parser("funds-recheck", help="ask KAP once more about the disclosures that gave no report (another attachment, the filer's note)")
     fo = sub.add_parser("funds-ocr", help="read the stored reports that are pictures of pages with OCR (needs rapidocr-onnxruntime); then run funds-reparse --unread")
     fo.add_argument("--workers", type=int, default=3, help="processes side by side")
@@ -281,6 +282,9 @@ def main(argv: list[str] | None = None) -> None:
     fl.add_argument("--returns", action="store_true", help="only the returns table: the rows whose figures moved, nothing else (what the host's funds-returns job writes)")
     fl.add_argument("--months", action="store_true", help="only the report months the store holds, fund by fund; older months and other funds stay (the host's funds-reports job)")
     fl.add_argument("--since", help="with --months: the first month written, YYYY-MM (default: funds.HOST_FROM)")
+    fl.add_argument("--dry-run", action="store_true", help="only with --months (and without --returns): compare and say what would be written, write nothing")
+    fa = sub.add_parser("funds-restate", help="bring the serving holdings' lot restatement (adj) up to the bonus issues and splits seen since their month was loaded")
+    fa.add_argument("--dry-run", action="store_true", help="say which rows would change, write nothing")
     sub.add_parser("funds-status", help="what the local fund store holds")
 
     fb = sub.add_parser("financials-backfill", help="companies' financial statements (İş Yatırım for BIST, SEC for US) into the local store; resumable, politely spaced")
@@ -323,20 +327,29 @@ def main(argv: list[str] | None = None) -> None:
         elif args.cmd == "funds-extract":
             out = funds.extract_texts(settings, batch=args.batch)
         elif args.cmd == "funds-reparse":
-            out = funds.reparse(settings, only_unread=args.unread)
+            out = funds.reparse(settings, only_unread=args.unread, dry_run=args.dry_run)
         elif args.cmd == "funds-recheck":
             out = funds.recheck(settings)
         elif args.cmd == "funds-ocr":
             out = funds.ocr_scans(settings, workers=args.workers, limit=args.limit, again=args.again)
+        elif args.cmd == "funds-restate":
+            out = funds.restate_serving(settings, dry_run=args.dry_run)
+            if out.get("updated"):
+                from . import host
+                host.mark_pending(settings, "funds-restate")
         elif args.cmd == "funds-custody":
             out = funds.fill_custody(settings)
         elif args.cmd == "funds-load":
+            # only the months load knows a dry run: without --months this would be the full rebuild (or the
+            # returns write), a real write under a flag that promises none
+            if args.dry_run and (not args.months or args.returns):
+                ap.error("funds-load --dry-run works only with --months, and not with --returns")
             if args.returns or args.months:           # the additive writes of the always-on host; the full rebuild is the default
                 out = {}
                 if args.returns:
                     out["returns"] = funds.load_returns(settings)
                 if args.months:
-                    out["months"] = funds.load_months(settings, args.since or funds.HOST_FROM)
+                    out["months"] = funds.load_months(settings, args.since or funds.HOST_FROM, dry_run=args.dry_run)
                 if any(part.get("wrote") for part in out.values()):      # as the host's jobs do: the next data version shows it
                     from . import host
                     host.mark_pending(settings, "funds-load")

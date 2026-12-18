@@ -6,13 +6,14 @@ for each of them); no real fund's figures are used.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from datetime import date
 
 import pandas as pd
 import pytest
 
-from finsent import funds
+from finsent import fund_reports, funds
 from finsent.config import get_settings
 
 CUSTODIAN = """TST-ÖRNEK PORTFÖY BİRİNCİ HİSSE SENEDİ FONU (HİSSE SENEDİ YOĞUN FON)
@@ -488,6 +489,11 @@ def test_fetch_stores_reports_and_survives_bad_ones(tmp_path, monkeypatch):
 
     monkeypatch.setattr(funds, "parse_report", better)
     monkeypatch.setattr(funds, "pdf_text", no_pdf)
+    # a dry run says what the rewrite would change and leaves the store as it was
+    assert funds.reparse(s, dry_run=True) == {"parsed": 4, "failed": 0, "dry_run": True,
+                                              "would": {"change": {}, "add": {"2026-10": ["JNK"]}, "drop": {}}}
+    with funds.connect(s, readonly=True) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM report").fetchone()[0] == 2 and conn.execute("SELECT COUNT(*) FROM failed").fetchone()[0] == 3
     assert funds.reparse(s, only_unread=True) == {"parsed": 2, "failed": 0}           # the two files that could not be read
     assert funds.reparse(s) == {"parsed": 4, "failed": 0}
     with funds.connect(s, readonly=True) as conn:
@@ -495,6 +501,7 @@ def test_fetch_stores_reports_and_survives_bad_ones(tmp_path, monkeypatch):
         assert conn.execute("SELECT COUNT(*) FROM report").fetchone()[0] == 3
     monkeypatch.setattr(funds, "parse_report", real)
     # ... and a stricter parser later: what the laxer one took from a file this one rejects is removed with it
+    assert funds.reparse(s, dry_run=True)["would"] == {"change": {}, "add": {}, "drop": {"2026-10": ["JNK"]}}
     assert funds.reparse(s) == {"parsed": 3, "failed": 1}
     with funds.connect(s, readonly=True) as conn:
         assert [r[0] for r in conn.execute("SELECT code FROM report ORDER BY code")] == ["TS2", "TST"]
@@ -876,6 +883,60 @@ def test_third_layout_variants():
     # a line without percentages counts only inside the share section: the same line in a transaction list is not a holding
     outside = THIRD + "IV- DÖNEM İÇİ ALIMLAR\nCCC.E ÜÇÜNCÜ A.Ş. TRECCCCC0014 0.00% 0 1,000.00 10.00 12.10.2026 0.00% 0 0.00 10.00 10,000.00\n"
     assert {h["symbol"] for h in funds.parse_report(outside, code="GBH")["holdings"]} == {"AAAAA", "BBBBB"}
+
+
+# One company's November 2026 print: every percent sign stands apart from its number (GOH, idx 1708427)
+THIRD_SPACED = """YATIRIM FONLARI PORTFÖY DAĞILIM RAPORU
+ÜÇÜNCÜ PORTFÖY BIST 100 DIŞI ŞİRKETLER HİSSE SENEDİ (TL) FONU (HİSSE SENEDİ YOĞUN FON) | Kasım 2026 | Rapor dönemi: 01/11/2026-30/11/2026
+I- FONU TANITICI BİLGİLER
+A. FONUN ADI: ÜÇÜNCÜ PORTFÖY BIST 100 DIŞI ŞİRKETLER HİSSE SENEDİ (TL) FONU
+B. KURUCUNUN ÜNVANI: ÜÇÜNCÜ PORTFÖY YÖNETİMİ A.Ş.
+C. YÖNETİCİNİN ÜNVANI: ÜÇÜNCÜ PORTFÖY YÖNETİMİ A.Ş.
+Ç. FON TUTARI: (TL) 7.000.000,00
+D. TOPLAM DEĞER: (TL) 373.449.897,62
+E. KATILMA PAYI SAYISI : 32.382.077,00
+F. FONUN KURULUŞ TARİHİ: 31/05/2021
+G. FONUN SÜRESİ: SÜRESİZ
+II-FONUN PERFORMANS BİLGİLERİ
+A.AY SONU KATILMA PAYI FİYATI: 11,532611
+B. ÖNCEKİ AY KATILMA PAYI FİYATI: 11,960238
+C.AYLIK KATILMA PAYI FİYATI ARTIŞ ORANI: -3,58 %
+Ç.YILBAŞINA GÖRE FİYAT ARTIŞ ORANI: -13,69 %
+D.YILLIK KATILMA PAYI FİYAT ARTIŞ ORANI: -11,04 %
+E. AYLIK ORTALAMA PORTFÖYDEKİ
+MENKUL KIYMETLER YÜZDESİ
+TERS REPO 7,73 %
+PAY 91,36 %
+F. AYLIK ORTALAMA TEDAVÜL ORANI: 4,68 %
+III-FON PORTFÖY DEĞERİ TABLOSU
+Sermaye Piyasası Aracı İhraççı Kurum Vade ISIN Kodu Nom. Faiz Oran Faiz Ödeme Nominal Değer Birim A. Fyt Satın A. Tar. İç İskt. Oran Borsa Szlş No Repo Tmnt Tut Günlük B. Deg Toplam Değer Grup% Toplam%
+A.PAY
+AAGYO.E AĞAOĞLU AVRASYA GAYRİMENKUL YATIRIM ORTAKLIĞI A.Ş. TREAGVR00014 0,00 % 0,00 144.000,00 20,35 08.05.2026 0,00 % 0,00 0,00 6,99 1.006.560,00 0,29 % 0,27 %
+AGESA.E AGESA HAYAT VE EMEKLİLİK A.Ş. TRECUHE00019 0,00 % 0,00 17.500,00 233,72 01.10.2026 0,00 % 0,00 0,00 200,30 3.505.250,00 1,02 % 0,93 %
+AGESA.E AGESA HAYAT VE EMEKLİLİK A.Ş. TRECUHE00019 0,00 % 0,00 21.000,00 257,33 11.09.2026 0,00 % 0,00 0,00 200,30 4.206.300,00 1,23 % 1,12 %
+Ana Grup Toplamı 182.500,00 8.718.110,00 100,00 % 2,32 %
+B.BORÇLANMA ARAÇLARI
+"""
+
+
+def test_a_percent_sign_printed_apart_from_its_number_belongs_to_it():
+    # the stray "%" shifted every column: the last percentage (0,27) was read as the value of 144,000 lots
+    p = funds.parse_report(THIRD_SPACED, code="GOH", period="2026-11")
+    assert (p["layout"], p["period"], p["nav"], p["r_period"], p["r_ytd"]) == ("third", "2026-11", 373_449_897.62, -3.58, -13.69)
+    assert p["assets"] == {"TERS REPO": 7.73, "PAY": 91.36}
+    held = {h["symbol"]: h for h in p["holdings"]}
+    assert (held["AAGYO"]["nominal"], held["AAGYO"]["value"], held["AAGYO"]["pct_total"]) == (144_000.0, 1_006_560.0, 0.27)
+    assert held["AAGYO"]["name"] == "AĞAOĞLU AVRASYA GAYRİMENKUL YATIRIM ORTAKLIĞI A.Ş."
+    assert (held["AGESA"]["nominal"], held["AGESA"]["value"], held["AGESA"]["pct_total"]) == (38_500.0, 7_711_550.0, 2.05)
+    assert all("%" not in h["name"] for h in p["holdings"])
+    # the same report with its signs where the other prints put them reads the same
+    glued = re.sub(r"(\d) %", r"\1%", THIRD_SPACED)
+    assert funds.parse_report(glued, code="GOH", period="2026-11") == p
+    # and the group total is held against the lines again (it went unread while the sign stood apart)
+    with pytest.raises(ValueError, match="share lines read add up"):
+        funds.parse_report(THIRD_SPACED.replace("8.718.110,00 100,00 %", "9.718.110,00 100,00 %"), code="GOH", period="2026-11")
+    # a sign before its number ("-%10.02", "%1.31") is not touched
+    assert fund_reports._percent_signs("A -%10,02 B %1,31 C 0,29 % D") == "A -%10,02 B %1,31 C 0,29% D"
 
 
 FIFTH_WEEKLY = """ZZH- HS SND SRBST FO
@@ -1678,3 +1739,81 @@ def test_a_table_printed_wider_than_its_pages_is_put_back_together():
     with pytest.raises(ValueError, match="does not agree with itself"):           # paired, a lira share line must agree with itself
         funds.parse_report(strips.replace("15.43 1,543,000.00 8.30% 7.70% 7.72\n60.90 9,135,000.00 49.20% 45.60% 45.68",
                                           "60.90 9,135,000.00 49.20% 45.60% 45.68\n15.43 1,543,000.00 8.30% 7.70% 7.72"))
+
+
+# --------------------------------------------------------------------------- bonus issues: PKART, November 2026
+def pkart_stores():
+    """PKART's 13.19-for-1 bonus issue: the market priced it on 27 November (82.00 -> 5.83), custody
+    counted the new lots from 1 December. RGHT's lots doubled in a rights issue: its price hardly moved."""
+    days = pd.bdate_range("2026-10-26", "2026-12-04")
+    pk = [65.15 if d <= pd.Timestamp("2026-10-30") else 82.0 if d < pd.Timestamp("2026-11-27") else 5.90 for d in days]
+    pk[list(days).index(pd.Timestamp("2026-11-27"))] = 5.83
+    rg = [10.0 if d < pd.Timestamp("2026-11-27") else 9.5 for d in days]
+    closes = pd.DataFrame({"PKART": pk, "RGHT": rg}, index=days)
+    lots = pd.DataFrame([("PKART", "2026-10-30", 11_048_496.28), ("PKART", "2026-11-27", 11_048_496.28), ("PKART", "2026-11-30", 11_048_496.28),
+                         ("PKART", "2026-12-01", 145_694_452.36), ("RGHT", "2026-11-26", 1e6), ("RGHT", "2026-12-01", 2e6)],
+                        columns=["symbol", "date", "lots"])
+    return lots, closes
+
+
+def test_a_bonus_issue_is_a_lot_step_in_custody_that_the_close_fell_by():
+    lots, closes = pkart_stores()
+    events = funds.share_events(lots, closes)
+    assert events.to_dict("records") == [{"symbol": "PKART", "ex_date": "2026-11-27", "step": "2026-12-01", "ratio": 13.1868}]
+    # closes already adjusted for the issue show no fall: no event from them (the report's own price says it, see below)
+    flat = closes.assign(PKART=[min(c, 6.22) for c in closes["PKART"]])
+    assert funds.share_events(lots, flat).empty and funds.share_events(lots.iloc[:0], closes).empty
+
+
+def test_a_small_lot_step_next_to_limit_down_days_is_no_bonus_issue():
+    # BRMEN, December 2026: lots +10.2% (a rights issue) while the close fell 10% twice in a row; each
+    # fall matches the step to a third of it, but an ordinary session can make it
+    days = pd.bdate_range("2026-11-24", "2026-12-09")
+    px = [5.06 if d < pd.Timestamp("2026-12-03") else 4.56 if d < pd.Timestamp("2026-12-04") else 4.11 for d in days]
+    lots = pd.DataFrame([("BRMEN", "2026-12-04", 62_637_988.0), ("BRMEN", "2026-12-07", 69_042_594.0)], columns=["symbol", "date", "lots"])
+    assert funds.share_events(lots, pd.DataFrame({"BRMEN": px}, index=days)).empty
+    # a 20% bonus issue asks for a fall beyond the daily limit: still found
+    bonus = lots.assign(lots=[62_637_988.0, 62_637_988.0 * 1.2])
+    priced = [5.06 if d < pd.Timestamp("2026-12-03") else 5.06 / 1.2 for d in days]
+    events = funds.share_events(bonus, pd.DataFrame({"BRMEN": priced}, index=days))
+    assert events.to_dict("records") == [{"symbol": "BRMEN", "ex_date": "2026-12-03", "step": "2026-12-07", "ratio": 1.2}]
+
+
+def test_lots_and_custody_shares_are_put_in_the_same_shares_across_a_bonus_issue():
+    lots, closes = pkart_stores()
+    events = funds.share_events(lots, closes)
+    symbols = pd.Series(["PKART", "PKART", "PKART", "OTHER"])
+    days = pd.Series(["2026-10-30", "2026-11-30", "2026-12-02", "2026-10-30"])
+    snaps = pd.Series(["2026-10-30", "2026-11-30", "2026-12-02", None])
+    later, to_custody = funds.event_factors(symbols, days, snaps, events)
+    assert list(later) == [13.1868, 1.0, 1.0, 1.0]
+    # the 30 November report counts the new lots (its prices are 5.90), the custody snapshot of that day not yet
+    assert to_custody[0] == 1.0 and to_custody[1] == pytest.approx(1 / 13.1868) and to_custody[2] == 1.0
+    tte = 1_991_221.96 * to_custody[1] / 11_048_496.28 * 100
+    assert tte == pytest.approx(1.3667, abs=1e-4)                # not 18.02: 1,991,222 of 145.7 million lots
+
+    # October's 151,001 lots at 65.15 are 1.99 million in today's shares: November's lots are no thirteenfold purchase
+    value, nominal = pd.Series([9_837_715.15, 11_748_209.59]), pd.Series([151_001.0, 1_991_221.96])
+    adj = funds.restated(value, nominal, pd.Series([65.15, 5.90]), later[:2])
+    assert list(adj) == [13.1868, 1.0]
+    assert 151_001 * adj[0] == pytest.approx(1_991_221.96, rel=1e-3)
+    # closes adjusted for the issue (another machine's history) carry it already: not counted twice
+    assert list(funds.restated(value[:1], nominal[:1], pd.Series([65.15 / 13.1868]), later[:1])) == [13.1868]
+    # no close but a known later issue: the issue still restates the lots
+    assert list(funds.restated(value[:1], nominal[:1], pd.Series([float("nan")]), later[:1])) == [13.1868]
+
+
+def test_the_serving_restatement_catches_up_with_later_issues_and_only_once():
+    events = pd.DataFrame([("PKART", "2026-11-27", "2026-12-01", 13.1868), ("PKART", "2027-02-10", "2027-02-12", 2.0)],
+                          columns=["symbol", "ex_date", "step", "ratio"])
+    rows = [("TTE", "2026-10", "PKART", 1.0, "2026-10-30"),          # loaded before the issue
+            ("TTE", "2026-11", "PKART", 1.0, "2026-11-30"),          # after it: only the February one is still to come
+            ("ICZ", "2026-10", "PKART", 13.1868, "2026-10-30"),      # loaded between the two
+            ("IJC", "2026-10", "PKART", 26.3736, "2026-10-31"),      # already up to date
+            ("ODD", "2026-08", "PKART", 7.0, "2026-08-29"),          # from closes adjusted another way: named, not guessed at
+            ("TTE", "2026-10", "OTHER", 1.0, "2026-10-30")]
+    updates, same, odd = funds.restate_plan(rows, events)
+    assert sorted(updates) == [(2.0, "TTE", "2026-11", "PKART"), (26.3736, "ICZ", "2026-10", "PKART"), (26.3736, "TTE", "2026-10", "PKART")]
+    assert same == 1 and len(odd) == 1 and odd[0].startswith("ODD 2026-08 PKART")
+    again = [(c, p, s, next((a for a, c2, p2, s2 in updates if (c2, p2, s2) == (c, p, s)), adj), end) for c, p, s, adj, end in rows]
+    assert funds.restate_plan(again, events)[0] == []             # a second run changes nothing

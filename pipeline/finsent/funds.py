@@ -34,6 +34,7 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from .config import Settings, get_settings
@@ -690,11 +691,28 @@ def extract_texts(settings: Settings, workers: int | None = None, batch: int = 2
     return {"extracted": done, "failed": failed, "seconds": round(time.time() - t0, 1)}
 
 
-def reparse(settings: Settings, only_unread: bool = False) -> dict:
+def _readings(conn: sqlite3.Connection) -> dict[tuple[str, str], tuple]:
+    """What the store holds of each (fund, month): its report's figures, holdings and asset classes."""
+    out: dict[tuple[str, str], list] = {}
+    for row in conn.execute("SELECT code, period, period_end, nav, units, price FROM report"):
+        out[(row[0], row[1])] = [row[2:], set(), set()]
+    for row in conn.execute("SELECT code, period, kind, symbol, nominal, value, pct_total FROM holding"):
+        if (row[0], row[1]) in out:
+            out[(row[0], row[1])][1].add(row[2:])
+    for row in conn.execute("SELECT code, period, class, pct FROM asset"):
+        if (row[0], row[1]) in out:
+            out[(row[0], row[1])][2].add(row[2:])
+    return {k: tuple(v[:1]) + (frozenset(v[1]), frozenset(v[2])) for k, v in out.items()}
+
+
+def reparse(settings: Settings, only_unread: bool = False, dry_run: bool = False) -> dict:
     """Run the parser again over the stored reports (after the parser changed): all of them, or only
     the ones it could not read before. Every file is read first and the store is then rewritten in
     one step, so it ends up holding what the current parser reads: nothing an earlier, laxer parser
-    took from a file this one rejects, and no half-rewritten state if the run is interrupted."""
+    took from a file this one rejects, and no half-rewritten state if the run is interrupted.
+
+    ``dry_run`` makes the same rewrite, says which (fund, month) readings it changes, adds or drops
+    (``would``), and rolls it back. Only the texts extracted on the way stay (a cache of the files)."""
     conn = connect(settings)
     tickers, closes = known_tickers(settings), market_closes(settings)
     read: list[tuple[int, dict]] = []
@@ -709,6 +727,7 @@ def reparse(settings: Settings, only_unread: bool = False) -> dict:
             except Exception as e:  # noqa: BLE001
                 unread.append((idx, f"{code or '?'}: {e!r}"[:300], now))
             conn.commit()                               # texts extracted on the way are kept whatever happens next
+        before = _readings(conn) if dry_run else {}
         ids = [(idx,) for idx, _ in rows]
         stale = [row for row in (conn.execute("SELECT code, period FROM report WHERE idx = ?", i).fetchone() for i in ids) if row]
         conn.executemany("DELETE FROM holding WHERE code = ? AND period = ?", stale)
@@ -718,6 +737,13 @@ def reparse(settings: Settings, only_unread: bool = False) -> dict:
         for idx, parsed in read:
             store_report(conn, idx, parsed)
         conn.executemany("INSERT OR REPLACE INTO failed (idx, reason, at) VALUES (?,?,?)", unread)
+        if dry_run:
+            after = _readings(conn)
+            conn.rollback()
+            changed = lambda keys: {p: sorted(c for c, q in keys if q == p) for p in sorted({q for _, q in keys})}  # noqa: E731
+            return {"parsed": len(read), "failed": len(unread), "dry_run": True,
+                    "would": {"change": changed([k for k in before.keys() & after.keys() if before[k] != after[k]]),
+                              "add": changed(list(after.keys() - before.keys())), "drop": changed(list(before.keys() - after.keys()))}}
         conn.commit()
     finally:
         conn.close()
@@ -875,7 +901,11 @@ def refresh_tefas(settings: Settings, session=None, today: date | None = None) -
 DENSE_SHARE = 0.30          # a stock with this much of its custody in investment funds (see takas_overlay_lab.py)
 INVESTMENT_FUNDS = "XYA"    # the custody line of investment funds
 LIQ_WINDOW = 60             # sessions for a stock's typical traded value
-SPLIT_GAP = 0.10            # a report's unit price this far from the market's (adjusted) close: the share count has changed since
+SPLIT_GAP = 0.10            # a report's unit price this far from an adjusted close, or lots in custody this far from the session before: the share count changed
+EVENT_DAYS = 10             # custody counts a bonus issue's new lots a few sessions after the market prices it: the price step is looked for this far back
+EVENT_FIT = 0.20            # a lot step is a bonus issue or split when a day's close fell by its ratio to this much (log; a third of a small step)
+DAY_BAND = np.log(1.0 / 0.9) + 0.005   # the widest close-to-close move (log) BIST's ±10% daily limit lets an ordinary session make, and a tick
+MISREAD = 50.0              # a line whose unit value is this far from the stock's close (either way) was read from the wrong columns
 
 
 def founder_key(name: str | None) -> str:
@@ -1006,14 +1036,18 @@ def fill_custody(settings: Settings) -> dict:
 def _market_context(settings: Settings, ends: list[date]) -> dict[date, dict[str, pd.Series]]:
     """For each period end: every stock's typical traded value, lots in custody and the share of
     them held by investment funds. Missing sources give empty series; the figures stay blank."""
-    out: dict[date, dict[str, pd.Series]] = {e: {"adv": pd.Series(dtype=float), "lots": pd.Series(dtype=float),
-                                                 "funds_line": pd.Series(dtype=float), "close": pd.Series(dtype=float)} for e in ends}
+    out: dict = {e: {"adv": pd.Series(dtype=float), "lots": pd.Series(dtype=float), "funds_line": pd.Series(dtype=float),
+                     "close": pd.Series(dtype=float), "custody_day": None} for e in ends}
+    out["events"] = share_events(pd.DataFrame(columns=["symbol", "date", "lots"]), pd.DataFrame())
     if not ends:
         return out
+    closes = pd.DataFrame()
     try:
         from . import alpha
 
-        wide = alpha.load_wide(settings, min(ends) - timedelta(days=150), max(ends))
+        # through today: a bonus issue after the newest period end still changes what its lots are in today's shares
+        wide = alpha.load_wide(settings, min(ends) - timedelta(days=150), max(max(ends), date.today()))
+        closes = wide["close"].astype("float64")
         vol = wide["volume_try"].astype("float64")
         for e in ends:
             part = vol.loc[:pd.Timestamp(e)].tail(LIQ_WINDOW)
@@ -1028,10 +1062,12 @@ def _market_context(settings: Settings, ends: list[date]) -> dict[date, dict[str
         from . import takas
 
         with takas.connect(settings, readonly=True) as conn:
+            out["events"] = share_events(pd.read_sql_query("SELECT symbol, date, lots FROM snapshot WHERE lots > 0", conn), closes)
             for e in ends:
                 day = _custody_day(conn, e)
                 if not day:
                     continue
+                out[e]["custody_day"] = day
                 h = pd.read_sql_query("SELECT symbol, broker, lots FROM holding WHERE date = ?", conn, params=[day])
                 tot = h.groupby("symbol")["lots"].sum()
                 out[e]["lots"] = tot
@@ -1041,20 +1077,97 @@ def _market_context(settings: Settings, ends: list[date]) -> dict[date, dict[str
     return out
 
 
-def restated(value: pd.Series, nominal: pd.Series, close: pd.Series) -> pd.Series:
-    """The factor that restates a report's lot count in today's shares.
+def share_events(lots: pd.DataFrame, closes: pd.DataFrame) -> pd.DataFrame:
+    """The bonus issues and splits the custody and price stores show: one row per event with the
+    session the market first priced the new share count (``ex_date``), the custody snapshot that
+    first counts it (``step``) and the ratio of new lots to old.
 
-    The market data's closes are adjusted for every bonus issue and split since; a report prints
-    the price of its day. Where the two agree (they do to the kuruş, for 99 holdings in 100) the
-    factor is 1. Where the report's unit price is a multiple of the adjusted close, the stock's
-    share count has changed by that multiple since the report: 100 lots then are 1,900 lots now.
-    Without the factor every fund holding such a stock would seem to have bought. Unknown (NaN)
-    without a close."""
+    ``lots`` holds the custody snapshots (symbol, date, lots in custody); ``closes`` the market's
+    closes by session, as printed on the day (not back-adjusted: the price store keeps them so).
+    A step in a stock's lots between two snapshots is an event when, in the sessions up to the
+    later snapshot (custody counts new lots a couple of sessions after the market prices them, so
+    from ``EVENT_DAYS`` before the earlier one), the close fell by the same ratio. Lots that
+    changed without such a fall are a rights issue or a merger, where a holder's lots do not
+    multiply, or closes already adjusted for the event (then a report's own price says it: see
+    ``restated``); neither is an event here.
+
+    The fall must also be one no ordinary session can make: beyond the ±10% daily limit
+    (``DAY_BAND``). A step of 10-15% asks for a fall of 9-13%, and two limit-down days in the
+    window would pass the ratio check alone: BRMEN, December 2026, lots +10.2% from a rights issue
+    while the close fell 5.06 -> 4.56 -> 4.11. Taking that for a bonus issue would multiply every
+    older month's lots and invent purchases (or hide sales) for each fund holding the stock. A
+    small genuine bonus issue whose ex-day closed above its adjusted base is missed in exchange;
+    its holders then show a purchase of the issue's size, which is the smaller error."""
+    cols = ["symbol", "ex_date", "step", "ratio"]
+    rows: list[dict] = []
+    if lots.empty or closes.empty:
+        return pd.DataFrame(rows, columns=cols)
+    for sym, g in lots[lots["lots"] > 0].sort_values("date").groupby("symbol"):
+        if sym not in closes:
+            continue
+        px = closes[sym].dropna()
+        jump = np.log(px / px.shift(1)).dropna()
+        days, counts = list(g["date"]), list(g["lots"])
+        for d0, l0, d1, l1 in zip(days, counts, days[1:], counts[1:]):
+            step = float(np.log(l1 / l0))
+            if abs(step) <= np.log1p(SPLIT_GAP):
+                continue
+            window = jump.loc[pd.Timestamp(d0) - pd.Timedelta(days=EVENT_DAYS):pd.Timestamp(d1)]
+            window = window[window.abs() > DAY_BAND]            # a limit-down day is no bonus issue, however well it matches
+            miss = (window + step).abs()
+            if miss.empty or miss.min() > min(EVENT_FIT, abs(step) / 3):        # a small step needs a close fall to match it closely
+                continue
+            rows.append({"symbol": sym, "ex_date": miss.idxmin().date().isoformat(), "step": str(d1)[:10], "ratio": round(l1 / l0, 4)})
+    return pd.DataFrame(rows, columns=cols)
+
+
+def event_factors(symbols: pd.Series, days: pd.Series, custody_days: pd.Series, events: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
+    """Per holding (its stock, its report's day, the custody snapshot it is read against): the
+    factor that puts its lots in today's shares (the ratios of the events the report predates),
+    and the one that puts them in the shares of that custody snapshot. A report counts the new
+    lots from the ex-date on (its prices are its own day's closes); custody from its ``step``.
+    A month that ends just after an ex-date is where they part: the report already counts the
+    new lots, the snapshot of the same day not yet (PKART, November 2026: 13.19 lots for one)."""
+    later = pd.Series(1.0, index=symbols.index)
+    to_custody = pd.Series(1.0, index=symbols.index)
+    if events.empty:
+        return later, to_custody
+    by_symbol = {sym: list(zip(g["ex_date"], g["step"], g["ratio"])) for sym, g in events.groupby("symbol")}
+    for i in symbols.index[symbols.isin(by_symbol)]:
+        day, snap = days[i], custody_days[i]
+        if not isinstance(day, str):
+            continue
+        for ex, step, ratio in by_symbol[symbols[i]]:
+            if ex > day:
+                later[i] *= ratio
+            if isinstance(snap, str):
+                counted, reported = step <= snap, ex <= day
+                if counted and not reported:
+                    to_custody[i] *= ratio
+                elif reported and not counted:
+                    to_custody[i] /= ratio
+    return later, to_custody
+
+
+def restated(value: pd.Series, nominal: pd.Series, close: pd.Series, later: pd.Series | None = None) -> pd.Series:
+    """The factor that restates a report's lot count in today's shares: 100 lots before a bonus
+    issue of 19 for 1 are 1,900 lots now. Without it every fund holding such a stock would seem
+    to have bought.
+
+    Two sources, for two kinds of price data. The market's own closes (what the price store holds)
+    are the prices of their day, so a report's unit price matches its day's close and says nothing
+    about later issues: those come from the custody store (``later``, see ``share_events`` and
+    ``event_factors``). Closes adjusted for later issues (a history rebuilt from an adjusting
+    source) do say it: where the report's unit price is a multiple of the close, that multiple is
+    the factor, and ``later`` is not counted again. Unknown (NaN) without a close or lots, unless
+    a later event is known."""
     unit = value / nominal.where(nominal > 0)
     ratio = unit / close.where(close > 0)
-    whole = (ratio - 1.0).abs() > SPLIT_GAP
+    whole = ((ratio - 1.0).abs() > SPLIT_GAP) & (nominal >= 1.0)
     # a fraction of a lot left over from a bonus issue is worth kuruş: its "price" is all rounding
-    return ratio.where(whole & (nominal >= 1.0), 1.0).where(ratio.notna()).round(4)
+    later = pd.Series(1.0, index=value.index) if later is None else later.astype("float64")
+    adj = ratio.where(whole, later)
+    return adj.where(ratio.notna() | ((later - 1.0).abs() > 1e-9)).round(4)
 
 
 def fund_stats(g: pd.DataFrame) -> dict:
@@ -1119,7 +1232,40 @@ def look_through(settings: Settings) -> dict:
         hold[col] = pd.to_numeric(pd.Series(
             [ctx[e][col].get(sym) if (e in ctx and kind == "tr") else None for e, sym, kind in zip(ends, hold["symbol"], hold["kind"])],
             index=hold.index, dtype="object"), errors="coerce")
-    hold["adj"] = restated(hold["value"], hold["nominal"], hold["close"])
+    unit = hold["value"] / hold["nominal"].where(hold["nominal"] > 0)
+    # A line worth a fiftieth of its lots at the day's close (or fifty times them) was read from the wrong
+    # columns: a percentage taken for the value, say. When most priced lines of a report are such, the whole
+    # report was read wrong (its columns shifted) and is withheld, as an unread one is. A single such line
+    # stays, with no value and adj 0: dropped, it would read as the fund selling the whole position (the
+    # lot comparisons take a missing line for a sale), while adj 0 is what tells them to leave that fund
+    # out of the stock's change (FundController::changes).
+    off_by = (unit / hold["close"].where(hold["close"] > 0)).where(hold["nominal"] >= 1.0)     # a fraction of a lot is worth kuruş: no price to judge
+    misread = ((off_by < 1.0 / MISREAD) | (off_by > MISREAD)).where(off_by.notna())
+    share = misread.groupby([hold["code"], hold["period"]]).agg(["mean", "count"])
+    bad_reports = sorted(share[(share["count"] >= 3) & (share["mean"] >= 0.5)].index)
+    if bad_reports:
+        log.warning("fund look-through: %d reports read from the wrong columns, withheld: %s", len(bad_reports),
+                    ", ".join(f"{code} {period}" for code, period in bad_reports))
+    if misread.fillna(False).any():
+        log.warning("fund look-through: %d lines whose value is not their lots at the close, kept without a value: %s", int(misread.fillna(False).sum()),
+                    ", ".join(f"{c} {p} {sym}" for c, p, sym in hold.loc[misread.fillna(False).astype(bool), ["code", "period", "symbol"]].head(20).itertuples(index=False)))
+    withheld = pd.Series(list(zip(hold["code"], hold["period"])), index=hold.index).isin(set(bad_reports))
+    keep = ~withheld
+    odd_line = misread.fillna(False).astype(bool)[keep].reset_index(drop=True)
+    hold, ends = hold[keep].reset_index(drop=True), [e for e, k in zip(ends, keep) if k]
+    hold.loc[odd_line, "value"] = np.nan
+    if bad_reports:
+        drop = pd.Series(list(zip(rep["code"], rep["period"])), index=rep.index).isin(set(bad_reports))
+        rep = rep[~drop].reset_index(drop=True)
+        drop = pd.Series(list(zip(assets["code"], assets["period"])), index=assets.index).isin(set(bad_reports))
+        assets = assets[~drop].reset_index(drop=True)
+        if status.get("by_code") is not None:
+            status["by_code"] = {**status["by_code"], **{code: "unread" for code, period in bad_reports if period == newest}}
+    status["misread"] = [f"{code} {period}" for code, period in bad_reports]
+    days = pd.Series([e.isoformat() if isinstance(e, date) else None for e in ends], index=hold.index, dtype="object")
+    snaps = pd.Series([ctx[e]["custody_day"] if e in ctx and kind == "tr" else None for e, kind in zip(ends, hold["kind"])], index=hold.index, dtype="object")
+    later, to_custody = event_factors(hold["symbol"], days, snaps, ctx["events"])
+    hold["adj"] = restated(hold["value"], hold["nominal"], hold["close"], later).mask(odd_line, 0.0)
     # A report's own prices say which day it is of: when most of them are not the close of its period
     # end, the period was read wrong (a weekly file titled with a month, say). Reported, not hidden.
     unit = hold["value"] / hold["nominal"].where(hold["nominal"] > 0)
@@ -1131,7 +1277,9 @@ def look_through(settings: Settings) -> dict:
                     ", ".join(f"{code} {period} ({share:.0%} of {n:.0f})" for (code, period), (share, n) in off.iterrows()))
     status["misdated"] = [f"{code} {period}" for code, period in off.index]
     hold["days_adv"] = hold["value"] / hold["adv"].where(hold["adv"] > 0)
-    hold["custody_pct"] = hold["nominal"] / hold["lots"].where(hold["lots"] > 0) * 100.0
+    # lots and the custody total in the same shares: a report of the day after an ex-date counts the new lots, custody not yet
+    custody = hold["nominal"] * to_custody / hold["lots"].where(hold["lots"] > 0) * 100.0
+    hold["custody_pct"] = custody.where((custody <= 100.0) & ~odd_line)     # more than the whole custody: one of the two counts is wrong
     hold["funds_line_pct"] = hold["funds_line"] * 100.0
     stats = pd.DataFrame([{"code": code, "period": period, **fund_stats(g)} for (code, period), g in hold.groupby(["code", "period"])])
     rep = rep.merge(stats, on=["code", "period"], how="left") if not stats.empty else rep
@@ -1323,7 +1471,8 @@ def load_serving_db(settings: Settings, force: bool = False) -> dict:
 # (the always-on server: the history before it was written by the owner's desktop) cannot do
 # that, and should not rewrite five tables a day when one column group moved. Two writes replace
 # it there: the returns table alone, and the report months this store holds, fund by fund.
-HOST_FROM = "2026-11"             # the first report month an additive load writes; earlier months are never touched
+HOST_FROM = "2026-11"             # the first report month an additive load writes; of earlier months only fund_holdings.adj
+                                  # is ever changed, and only by hand (``restate_serving``: the nightly job just reports it)
 RETURNS_WHOLE = 0.9               # a returns table with this share of the funds that have returns now is a whole one
 RETURNS_COLS = ["code", "name", "umbrella", "risk", "on_tefas", *RETURN_COLS, "returns_as_of"]
 # what a fund's row says about its newest report (the rest of the row belongs to the returns table)
@@ -1589,7 +1738,7 @@ def drop_unread(conn, units: dict[str, list[str]]) -> dict[str, list[str]]:
     return out
 
 
-def load_months(settings: Settings, since: str = HOST_FROM, today: date | None = None) -> dict:
+def load_months(settings: Settings, since: str = HOST_FROM, today: date | None = None, dry_run: bool = False) -> dict:
     """The report months from ``since`` on that the local store holds, into the serving tables:
     each (fund, month) replaced as one unit, a month to a transaction, opened after everything was
     computed and compared. Months before ``since``, funds the store has no report of and the
@@ -1598,7 +1747,9 @@ def load_months(settings: Settings, since: str = HOST_FROM, today: date | None =
     A month after this one (``today``'s, in Istanbul) is never written, and the serving tables lose
     any they hold (``drop_future_months``: under ``removed``). A fund's month whose file this store
     holds and now leaves unread, with no report of it, loses its serving rows too (``drop_unread``:
-    under ``withdrawn``), unless the month is one this store may not write."""
+    under ``withdrawn``), unless the month is one this store may not write; so does one the store
+    reads from the wrong columns (``look_through``'s ``misread``). ``dry_run`` reads and compares
+    as a load would and says what it would write (``would``), writing nothing."""
     from . import mysql_sink
 
     data = look_through(settings)
@@ -1616,10 +1767,19 @@ def load_months(settings: Settings, since: str = HOST_FROM, today: date | None =
     mine = month_units(*(_rows(part[t], cols) for t, cols in tables.items()))
     with connect(settings, readonly=True) as store:     # the funds whose file of a month came and reads no more (or never did)
         unread = {month: sorted(code for code, why in (report_status(store, month) or {}).items() if why == "unread") for month in months}
+    for unit in (data.get("status") or {}).get("misread", []):       # read, but from the wrong columns (``look_through``): as unread
+        code, month = unit.split(" ")
+        if month in unread and code not in unread[month]:
+            unread[month] = sorted([*unread[month], code])
     fund_cols = ["code", "name", *REPORT_COLS]
     look = frames["funds"]
     with mysql_sink.connect(settings) as conn:
-        removed = drop_future_months(conn, current)    # committed with the reads below: what follows sees the tables without it
+        if dry_run:
+            removed = {"months": sorted({row[0] for t in ("fund_holdings", "fund_monthly")
+                                         for row in _fetch(conn, f"SELECT DISTINCT period FROM {t} WHERE period > %s", [current])})}
+            removed = removed if removed["months"] else {}
+        else:
+            removed = drop_future_months(conn, current)    # committed with the reads below: what follows sees the tables without it
         if removed:
             out["removed"] = removed
             log.warning("fund report months after %s taken out of the serving tables: %s", current, removed)
@@ -1631,6 +1791,13 @@ def load_months(settings: Settings, since: str = HOST_FROM, today: date | None =
         withdrawn = {month: [code for code in unread[month] if (code, month) in have and (code, month) not in mine]
                      for month in months if month not in kept}
         withdrawn = {month: codes for month, codes in withdrawn.items() if codes}
+        if dry_run:
+            codes, statuses = fund_rows_to_write(_rows(look, fund_cols), have_funds, set(months) - set(kept), set(kept), newest, since)
+            out["would"] = {"removed": removed, "withdrawn": withdrawn, "replaced": write, "fund_rows": codes, "statuses": statuses, **counts}
+            out["dry_run"] = True
+            if kept:
+                out["kept"] = kept
+            return out
         if withdrawn:
             out["withdrawn"] = drop_unread(conn, withdrawn)
             conn.commit()
@@ -1661,6 +1828,91 @@ def load_months(settings: Settings, since: str = HOST_FROM, today: date | None =
     if kept:
         out["kept"] = kept
         log.warning("fund months left as they are: %s", kept)
+    return out
+
+
+def known_events(settings: Settings) -> pd.DataFrame:
+    """``share_events`` over the whole custody store and the closes of its days."""
+    from . import alpha, takas
+
+    empty = share_events(pd.DataFrame(columns=["symbol", "date", "lots"]), pd.DataFrame())
+    if not takas.db_path(settings).exists():
+        return empty
+    with takas.connect(settings, readonly=True) as conn:
+        lots = pd.read_sql_query("SELECT symbol, date, lots FROM snapshot WHERE lots > 0", conn)
+    if lots.empty:
+        return empty
+    first = date.fromisoformat(str(lots["date"].min())[:10]) - timedelta(days=EVENT_DAYS + 7)
+    try:
+        closes = alpha.load_wide(settings, first, date.today())["close"].astype("float64")
+    except Exception as exc:  # noqa: BLE001 - without closes no lot step can be told from a rights issue: none is an event
+        log.warning("fund restatement: no closing prices (%s)", exc)
+        return empty
+    return share_events(lots, closes)
+
+
+def restate_plan(rows: list[tuple], events: pd.DataFrame) -> tuple[list[tuple], int, list[str]]:
+    """Which serving holdings need their ``adj`` brought up to the events known now:
+    (updates as (adj, code, period, symbol), rows already right, rows left as they are).
+
+    ``rows`` are (code, period, symbol, adj, period_end) of BIST holdings. A row's ``adj`` was
+    computed when its month was loaded, so it holds the events between its report and that day,
+    not the ones since: an additive load never writes an older month again (October's PKART rows
+    said 1 after the 13-for-1 issue of 27 November, and November's 1,991,222 lots read as a
+    thirteenfold purchase). A row is raised to the product of all known events after its report
+    when its ``adj`` is that of a load between them (1, or the product of the earliest few), so
+    running this again changes nothing. Any other value came from closes adjusted at the time
+    (another machine's price history): it is not guessed at, and named."""
+    by_symbol = {sym: sorted(zip(g["ex_date"], g["ratio"])) for sym, g in events.groupby("symbol")} if not events.empty else {}
+    updates: list[tuple] = []
+    same, odd = 0, []
+    for code, period, symbol, adj, end in rows:
+        end = str(end)[:10] if end is not None else None
+        if symbol not in by_symbol or not end:
+            continue
+        steps = [1.0]
+        for ex, ratio in by_symbol[symbol]:
+            if ex > end:
+                steps.append(steps[-1] * float(ratio))
+        if len(steps) == 1:                             # nothing since its report: its lots are today's shares as they are
+            continue
+        full = round(steps[-1], 4)
+        have = 1.0 if adj is None else float(adj)
+        if abs(have - full) <= 1e-3 * full:
+            same += 1
+        elif any(abs(have - k) <= 0.01 * k for k in steps[:-1]):
+            updates.append((full, code, period, symbol))
+        else:
+            odd.append(f"{code} {period} {symbol}: adj {have:g}, the known events say {full:g}")
+    return updates, same, odd
+
+
+def restate_serving(settings: Settings, dry_run: bool = False) -> dict:
+    """Bring the serving holdings' ``adj`` up to the bonus issues and splits the custody store knows
+    (``restate_plan``): the only column of an older month this host ever writes, and only where a
+    later event changed what its lots are in today's shares. ``dry_run`` reads and reports, and
+    writes nothing: the nightly job runs only that (``host_funds.reports``), the write is
+    ``finsent funds-restate`` by hand once the listed events are checked."""
+    from . import mysql_sink
+
+    events = known_events(settings)
+    out: dict = {"events": [f"{r.symbol} {r.ex_date} x{r.ratio:g}" for r in events.itertuples()], "updated": 0, "dry_run": dry_run}
+    if events.empty:
+        return out
+    symbols = sorted(set(events["symbol"]))
+    with mysql_sink.connect(settings) as conn:
+        rows = _fetch(conn, f"""SELECT h.code, h.period, h.symbol, h.adj, m.period_end FROM fund_holdings h
+                                  JOIN fund_monthly m ON m.code = h.code AND m.period = h.period
+                                 WHERE h.kind = 'tr' AND h.symbol IN ({_in(len(symbols))})""", symbols)
+        updates, same, odd = restate_plan(rows, events)
+        out |= {"same": same, "to_update": [f"{code} {period} {symbol} -> {adj:g}" for adj, code, period, symbol in updates]}
+        if odd:
+            out["left"] = odd
+        if updates and not dry_run:
+            with conn.cursor() as cur:
+                cur.executemany("UPDATE fund_holdings SET adj = %s WHERE code = %s AND period = %s AND kind = 'tr' AND symbol = %s", updates)
+            conn.commit()
+            out["updated"] = len(updates)
     return out
 
 
