@@ -21,6 +21,7 @@ def translate(sql: str) -> str | None:
     if sql.upper().startswith(("CREATE TABLE", "ALTER TABLE")):
         return None
     sql = UPSERT.sub(upsert, sql)
+    sql = re.sub(r"^INSERT IGNORE ", "INSERT OR IGNORE ", sql)
     sql = sql.replace("%s + INTERVAL 1 DAY", "date(%s, '+1 day')")
     sql = re.sub(r'^DELETE FROM (\S+) LIMIT (\d+)$', r"DELETE FROM \1 WHERE rowid IN (SELECT rowid FROM \1 LIMIT \2)", sql)
     return sql.replace("%s", "?")

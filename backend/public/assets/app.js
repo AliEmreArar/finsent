@@ -135,6 +135,10 @@ const Live = (() => {
     every(fn) { beats.push(fn); },
     // the last answer held for a market, if it is still fresh (no request is made): the search box reads prices from it
     held(market) { const k = kept[market]; return k && Date.now() - k.at < 2 * EVERY ? k.answer : null; },
+    // The page's answer for a market without a request of its own, or null: the one in flight (a beat runs right after
+    // refresh starts the page's requests, so held() would still give the answer of the beat before), else one from
+    // this beat.
+    latest(market) { const k = kept[market]; return asking[market] || (k && Date.now() - k.at < EVERY ? Promise.resolve(k.answer) : null); },
     // one answer for a market, from what is held or asked for once; it watches nothing
     once(market) { const a = this.held(market); return a ? Promise.resolve(a) : ask(market); },
     // fn(market, answer) whenever a page's request for a market is answered; it stays through page changes and causes no request
@@ -507,6 +511,7 @@ async function pageMarket(v) {
   const page = Live.page;
   v.innerHTML = `
     <div class="page-head"><div><h1>Piyasa</h1><div class="sub" id="mk-sub">Borsa İstanbul günlük görünüm</div></div></div>
+    <div id="wl-box" class="wl-box"></div>
     <div class="grid g-hero">
       <div class="card reveal col"><div class="card-head"><h2>BIST 100</h2><div class="seg" id="idx-range">
         <button data-d="30">1A</button><button data-d="90" class="on">3A</button><button data-d="365">1Y</button></div></div>
@@ -542,6 +547,7 @@ async function pageMarket(v) {
       <div class="t-bot"><span class="muted small">1Y ${pct(year, 1)}</span>${spark(q ? [...t.spark, q.price] : t.spark)}</div></a>`;
     }).join('');
   };
+  window.Watch?.card($('#wl-box'));                    // the person's own list first (watchlist.js)
   api('/instruments').then((list) => { if (page === Live.page) { tiles = list; drawTiles(); } }).catch(() => { $('#instr').innerHTML = ''; });
   const [m, brief, social, es, ov] = await Promise.all([
     Brand.summary(api('/market-summary')), api('/brief').catch(() => null), api('/social-trending').catch(() => null), api('/event-study'), api('/overview')]);
@@ -835,7 +841,7 @@ async function pageStock(v, sym) {
     more: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg>' };
   v.innerHTML = `
     <div class="page-head st-head">
-      <div class="st-id"><div class="muted small" id="st-name">&nbsp;</div><div class="st-title"><h1>${esc(sym)}</h1><div class="st-actions" id="st-actions"></div></div></div>
+      <div class="st-id"><div class="muted small" id="st-name">&nbsp;</div><div class="st-title"><h1>${esc(sym)}</h1><div class="st-actions st-acts" id="st-actions"></div></div></div>
       <div class="st-quote"><div class="hero-value num" id="st-price">–</div><div class="hero-meta" style="justify-content:flex-end" id="st-chg"></div></div>
     </div>
     <nav class="st-tabs" id="st-tabs" aria-label="Sayfanın bölümleri" hidden></nav>
@@ -899,6 +905,7 @@ async function pageStock(v, sym) {
   stockTools();
   stockTabs(v);
 
+  window.Watch?.mountActions($('#st-actions'), sym);      // the star (takip listesi) and "Alarm kur" (watchlist.js)
   $$('#draw-bar [data-tool]').forEach((b) => b.onclick = () => {
     const t = b.dataset.tool;
     if (t === 'clear') { if (confirm('Bu hissedeki tüm çizimler silinsin mi?')) window.__draw?.clear(); return; }

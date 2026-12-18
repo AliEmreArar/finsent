@@ -21,6 +21,7 @@
     const M = MARKETS[market];
     v.innerHTML = `
       <div class="page-head"><div><h1>${esc(M.long)}</h1><div class="sub">${esc(SOURCE[market])}</div></div></div>
+      <div id="wl-box" class="wl-box"></div>
       <div class="grid g-hero">
         <div class="card reveal col"><div class="card-head"><h2><a href="#/hisse/${M.benchmark}">${esc(M.benchName)}</a></h2><div class="seg" id="w-range">
           <button data-d="30">1A</button><button data-d="90" class="on">3A</button><button data-d="365">1Y</button></div></div>
@@ -41,6 +42,7 @@
         <p class="note" style="margin:12px 0 0">${esc(WHAT[market])} Yatırım tavsiyesi değildir.</p></div>`;
     let d;
     const page = Live.page;
+    window.Watch?.card($('#wl-box'));                  // the person's own list first (watchlist.js)
     try { d = await api(`/world/${market}`); } catch (e) { if (page === Live.page && document.getElementById('w-table')) v.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
     if (page !== Live.page || !document.getElementById('w-table')) return;       // the answer came after the user had left the page
     if (!d.as_of || !d.rows.length) {

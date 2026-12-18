@@ -209,6 +209,9 @@ def main(argv: list[str] | None = None) -> None:
     lp = sub.add_parser("live-prices", help="the latest delayed quotes into market_live of the serving database (every few minutes on an always-on host)")
     lp.add_argument("--market", default="all", choices=["all", "bist", "us", "crypto", "instrument"])
     lp.add_argument("--dry-run", action="store_true", help="fetch and print, write nothing")
+    ac = sub.add_parser("alerts-check", help="every active price/RSI alert against the live prices; the ones that fired recorded in alert_events "
+                                             "(add-only; the app tells their owners on their next visit)")
+    ac.add_argument("--dry-run", action="store_true", help="print what would fire, write nothing")
     dp = sub.add_parser("daily-prices", help="finished daily bars straight into the serving database, adding only (an always-on host; never cloud-push)")
     dp.add_argument("--market", default="all", choices=["all", "bist", "instrument", "crypto", "us"])
     dp.add_argument("--no-mark", action="store_true", help="do not leave a new data version after adding a day (the copy keeps serving what it kept)")
@@ -500,6 +503,11 @@ def main(argv: list[str] | None = None) -> None:
         print(json.dumps(out, default=str, ensure_ascii=False))         # one line: a cron log reads as one entry a run
         if not out["ok"]:
             raise SystemExit(2)
+        return
+
+    if args.cmd == "alerts-check":
+        from . import alerts
+        print(json.dumps(alerts.run(settings, dry_run=args.dry_run), default=str, ensure_ascii=False))
         return
 
     if args.cmd == "daily-prices":

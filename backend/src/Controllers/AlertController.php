@@ -11,10 +11,13 @@ use FinSent\HttpError;
 use FinSent\Markets;
 
 /**
- * Price / indicator alerts. Created from the UI or by the agent; evaluated by
+ * Price / indicator alerts. Created from the stock page ("Alarm kur") or by the agent; evaluated by
  * POST /api/alerts/check, which the dashboard calls every minute while it is open
  * (prices: Yahoo delayed quote, cached 60 s; RSI: latest daily value). See prices() for how
  * many symbols one check may ask the source for.
+ * With no page open, the always-on host compares them with the live prices after each live job
+ * (pipeline/finsent/alerts.py, FINSENT_HOST_ALERTS=1) and only adds a row to `alert_events` for each
+ * one that fired; the next check settles those into their alerts and tells them like the ones it fires itself.
  * An alert belongs to whoever set it: each person sees and is told about their own.
  */
 final class AlertController
@@ -121,12 +124,43 @@ final class AlertController
         return ['ok' => true];
     }
 
-    /** Evaluate the visitor's active alerts; returns the ones that fired now. @return array<string,mixed> */
+    /**
+     * The alerts the host found fired while no page of the visitor was open (alert_events): each is closed now with the
+     * time and the value the host saw, and returned to be told like one that fires now. The `active = 1` guard settles
+     * each once, also against a check running at the same moment in another tab. @return list<array<string,mixed>>
+     */
+    private static function settleHostEvents(): array
+    {
+        $owner = Auth::owner();
+        try {
+            $rows = Db::all('SELECT a.id, a.symbol, a.kind, a.value, a.note, e.value AS fired_value, e.fired_at
+                               FROM alert_events e JOIN alerts a ON a.id = e.alert_id
+                              WHERE e.owner = ? AND a.owner = ? AND a.active = 1', [$owner, $owner]);
+        } catch (\PDOException $e) {
+            if (LiveController::missingTable($e)) {
+                return [];                              // the host has not checked alerts on this database yet
+            }
+            throw $e;
+        }
+        $fired = [];
+        foreach ($rows as $r) {
+            $n = Db::exec('UPDATE alerts SET active = 0, triggered_at = ?, triggered_value = ? WHERE id = ? AND owner = ? AND active = 1',
+                [$r['fired_at'], (float) $r['fired_value'], $r['id'], $owner]);
+            if ($n) {
+                $v = (float) $r['value'];
+                $fired[] = ['id' => (int) $r['id'], 'symbol' => $r['symbol'], 'kind' => $r['kind'], 'value' => $v, 'current' => round((float) $r['fired_value'], 2),
+                            'note' => $r['note'], 'text' => self::describe($r['symbol'], $r['kind'], $v), 'at' => (string) $r['fired_at']];
+            }
+        }
+        return $fired;
+    }
+
+    /** Evaluate the visitor's active alerts; returns the ones that fired now (and the ones the host saw fire meanwhile). @return array<string,mixed> */
     public static function check(): array
     {
         Auth::ownerColumn('alerts');
+        $fired = self::settleHostEvents();
         $active = Db::all('SELECT * FROM alerts WHERE active = 1 AND owner = ?', [Auth::owner()]);
-        $fired = [];
         $quotes = self::prices(array_values(array_unique(array_column(
             array_filter($active, fn(array $a): bool => !str_starts_with($a['kind'], 'rsi')), 'symbol'))));
         foreach ($active as $a) {
@@ -148,8 +182,8 @@ final class AlertController
                 'change_above' => $current >= abs($v),          // abs: a row stored with a sign before level() existed
                 'change_below' => $current <= -abs($v),
             };
-            if ($hit) {
-                Db::exec('UPDATE alerts SET active = 0, triggered_at = NOW(), triggered_value = ? WHERE id = ?', [$current, $a['id']]);
+            // active = 1: another tab's check of the same moment told it already
+            if ($hit && Db::exec('UPDATE alerts SET active = 0, triggered_at = NOW(), triggered_value = ? WHERE id = ? AND active = 1', [$current, $a['id']])) {
                 $fired[] = ['id' => (int) $a['id'], 'symbol' => $sym, 'kind' => $a['kind'], 'value' => $v, 'current' => round($current, 2),
                             'note' => $a['note'], 'text' => self::describe($sym, $a['kind'], $v)];
             }
