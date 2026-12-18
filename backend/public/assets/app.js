@@ -438,6 +438,18 @@ const KapLive = (() => {
 })();
 
 // ------------------------------------------------------------------ page: market
+// BIST 100's change in the hero. idx: its daily closes up to the stocks' last session (asOf); q: its live
+// row, of a later day (Live.of) or null. With a live row the change is measured from the last daily close
+// when that close is of asOf, the session before, so it is the one the line below draws (the source's own
+// previous close of BIST 100 has been a session or two old). When the index's daily row is behind
+// (daily-instrument failed, Yahoo was late) that close is older still, and the row's own change is used:
+// the backend measures it from a stored close it has checked is not stale.
+const heroChange = (idx, q, asOf) => {
+  if (!q) return Number(idx.at(-1).v) / Number(idx.at(-2).v) - 1;
+  const prev = idx.at(-1);
+  return asOf && String(prev.d).slice(0, 10) === String(asOf).slice(0, 10) ? q.price / Number(prev.v) - 1 : Live.change(q);
+};
+
 async function pageMarket(v) {
   if (MARKET !== 'bist') return window.pageWorld(v, MARKET);
   const page = Live.page;
@@ -495,10 +507,7 @@ async function pageMarket(v) {
   const drawHero = (first = false) => {
     if (idx.length < 2) return;
     const last = idxLive ? idxLive.price : Number(idx.at(-1).v);
-    // the live row is of a later day than the last daily close (Live.of), so that close is the session
-    // before: measured from it, the change is the one the line below draws (the source's own previous
-    // close of BIST 100 has been a session or two old)
-    const ch = last / Number(idx.at(idxLive ? -1 : -2).v) - 1;
+    const ch = heroChange(idx, idxLive, m.as_of);
     const val = $('#idx-val');
     if (first) countUp(val, last, 2); else { val._count = (val._count || 0) + 1; val.textContent = num(last, 2); }
     const b = live ? live.breadth : (m.breadth || {});

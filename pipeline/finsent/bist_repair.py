@@ -18,11 +18,13 @@ the stores and in the serving database still carry what it used to do:
 Each symbol with a jump is asked of Yahoo once (its series since the history file's end), so a
 split Yahoo has adjusted for is found as the daily refresh finds it; the custody store explains
 the others where it can. ``--apply`` records the actions, removes the filler bars from the updates
-store, computes the stored indicators again, then in the serving database removes the filler
-rows of these symbols, writes each symbol's whole history over the old one and finds its
-patterns again from the first repaired day (``daily.rewrite_symbols``). Safe to repeat: a second
-run finds nothing left to do. Without ``--apply`` it only reads (the serving database with
-SELECTs).
+store, computes the stored indicators again, then writes each symbol's whole history over the
+old one in the serving database and finds its patterns again from the first repaired day
+(``daily.rewrite_symbols``). The serving filler rows are removed before the local step, and each
+symbol is written and committed on its own, marked done in the updates store (``repair_due``) once
+it is: so a run that stops half-way (a lost connection) is finished by running it again, and a
+run with nothing left to do changes nothing. Without ``--apply`` it only reads (the serving
+database with SELECTs).
 """
 from __future__ import annotations
 
@@ -128,18 +130,51 @@ def plan(settings: Settings, symbols: set[str] | None, manual: list[tuple[str, d
 
 
 def apply_local(settings: Settings, p: dict) -> dict:
-    """The plan into the updates store: actions recorded, jumps noted, filler bars removed, indicators computed again."""
+    """The plan into the updates store: actions recorded, jumps noted, filler bars removed, indicators
+    computed again; and the symbols whose serving rows are now due (``due``), in the same transaction."""
     path = market_refresh.updates_path(settings)
     hist_end = market_refresh.history_last_date(settings)
     with sqlite3.connect(path) as conn:
         market_refresh._ensure_table(conn)
+        _ensure_due(conn)
         for sym, ex, f, source in p["actions"]:
             adjustments.record(conn, sym, ex, f, source)
         conn.executemany("DELETE FROM model_data WHERE symbol = ? AND date = ? AND volume = 0 AND high = low",
                          [(s, d.isoformat()) for s, d in zip(p["fillers"]["symbol"], p["fillers"]["trade_date"])])
+        # kept with the local change: once it is made, the next plan no longer finds these symbols
+        conn.executemany("INSERT INTO repair_due (symbol, since) VALUES (?, ?) ON CONFLICT(symbol) DO UPDATE SET since = MIN(since, excluded.since)",
+                         [(s, d.isoformat()) for s, d in p["since"].items()])
         conn.commit()
         rows = market_refresh._rebuild(settings, conn, p["since"], hist_end)       # notes the jumps nothing explains, and empties their change
     return {"actions": len(p["actions"]), "fillers_removed": len(p["fillers"]), "rows_recomputed": rows}
+
+
+# Symbols a repair changed in the updates store whose serving rows have not been written again yet.
+# A run that stops after the local step (a lost connection, a refused write) leaves them here, and
+# the next run writes them although its own plan no longer finds anything of them.
+def _ensure_due(conn: sqlite3.Connection) -> None:
+    conn.execute("CREATE TABLE IF NOT EXISTS repair_due (symbol TEXT PRIMARY KEY, since TEXT NOT NULL)")
+
+
+def due(settings: Settings) -> dict[str, date]:
+    """{symbol: first day to write again} left by an earlier ``--apply`` that did not finish."""
+    path = market_refresh.updates_path(settings)
+    if not path.exists():
+        return {}
+    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as conn:
+        try:
+            return {s: date.fromisoformat(d[:10]) for s, d in conn.execute("SELECT symbol, since FROM repair_due")}
+        except sqlite3.OperationalError:                   # no repair has run here
+            return {}
+
+
+def _written(settings: Settings, sym: str) -> None:
+    """One symbol's serving rows are committed: its actions are pushed, it is no longer due."""
+    path = market_refresh.updates_path(settings)
+    adjustments.mark_pushed(path, [sym])
+    with sqlite3.connect(path) as conn:
+        _ensure_due(conn)
+        conn.execute("DELETE FROM repair_due WHERE symbol = ?", (sym,))
 
 
 def _filler_days(p: dict) -> dict[str, list[date]]:
@@ -162,24 +197,31 @@ def serving_counts(conn, p: dict) -> dict:
 
 def run(settings: Settings, symbols: set[str] | None, manual: list[tuple[str, date, float]], apply: bool) -> dict:
     p = plan(settings, symbols, manual)
+    left = {s: d for s, d in due(settings).items() if not symbols or s in symbols}
     out: dict = {"apply": apply,
                  "actions": [[s, str(d), round(f, 4), src] for s, d, f, src in p["actions"]],
                  "unexplained": [[s, str(d), round(r, 4)] for s, d, r in p["unexplained"]],
                  "fillers": {s: int(n) for s, n in p["fillers"].groupby("symbol").size().items()},
-                 "since": {s: str(d) for s, d in sorted(p["since"].items())}}
+                 "since": {s: str(d) for s, d in sorted(p["since"].items())},
+                 "due_from_earlier_run": {s: str(d) for s, d in sorted(left.items())}}
     with mysql_sink.connect(settings) as conn:
         out["serving_now"] = serving_counts(conn, p)
         conn.rollback()
-        if not apply or not p["since"]:
+        if not apply or not (p["since"] or left):
             return out
-        out["local"] = apply_local(settings, p)
+        # the serving filler rows go first: the plan finds them in the updates store, and once
+        # apply_local has removed them there a second run would no longer know of them
         with conn.cursor() as cur:
             for sym, days in _filler_days(p).items():         # these days of these symbols only, and only while they hold no trade
                 cur.execute(f"DELETE FROM market_daily WHERE symbol = %s AND volume_try = 0 AND trade_date IN ({','.join(['%s'] * len(days))})",
                             (sym, *days))
         conn.commit()
-        out["serving"] = daily.rewrite_symbols(settings, conn, p["since"], date.today())
-    adjustments.mark_pushed(market_refresh.updates_path(settings), sorted(p["since"]))
+        out["local"] = apply_local(settings, p)
+        todo = dict(left)
+        for s, d in p["since"].items():
+            todo[s] = min(todo.get(s, d), d)
+        # one transaction a symbol, each marked done once committed: a run that stops leaves the rest due
+        out["serving"] = daily.rewrite_symbols(settings, conn, todo, date.today(), done=lambda s: _written(settings, s))
     return out
 
 

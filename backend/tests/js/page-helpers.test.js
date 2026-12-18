@@ -110,3 +110,16 @@ test('a narrow chart gets three dates along the bottom, never more than it was g
   assert.equal(xTicks(900, 4), 4);
   assert.equal(xTicks(0), 6);          // not laid out yet: the wide answer, corrected on the first resize
 });
+
+test("BIST 100's live change is measured from the last daily close only when that close is the session before", () => {
+  const { heroChange } = cut('const heroChange = ', 'async function pageMarket(', 'heroChange');
+  globalThis.Live = { change: (q) => (q.change_pct == null ? null : q.change_pct / 100) };
+  const idx = [{ d: '2026-12-15', v: 10000 }, { d: '2026-12-16', v: 10100 }];
+  assert.ok(Math.abs(heroChange(idx, null, '2026-12-16') - 0.01) < 1e-12);                                // no live row: the last two closes
+  const q = { price: 10302, change_pct: 3.02 };
+  assert.ok(Math.abs(heroChange(idx, q, '2026-12-16') - 0.02) < 1e-12);                                   // from the 16th's close
+  assert.ok(Math.abs(heroChange(idx, q, '2026-12-16 00:00:00') - 0.02) < 1e-12);
+  assert.equal(heroChange(idx, q, '2026-12-17'), 0.0302);                // the index's row of the 17th is missing: the row's own change
+  assert.equal(heroChange(idx, { price: 10302, change_pct: null }, '2026-12-17'), null);
+  delete globalThis.Live;
+});

@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 import pandas as pd
 import pytest
 
-from finsent import adjustments, daily, instruments, market_refresh, world
+from finsent import adjustments, daily, instruments, market, market_refresh, world
 from finsent import mysql_sink
 from finsent.config import get_settings
 from finsent.market import load_auto
@@ -361,9 +361,14 @@ def store_rows(settings, symbol: str) -> dict:
         return {d: (c, p) for d, c, p in conn.execute("SELECT date, close, pct_change FROM model_data WHERE symbol = ? ORDER BY date", (symbol,))}
 
 
-def world_charts(stocks: dict, today: str) -> Http:
+def store_indicators(settings, symbol: str, day: str) -> tuple:
+    with sqlite3.connect(settings.market_updates_path) as conn:
+        return conn.execute('SELECT pct_change, "RSI_14", "MACD_12_26_9", "BBM_20_2.0_2.0" FROM model_data WHERE symbol = ? AND date = ?', (symbol, day)).fetchone()
+
+
+def world_charts(stocks: dict, today: str, index_days: tuple = ()) -> Http:
     rate = chart([("2026-11-23", 50.0), ("2026-11-24", 50.0)], today, zone="Europe/London", offset=0, at="00:00", period=("00:00", "23:59"))
-    index = bars_chart([("2026-11-20", 9000.0, 1), ("2026-11-23", 9100.0, 1), ("2026-11-24", 9200.0, 1)], today)
+    index = bars_chart([("2026-11-20", 9000.0, 1), ("2026-11-23", 9100.0, 1), ("2026-11-24", 9200.0, 1), *((d, 9300.0, 1) for d in index_days)], today)
     return Http({f"{s}.IS": bars_chart(d, today) for s, d in stocks.items()} | {"XU100.IS": index, "USDTRY=X": rate})
 
 
@@ -439,6 +444,29 @@ def test_a_bonus_issue_yahoo_has_not_adjusted_for_waits_for_the_custody_data(ful
     assert got["2026-11-23"][1] == pytest.approx(5.83 * 145694453.88 / 11048496.5 / 82.0 - 1)     # the day's own move, stored again
     assert got["2026-11-24"][1] == pytest.approx(5.90 / 5.83 - 1)
     assert adjustments.open_jumps(settings.market_updates_path, date(2026, 11, 25)) == []
+    # the new days of the run that found the explanation get their indicators too: they were
+    # computed first with the jump still unexplained (empty), and are stored after the rebuild
+    for day in ("2026-11-23", "2026-11-24", "2026-11-25"):
+        assert None not in store_indicators(settings, "KKK", day), day
+
+
+def test_custody_data_that_arrives_after_a_quiet_day_fills_that_runs_new_day(full):
+    """Jump on one run, a quiet day on the next, the custody totals before the third: the third
+    run's own day is computed on the adjusted series, not left empty for good."""
+    settings, hist = full
+    stocks = lambda extra: {"KKK": [(d, 82.0, 200) for d in hist] + extra, "FFF": [(d, 109.10, 10) for d in hist] + [(e[0], 109.10, 10) for e in extra]}  # noqa: E731
+    days = [("2026-11-23", 5.83, 9000), ("2026-11-24", 5.90, 9000), ("2026-11-25", 5.85, 9000)]
+    for n, day in enumerate(("2026-11-23", "2026-11-24")):
+        market_refresh.refresh(settings, end=date.fromisoformat(day), http=world_charts(stocks(days[:n + 1]), day), now=utc(f"{day} 16:00"))
+    assert None in store_indicators(settings, "KKK", "2026-11-24")                 # still unexplained
+    with sqlite3.connect(settings.takas_db_path) as conn:
+        conn.execute("CREATE TABLE snapshot (symbol TEXT, date TEXT, price REAL, total REAL, lots REAL, holders INTEGER, fetched_at TEXT)")
+        conn.executemany("INSERT INTO snapshot VALUES ('KKK', ?, 0, ?, 0, 1, '')", [("2026-11-19", 11048496.5), ("2026-11-20", 11048496.5),
+                                                                              ("2026-11-23", 11048496.5), ("2026-11-25", 145694453.88)])
+    market_refresh.refresh(settings, end=date(2026, 11, 25), http=world_charts(stocks(days), "2026-11-25", ("2026-11-25",)), now=utc("2026-11-25 16:00"))
+    assert adjustments.load(settings.market_updates_path)["symbol"].tolist() == ["KKK"]
+    for day in ("2026-11-23", "2026-11-24", "2026-11-25"):
+        assert None not in store_indicators(settings, "KKK", day), day
 
 
 def test_a_step_in_the_ratio_of_closes_is_a_split_and_a_single_odd_close_is_not():
@@ -470,10 +498,12 @@ def test_indicators_that_still_reach_over_an_unexplained_jump_are_left_empty():
     assert market_refresh._blank_after_jumps(calm)[1] == []
 
 
-def test_the_one_off_repair_reads_only_until_asked_and_then_mends_both_sides(full, monkeypatch):
-    from finsent import bist_repair
-    settings, hist = full
-    new = ["2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26"]
+REPAIR_DAYS = ["2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26"]
+
+
+def repair_fixture(settings, hist, monkeypatch) -> Serving:
+    """KKK: PKART's bonus issue the custody data explains; FFF: three filler bars, then a jump."""
+    new = REPAIR_DAYS
     with sqlite3.connect(settings.market_updates_path) as conn:
         market_refresh._ensure_table(conn)
         rows = [("KKK", d, c, c, c * 1.01, c * 0.99, 100.0, 1e6, -0.93 if d == new[0] else 0.0) for d, c in zip(new, (5.83, 5.90, 5.85, 5.80))]
@@ -492,6 +522,14 @@ def test_the_one_off_repair_reads_only_until_asked_and_then_mends_both_sides(ful
     db.db.execute("INSERT INTO patterns (symbol, trade_date, pattern) VALUES ('KKK', '2026-11-23', 'rsi_oversold')")
     monkeypatch.setattr(mysql_sink, "connect", db.connect)
 
+    return db
+
+
+def test_the_one_off_repair_reads_only_until_asked_and_then_mends_both_sides(full, monkeypatch):
+    from finsent import bist_repair
+    settings, hist = full
+    db = repair_fixture(settings, hist, monkeypatch)
+
     dry = bist_repair.run(settings, None, [], apply=False)
     assert dry["actions"] == [["KKK", "2026-11-23", pytest.approx(13.1868, abs=1e-4), "takas"]]
     assert dry["unexplained"] == [["FFF", "2026-11-26", pytest.approx(round(14.36 / 109.10, 4))]] and dry["fillers"] == {"FFF": 3}
@@ -509,3 +547,84 @@ def test_the_one_off_repair_reads_only_until_asked_and_then_mends_both_sides(ful
     assert adjustments.pending(settings.market_updates_path) == {}
     again = bist_repair.run(settings, None, [], apply=False)                      # a second run finds nothing more to do
     assert again["actions"] == [] and again["fillers"] == {} and [u[0] for u in again["unexplained"]] == ["FFF"]
+    assert again["due_from_earlier_run"] == {}
+
+
+def test_a_repair_that_stops_half_way_is_finished_by_running_it_again(full, monkeypatch):
+    """The serving step fails on KKK after FFF was committed (a lost connection, a refused write):
+    the local step is done and the plan no longer finds KKK's action or FFF's fillers, but the
+    filler rows are already gone from the serving side, and a second --apply writes KKK."""
+    from finsent import bist_repair
+    settings, hist = full
+    db = repair_fixture(settings, hist, monkeypatch)
+    real = mysql_sink.upsert
+
+    def failing(conn, table, df, *a, **k):
+        if table == "market_daily" and "KKK" in set(df["symbol"]):
+            raise RuntimeError("Lost connection to MySQL server during query")
+        return real(conn, table, df, *a, **k)
+
+    monkeypatch.setattr(mysql_sink, "upsert", failing)
+    with pytest.raises(RuntimeError):
+        bist_repair.run(settings, None, [], apply=True)
+    assert db.rows("SELECT COUNT(*) FROM market_daily WHERE symbol = 'FFF' AND volume_try = 0") == [(0,)]
+    assert db.rows("SELECT COUNT(*) FROM market_daily WHERE symbol = 'KKK'") == [(0,)]            # rolled back, not half written
+    assert db.rows("SELECT COUNT(*) FROM market_daily WHERE symbol = 'FFF'") != [(0,)]           # FFF's own transaction stays
+    assert adjustments.pending(settings.market_updates_path) == {"KKK": date(2026, 11, 23)}
+
+    monkeypatch.setattr(mysql_sink, "upsert", real)
+    dry = bist_repair.run(settings, None, [], apply=False)
+    assert dry["actions"] == [] and dry["fillers"] == {} and dry["due_from_earlier_run"] == {"KKK": "2026-11-23"}
+    out = bist_repair.run(settings, None, [], apply=True)
+    assert "KKK" in out["serving"]["symbols"]
+    assert db.rows("SELECT close FROM market_daily WHERE symbol = 'KKK' AND trade_date = ?", (hist[-1],))[0][0] == pytest.approx(82.0 / 13.1868, abs=1e-4)
+    assert db.rows("SELECT COUNT(*) FROM patterns WHERE pattern = 'rsi_oversold'") == [(0,)]
+    assert adjustments.pending(settings.market_updates_path) == {} and bist_repair.due(settings) == {}
+
+
+def test_each_rewritten_symbol_is_its_own_transaction(full, monkeypatch):
+    settings, hist = full
+    db = repair_fixture(settings, hist, monkeypatch)
+    commits = []
+    monkeypatch.setattr(db, "commit", lambda: (commits.append(db.db.execute("SELECT DISTINCT symbol FROM market_daily ORDER BY symbol").fetchall()), db.db.commit()))
+    marked = []
+    out = daily.rewrite_symbols(settings, db, {"FFF": date(2026, 11, 26), "KKK": date(2026, 11, 23), "ZZZ": date(2026, 11, 23)}, date(2026, 11, 27), done=marked.append)
+    assert out["symbols"] == ["FFF", "KKK", "ZZZ"] and len(commits) == 2
+    assert commits[0] == [("FFF",)] and commits[1] == [("FFF",), ("KKK",)]
+    assert marked == ["FFF", "KKK", "ZZZ"]                     # ZZZ has no rows: nothing to write, nothing left due
+
+
+def test_a_failed_rewrite_does_not_fail_the_days_load(full, monkeypatch):
+    """The day's rows are committed before the rewrite: an error there is logged and reported, the
+    symbols it did not reach stay pending for the next evening, and the run itself is not failed."""
+    settings, _ = full
+    db = Serving("CREATE TABLE market_daily (symbol, trade_date, PRIMARY KEY (symbol, trade_date));")
+    monkeypatch.setattr(mysql_sink, "connect", db.connect)
+    monkeypatch.setattr(daily, "kap_codes", lambda conn, today: set())
+    monkeypatch.setattr(market_refresh, "refresh", lambda *a, **k: {"rows": 0})
+    monkeypatch.setattr(daily, "local_days", lambda settings, since: {})
+    monkeypatch.setattr(daily, "serving_days", lambda conn, since: {})
+
+    def boom(*a, **k):
+        raise RuntimeError("Transaction is too large")
+
+    monkeypatch.setattr(daily, "rewrite_adjusted", boom)
+    out = daily.bist(settings, now=datetime(2026, 11, 24, 19, 0))
+    assert out["rewritten"] == {"error": "Transaction is too large"} and out["failed"] == 0 and out["changed"] is False
+
+
+def test_every_extract_market_reader_gets_the_prices_on_todays_scale(full):
+    """forecast, forecast3, kap_topics and the jobs read through extract_market: after a recorded
+    action they get the days before it divided by its factor, in both stores' readers (by design:
+    a 1:2 split is not a -50 % day for a model; the weekly retrain trains on the same series)."""
+    settings, hist = full
+    with sqlite3.connect(settings.market_updates_path) as conn:
+        market_refresh._ensure_table(conn)
+        conn.execute("INSERT INTO model_data (symbol, date, close, volume_try) VALUES ('KKK', '2026-11-23', 41.0, 1e6)")
+        adjustments.record(conn, "KKK", date(2026, 11, 23), 2.0, "manual")
+    for source in ("auto", "sqlite"):
+        got = market.extract_market(replace(settings, market_source=source), date(2026, 11, 1), date(2026, 11, 23), ["KKK", "FFF"])
+        kkk = got[got["symbol"] == "KKK"].set_index("trade_date")["close"]
+        assert kkk[date.fromisoformat(hist[-1])] == pytest.approx(41.0), source              # 82 before the split, on today's scale
+        assert (got.loc[got["symbol"] == "FFF", "close"] == 109.10).all(), source            # another symbol is left as it was
+    assert market.extract_market(settings, date(2026, 11, 23), date(2026, 11, 23), ["KKK"])["close"].tolist() == [41.0]

@@ -40,6 +40,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
+from typing import Callable
 
 from . import adjustments, market, market_refresh, mysql_sink, patterns, world
 from .config import Settings, get_settings
@@ -106,25 +107,37 @@ def kap_codes(conn, today: date) -> set[str]:
         return {str(r[0]) for r in cur.fetchall()}
 
 
-def rewrite_symbols(settings: Settings, conn, since: dict[str, date], today: date) -> dict:
+def rewrite_symbols(settings: Settings, conn, since: dict[str, date], today: date,
+                    done: Callable[[str], None] | None = None) -> dict:
     """Symbols whose stored rows changed after they were written to the serving database (a split
     or a bonus issue recorded, a repair): every row of their history written over the old one, on
     today's scale, and their patterns from ``since[symbol]`` on detected again (the old ones were
     found on the jump: "rsi_oversold", "bollinger_breakout_down" on a 1:13 bonus issue). Writing
     over, not replacing: this host is not the only writer; only these symbols' patterns rows from
-    that day are removed first, because a pattern no longer found has no row to be written over."""
+    that day are removed first, because a pattern no longer found has no row to be written over.
+
+    Each symbol is a transaction of its own (its rows, then its patterns, committed): the cloud
+    database bounds a transaction's size, and a hundred whole histories in one (a repair) would go
+    over it and roll back everything. ``done(symbol)`` is called after each commit, so a run that
+    fails half-way leaves only the symbols it had not reached to the next one."""
     symbols = sorted(since)
     frame = market.load_auto(settings, date(1990, 1, 1), today, symbols)
     frame, _ = dedup_market(frame)
-    rows = mysql_sink.upsert(conn, "market_daily", frame, mysql_sink.MARKET_COLS, batch=5000)
-    found = 0
-    with conn.cursor() as cur:
-        for sym in symbols:
-            bars = frame[(frame["symbol"] == sym) & (frame["trade_date"] >= since[sym] - timedelta(days=PATTERN_DAYS))]
-            pats = patterns.detect_patterns(bars, only_from=since[sym])
+    rows = found = 0
+    for sym, bars in frame.groupby("symbol", sort=True):
+        if sym not in since:
+            continue
+        rows += mysql_sink.upsert(conn, "market_daily", bars, mysql_sink.MARKET_COLS, batch=2000)
+        pats = patterns.detect_patterns(bars[bars["trade_date"] >= since[sym] - timedelta(days=PATTERN_DAYS)], only_from=since[sym])
+        with conn.cursor() as cur:
             cur.execute("DELETE FROM patterns WHERE symbol = %s AND trade_date >= %s", (sym, since[sym]))
-            found += mysql_sink.upsert(conn, "patterns", pats, mysql_sink.PATTERN_COLS)
-    conn.commit()
+        found += mysql_sink.upsert(conn, "patterns", pats, mysql_sink.PATTERN_COLS)
+        conn.commit()
+        if done:
+            done(sym)
+    for sym in sorted(set(symbols) - set(frame["symbol"])):      # no rows left to write (every bar a filler): nothing more is due
+        if done:
+            done(sym)
     log.warning("daily bist: the history of %s was written again (%d rows, %d patterns)", ", ".join(symbols), rows, found)
     return {"symbols": symbols, "rows": rows, "patterns": found}
 
@@ -132,14 +145,13 @@ def rewrite_symbols(settings: Settings, conn, since: dict[str, date], today: dat
 def rewrite_adjusted(settings: Settings, conn, today: date) -> dict:
     """The symbols with a split or bonus issue the serving database has not seen yet
     (``adjustments.pending``), at most ``REWRITE_SYMBOLS`` a run (the rest are still due for the
-    next one): ``rewrite_symbols`` from their ex_date."""
+    next one): ``rewrite_symbols`` from their ex_date, each marked pushed once it is committed."""
     path = market_refresh.updates_path(settings)
     due = adjustments.pending(path)
     if not due:
         return {}
     symbols = sorted(due)[:REWRITE_SYMBOLS]
-    out = rewrite_symbols(settings, conn, {s: due[s] for s in symbols}, today)
-    adjustments.mark_pushed(path, symbols)
+    out = rewrite_symbols(settings, conn, {s: due[s] for s in symbols}, today, done=lambda s: adjustments.mark_pushed(path, [s]))
     return out | {"left": len(due) - len(symbols)}
 
 
@@ -168,7 +180,14 @@ def bist(settings: Settings, now: datetime | None = None, http: world.Http | Non
             frame, _ = dedup_market(frame[frame["trade_date"].isin(set(days))])
             out["rows"] = mysql_sink.upsert(conn, "market_daily", frame, mysql_sink.MARKET_COLS, batch=5000)
             conn.commit()
-        rewritten = rewrite_adjusted(settings, conn, today)
+        # the day's rows are committed above: a failed rewrite does not make the day's load a
+        # failure; the symbols it did not reach stay pending and the next run takes them
+        try:
+            rewritten = rewrite_adjusted(settings, conn, today)
+        except Exception as exc:  # noqa: BLE001
+            mysql_sink.quiet_rollback(conn)
+            log.warning("daily bist: rewriting the adjusted histories stopped: %s", exc)
+            rewritten = {"error": str(exc)[:300]}
         if rewritten:
             out["rewritten"] = rewritten
     out["changed"] = out["rows"] > 0 or bool(rewritten.get("rows"))

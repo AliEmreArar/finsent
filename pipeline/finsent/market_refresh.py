@@ -367,7 +367,10 @@ def _indicators(settings: Settings, bars: pd.DataFrame, first: dict[str, date], 
         rows, jumps = build()
         known = {(s, d) for s, d, _ in jumps}
         explained = _takas_actions(settings, conn, jumps + [j for j in adjustments.open_jumps(path, end) if (j[0], j[1]) not in known])
-        if set(explained) & {s for s, _, _ in jumps}:
+        # computed again whenever the custody data explained a jump, not only one of the new days:
+        # it usually explains one an earlier run noted, and the new days were computed above with
+        # that jump still in the series (empty). _rebuild below reaches only the stored days.
+        if explained:
             rows, jumps = build()
         for sym, day, ratio in jumps:                # left: the custody data does not show it (yet)
             adjustments.note_jump(conn, sym, day, ratio)

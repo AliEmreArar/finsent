@@ -177,7 +177,15 @@ Bilmen gerekenler:
   günden itibaren yeniden bulunur (koşu başına en çok 20 hisse). İşlemsiz ve aralıksız dolgu
   çubukları (Yahoo'nun kaybettiği kodlarda donmuş fiyat, hacim 0) saklanmaz. Bu kurallardan önce
   yazılmış satırlar için bir kerelik onarım: `python -m finsent.bist_repair` (önce kuru koşu,
-  sonra `--apply`).
+  sonra `--apply`). Onarım veritabanına hisse hisse yazar, her hisse ayrı bir işlem; yarıda
+  kalırsa (bağlantı koptu) aynı komut yeniden çalıştırılınca kalan hisseleri yazar (kuru koşuda
+  `due_from_earlier_run`). `daily-bist` içindeki yeniden yazma hata verirse günün satırları yine
+  yazılmış sayılır; kalan hisseler ertesi akşam yazılır.
+  Bu düzeltilmiş fiyatları depoları `market.extract_market` ile okuyan her şey görür: tahmin
+  (`forecast`, `forecast3`), KAP konu çalışması ve günlük işler. Bir eylem kaydedildiğinde o
+  hissenin tahmin girdisi değişir (bölünme günü artık %-50 bir gün değildir); modeller bu seriyle
+  Cumartesi `research-weekly`'de yeniden eğitilir. Depoları doğrudan okuyan `alpha.py` ham
+  fiyatları görmeye devam eder.
 - **ABD günü takvimle.** `daily-world` ABD'yi New York borsasının takviminden (tatiller dahil)
   bilir: depodaki son gün biten son seanstan eskiyse güncelleme çalışır. Önceden endeksin tek
   çubuğuna bakılıyordu; kapanışı henüz dolmamış bir çubuk "yeni seans yok" sayılıp gün sessizce
