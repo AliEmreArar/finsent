@@ -1228,13 +1228,23 @@ final class AgentTools
             $horizons[] = $row;
             $notes[] = $evidence . '.';
         }
-        $drv = fn(string $k): array => array_map(fn($d) => ['feature' => (string) ($d['label'] ?? $d['key'] ?? ''),
-            'stock_percentile' => $pct(isset($d['pct']) ? (float) $d['pct'] : null)], $f['drivers'][$k] ?? []);
+        // the drivers are read off the 20-day model: they explain its rank only, so with no signal at 20 days they are
+        // not given at all (as on the card and in the explanation), never as the reasons of the 1-week rank
+        $month = false;
+        foreach ($f['horizons'] ?? [] as $h) {
+            if ((int) ($h['days'] ?? 0) === 20 && ($h['show'] ?? false)) {
+                $month = true;
+            }
+        }
+        $drv = fn(string $k): array => $month ? array_map(fn($d) => ['feature' => (string) ($d['label'] ?? $d['key'] ?? ''),
+            'stock_percentile' => $pct(isset($d['pct']) ? (float) $d['pct'] : null)], $f['drivers'][$k] ?? []) : [];
         return [
             'model_version' => 'v3', 'kind' => 'relative_ranking',
             'horizons' => $horizons,
             'drivers' => ['pushing_rank_up' => $drv('up'), 'pushing_rank_down' => $drv('down'),
-                          'how' => '1 aylık (20 işlem günü) modelin doğrusal bir okuması, 1 haftalık sırayı açıklamaz: hisse bu özelliklerde diğer hisseler arasında hangi yüzdelikte, ve bu onu sırada yukarı ya da aşağı itiyor'],
+                          'how' => $month
+                              ? '1 aylık (20 işlem günü) modelin doğrusal bir okuması, 1 haftalık sırayı açıklamaz: hisse bu özelliklerde diğer hisseler arasında hangi yüzdelikte, ve bu onu sırada yukarı ya da aşağı itiyor'
+                              : '1 aylık ufukta güvenilir sinyal olmadığı için etken verilmiyor: etkenler yalnız 1 aylık sırayı açıklar; 1 haftalık sıraya gerekçe olarak etken sayma.'],
             'explanation' => $f['explanation'] ?? null,
             'model' => ['trained_to' => $f['model']['trained_to'] ?? null, 'evidence_years' => $f['model']['evidence_years'] ?? null],
             'reliability_note' => implode(' ', $notes),

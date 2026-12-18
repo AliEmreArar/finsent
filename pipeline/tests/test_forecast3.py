@@ -113,13 +113,29 @@ def test_collinear_features_are_one_driver_never_on_both_sides():
     m = {"ridge_columns": ["cs_mom_12_1", "cs_ret_250", "cs_ret_120", "cs_vol_60", "cs_ret_60"], "ridge": R()}
     d = f3.drivers(m, {"cs_mom_12_1": 0.89, "cs_ret_250": 0.92, "cs_ret_120": 0.96, "cs_vol_60": 0.3, "cs_ret_60": 0.7})
     keys = [x["key"] for x in d["up"]] + [x["key"] for x in d["down"]]
-    assert keys.count("momentum") == 1 and not {"mom_12_1", "ret_250", "ret_120"} & set(keys)
+    assert keys.count("momentum") == 1 and not {"mom_12_1", "ret_250", "ret_120", "ret_60"} & set(keys)
     mom = next(x for x in d["up"] if x["key"] == "momentum")        # 0.9*0.39 - 0.6*0.42 + 0.3*0.46 > 0
-    assert mom["label"] == f3.GROUPS["momentum"][1] and mom["pct"] == round((0.89 + 0.92 + 0.96) / 3, 3)
+    assert mom["label"] == f3.GROUPS["momentum"][1] and mom["pct"] == round((0.89 + 0.92 + 0.96 + 0.7) / 4, 3)
     assert [x["key"] for x in d["down"]] == []                       # vol_60 below the middle with a negative weight lifts it
-    assert [x["key"] for x in d["up"]] == ["momentum", "vol_60", "ret_60"]
+    assert [x["key"] for x in d["up"]] == ["momentum", "vol_60"]    # ret_60 is in the momentum group too
     # a group whose members pull down in sum is named once, on the down side
     class R2:
         coef_ = np.array([0.2, -0.9])
     d = f3.drivers({"ridge_columns": ["cs_mom_12_1", "cs_ret_250"], "ridge": R2()}, {"cs_mom_12_1": 0.9, "cs_ret_250": 0.9})
     assert d["up"] == [] and [x["key"] for x in d["down"]] == ["momentum"]
+
+
+def test_a_stock_high_on_every_window_gets_no_return_driver_on_both_sides():
+    # the 3-month return weighted against 12-month momentum, RSI against the last month's return, the 52-week high
+    # against the 6-month return: each pair is one driver, so the card never says "3 ayın getirisi (yüksek)" pulls
+    # down next to "momentum (yüksek)" pulling up
+    cols = ["ret_60", "mom_12_1", "ret_120", "dist_hi", "ret_20", "rsi_14", "bb_pos", "rev_5"]
+    w = [-0.7, 0.9, 0.2, -0.3, 0.4, -0.5, -0.2, 0.1]
+
+    class R:
+        coef_ = np.array(w)
+    d = f3.drivers({"ridge_columns": ["cs_" + c for c in cols], "ridge": R()}, {"cs_" + c: 0.95 for c in cols})
+    up, down = {x["key"] for x in d["up"]}, {x["key"] for x in d["down"]}
+    assert not set(cols) & (up | down)                               # no member is named alone
+    assert not up & down and (up | down) <= {"momentum", "short"}
+    assert f3.GROUPS["momentum"][1] == "orta-uzun vadeli momentum (3-12 ay)"

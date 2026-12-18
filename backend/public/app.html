@@ -23,6 +23,9 @@
 <script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/lib/codemirror.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/javascript/javascript.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/addon/edit/matchbrackets.min.js"></script>
+<!-- the indicator formulas (the strategy engine): loaded by chart-ind.js only when one is switched on. Only its address
+     is named here, so that it carries its version (index.php); a meta tag downloads nothing. -->
+<meta name="engine-src" content="/assets/strategy/engine.js">
 </head>
 <body>
 <aside class="sidebar">
@@ -106,8 +109,6 @@
 <script src="/assets/kap-live.js"></script>
 <script src="/assets/app.js"></script>
 <script src="/assets/chart-ind.js"></script>
-<!-- the indicator formulas (the strategy engine): loaded by chart-ind.js when one is switched on; named here so the address carries its version -->
-<link rel="prefetch" as="script" href="/assets/strategy/engine.js" id="engine-src">
 <script src="/assets/tabbar.js"></script>
 <script src="/assets/agent-md.js"></script>
 <script src="/assets/agent-plan.js"></script>

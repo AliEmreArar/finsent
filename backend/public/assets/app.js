@@ -605,6 +605,9 @@ let lw = null;
 const ST_SECTIONS = [['Grafik', ['px-card']], ['Özet', ['st-sum']], ['Tahmin', ['fc-card', 'gfc-card', 'mb-card']], ['Analiz', ['gold-card', 'wa-sec']],
   ['Takas/AKD', ['tk-card', 'akd-card']], ['VİOP', ['vp-card']], ['Fonlar', ['fh-card']], ['Finansallar', ['fin-card']], ['Yorum', ['st-talk']], ['KAP', ['kap-card']]];
 const stockSections = (has) => ST_SECTIONS.map(([label, ids]) => ({ label, id: ids.find(has) })).filter((s) => s.id);
+// the section a tap on tab i leads to: its own while it is on the page, else the next one still there (a lazy card
+// that found nothing removes itself), else the nearest above
+const sectionFor = (secs, i, alive) => secs.slice(i).concat(secs.slice(0, i).reverse()).find(alive) || null;
 // A strip of section tabs under the header (a phone only, app.css): a tap scrolls to the section, and the tab of
 // the section on screen is lit as the page scrolls (scroll-spy). All sections stay on the page: their loaders and
 // the live KAP list keep working as they are. Rebuilt when a card arrives or leaves (VİOP, a market's own cards).
@@ -618,7 +621,7 @@ function stockTabs(v) {
   const offset = () => top() + nav.offsetHeight + 8;
   const mark = (i) => {
     cur = i;
-    [...nav.children].forEach((b, k) => { b.classList.toggle('on', k === i); b.toggleAttribute('aria-current', k === i); });
+    [...nav.children].forEach((b, k) => { b.classList.toggle('on', k === i); if (k === i) b.setAttribute('aria-current', 'location'); else b.removeAttribute('aria-current'); });
     const b = nav.children[i];
     if (b) nav.scrollTo({ left: b.offsetLeft - (nav.clientWidth - b.offsetWidth) / 2, behavior: 'smooth' });
   };
@@ -643,22 +646,33 @@ function stockTabs(v) {
     nav.innerHTML = found.map((s, i) => `<button type="button" data-i="${i}">${esc(s.label)}</button>`).join('');
     spy();
   };
-  // a card above the target can grow while the page scrolls (its data arrives as it comes near): aligned once more at the end
-  const go = (el) => {
+  // a card above the target can grow while the page scrolls (its data arrives as it comes near): aligned once more
+  // at the end. The Takas/AKD and Fonlar cards load as they come near and remove themselves when there is nothing
+  // to show (most small stocks have no fund holders): a target gone on the way gives way to the next section that
+  // is still there, so the page does not stop in the middle of another card.
+  const go = (i) => {
+    const list = secs;
+    const target = () => sectionFor(list, i, (s) => s.el.isConnected)?.el;
+    let el = target();
+    if (!el) return;
     const y = () => el.getBoundingClientRect().top + window.scrollY - offset();
     window.scrollTo({ top: y(), behavior: 'smooth' });
     let done = false;
-    const fix = () => { if (done) return; done = true; if (el.isConnected && Math.abs(el.getBoundingClientRect().top - offset()) > 4) window.scrollTo({ top: y() }); };
+    const fix = () => {
+      if (done) return;
+      done = true;
+      if (!el.isConnected) el = target();
+      if (el && Math.abs(el.getBoundingClientRect().top - offset()) > 4) window.scrollTo({ top: y() });
+    };
     if ('onscrollend' in window) window.addEventListener('scrollend', fix, { once: true });
     setTimeout(fix, 1200);
   };
   nav.onclick = (e) => {
     const b = e.target.closest('button');
-    const s = b && secs[Number(b.dataset.i)];
-    if (!s) return;
-    if (!s.el.isConnected) { build(); return; }
-    mark(Number(b.dataset.i));
-    go(s.el);
+    const i = b ? Number(b.dataset.i) : -1;
+    if (!secs[i]) return;
+    mark(i);
+    go(i);
   };
   const place = () => { nav.style.top = `${top()}px`; };
   const onScroll = () => {
@@ -682,7 +696,14 @@ let stockToolsBound = false;
 function stockTools() {
   const card = $('#px-card'), more = $('#more-btn'), pen = $('#draw-btn');
   if (!card) return;
-  more.onclick = (e) => { e.stopPropagation(); more.setAttribute('aria-expanded', String(card.classList.toggle('more-open'))); };
+  more.onclick = (e) => {
+    e.stopPropagation();
+    const on = card.classList.toggle('more-open');
+    more.setAttribute('aria-expanded', String(on));
+    // the indicator menu (chart-ind.js) opens at the same spot: one at a time
+    const ind = document.getElementById('ind-menu');
+    if (on && ind && !ind.hidden) { ind.hidden = true; document.getElementById('ind-btn')?.setAttribute('aria-expanded', 'false'); }
+  };
   pen.onclick = () => {
     const on = card.classList.toggle('draw-open');
     pen.setAttribute('aria-pressed', String(on));
@@ -712,8 +733,8 @@ function whenNear(id, fn) {
   io.observe(el);
   window.addEventListener('hashchange', () => io.disconnect(), { once: true });     // left the page before scrolling down
 }
-// The key figures beside the returns: valuation from the latest statements (financials.js asks once for the card
-// too) and the average daily turnover. A figure that does not exist (a loss-making firm's P/E, a coin's book) is left out.
+// The key figures beside the returns: valuation from the latest statements (financials.js finRatios, a light answer:
+// the statements wait for their card) and the average daily turnover. A figure that does not exist (a loss-making firm's P/E, a coin's book) is left out.
 async function renderValuation(sym, m, withFin) {
   const box = $('#st-val');
   if (!box) return;
@@ -723,9 +744,9 @@ async function renderValuation(sym, m, withFin) {
   const tail = vol > 0 ? [item('Ort. günlük hacim', usd ? cashIn(vol, 'USD') : money(vol), 'Son 1 yılın ortalama günlük işlem hacmi')] : [];
   const paint = (head) => { const all = [...head, ...tail]; box.innerHTML = all.join(''); box.hidden = !all.length; };
   paint([]);
-  if (!withFin || !window.finData) return;
+  if (!withFin || !window.finRatios) return;
   let d;
-  try { d = await window.finData(sym); } catch { return; }
+  try { d = await window.finRatios(sym); } catch { return; }
   if (!box.isConnected || window.__stock?.sym !== sym) return;
   const r = d?.ratios || {}, cur = d?.currency;
   const amount = (v) => (cur === 'USD' ? cashIn(v, 'USD') : money(v));
@@ -1384,7 +1405,7 @@ const FC_REL = { 'güçlü': 'tutarlı', orta: 'kısmen tutarlı', 'zayıf': 'tu
 // "2024'ten", "2020'den", "2026'dan": the ablative a year is read with (its last spoken word decides)
 const yearFrom = (y) => {
   const n = Number(y), one = n % 10, ten = Math.floor(n / 10) % 10;
-  const soft = { 0: [, 'dan', 'den', 'dan', 'tan', 'den', 'tan', 'ten', 'den', 'dan'][ten] || 'den', 1: 'den', 2: 'den', 3: 'ten', 4: 'ten', 5: 'ten', 6: 'dan', 7: 'den', 8: 'den', 9: 'dan' }[one];
+  const soft = { 0: ['den', 'dan', 'den', 'dan', 'tan', 'den', 'tan', 'ten', 'den', 'dan'][ten], 1: 'den', 2: 'den', 3: 'ten', 4: 'ten', 5: 'ten', 6: 'dan', 7: 'den', 8: 'den', 9: 'dan' }[one];
   return `${n}'${n % 100 === 0 ? 'den' : soft}`;
 };
 function fcModelLine(hz) {
@@ -2191,9 +2212,10 @@ function searchHint(full, room, measure) {
   return [full, short].find((t) => measure(t) <= room) || 'Ara…';
 }
 let fitSearchHint = () => {};      // set by initSearch: the box knows its own width and font
-// The markets whose prices of the moment the search box asks for: the selected one first, then the others and the
-// instruments, each only when no fresh answer is held (held: market -> bool). Prices in the list are the page's.
-const searchWarm = (current, markets, held) => [current, ...markets.filter((k) => k !== current), 'instrument'].filter((k) => !held(k));
+// The markets whose prices of the moment the search box asks for: only those of the rows it shows (a live answer is a
+// market's whole table, hundreds of rows for BIST), each once, and only when no fresh answer is held (held: market ->
+// bool). Rows: { mk } (a page row has none). Prices in the list are the page's.
+const searchWarm = (rows, held) => [...new Set(rows.map((r) => r.mk).filter(Boolean))].filter((k) => !held(k));
 function initSearch() {
   loadSymbols();
   const input = $('#search'), box = $('#search-results');
@@ -2227,11 +2249,11 @@ function initSearch() {
     api('/metals').then((d) => { have = Object.fromEntries((d.symbols || []).map((s) => [s.symbol, s])); find(); }).catch(() => {});
   };
   // The prices of the moment, as the pages show them: the stock page does not ask for its market's live answer, and
-  // what Piyasa asked for is old after a few minutes, so the box asks itself each time it is used, for any market
+  // what Piyasa asked for is old after a few minutes, so the box asks itself, for the markets of the rows it shows
   // whose answer is not held. Live.once returns a held answer without a request and shares one in flight, so this is
-  // one small request per market every few minutes at most.
+  // one request per market shown every few minutes at most, and none for a tap on the empty box.
   const tried = {};           // market -> when the box last asked (a source that does not answer is not asked on every key)
-  const warm = () => searchWarm(MARKET, Object.keys(MARKETS), (k) => !!Live.held(k) || Date.now() - (tried[k] || 0) < 30e3).forEach((k) => {
+  const warm = () => searchWarm(hits, (k) => !!Live.held(k) || Date.now() - (tried[k] || 0) < 30e3).forEach((k) => {
     tried[k] = Date.now();
     Live.once(k).then((a) => {
       if (!a) return;
@@ -2258,6 +2280,7 @@ function initSearch() {
         const m = have?.[s.symbol], w = !m && s.needs && s.needs !== 'metals' ? (SYMBOLS_OF[s.needs] || []).find((x) => x.symbol === s.symbol) : null;
         const p = m ? fresh('instrument', s.symbol, m.as_of, m.close, m.change_1d) : w ? fresh(s.needs, s.symbol, w.trade_date, w.close, w.pct_change) : {};
         add(searchScore(q, foldTr(s.symbol), foldTr(s.title), s.keys), { key: s.symbol, href: `#/hisse/${s.symbol}`, symbol: s.symbol, title: s.title, tag: s.kind,
+          mk: m ? 'instrument' : w ? s.needs : null,
           weight: SEARCH_PINNED, dec: m ? instDec(s.symbol, p.close) : null, ...p });
       }
       for (const p of SEARCH_PAGES) {
@@ -2269,7 +2292,7 @@ function initSearch() {
           const n = searchScore(q, foldTr(s.symbol), foldTr(s.title), '');
           // a hit in another market counts a little less than the same kind of hit in the selected one
           if (n < 0) continue;
-          add(n + (market === MARKET ? 0 : 0.3), { key: s.symbol, href: `#/hisse/${s.symbol}`, symbol: s.symbol, title: cleanTitle(s.title), tag: market === MARKET ? '' : MARKETS[market].name,
+          add(n + (market === MARKET ? 0 : 0.3), { key: s.symbol, href: `#/hisse/${s.symbol}`, symbol: s.symbol, title: cleanTitle(s.title), tag: market === MARKET ? '' : MARKETS[market].name, mk: market,
             weight: Number(s.volume_try) || 0, ...fresh(market, s.symbol, s.trade_date, s.close, s.pct_change) });
         }
       }
@@ -2277,6 +2300,7 @@ function initSearch() {
     }
     hl = Math.min(hl, Math.max(0, hits.length - 1));
     render();
+    warm();
   };
   const render = () => {
     const q = input.value.trim();
@@ -2289,8 +2313,8 @@ function initSearch() {
     box.querySelector('a.hl')?.scrollIntoView({ block: 'nearest' });
   };
   const close = () => { input.value = ''; hits = []; render(); };
-  input.onfocus = () => { widen(); warm(); };
-  input.oninput = () => { widen(); warm(); hl = 0; find(); };
+  input.onfocus = () => { widen(); if (input.value.trim()) find(); };
+  input.oninput = () => { widen(); hl = 0; find(); };
   input.onkeydown = (e) => {
     if (e.key === 'ArrowDown') { hl = Math.min(hl + 1, hits.length - 1); render(); e.preventDefault(); }
     if (e.key === 'ArrowUp') { hl = Math.max(hl - 1, 0); render(); e.preventDefault(); }

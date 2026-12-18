@@ -317,10 +317,13 @@ LABELS = {
 # Features that measure one thing over neighbouring windows. The ridge is fitted on all of them, and on such
 # collinear inputs it splits one effect into a large positive and a large negative weight (12-month momentum up,
 # the last year's return down: momentum less the last month's reversal). Named one by one, the two read as a
-# contradiction; their pulls are summed and named once.
+# contradiction; their pulls are summed and named once. Price-position indicators go with the returns of their own
+# window: the 52-week high with the 3-12 month returns, RSI(14) and the Bollinger position (both 14-20 days) with the
+# last month's return. The short and the 3-12 month groups stay apart: their windows barely overlap (mom_12_1 skips
+# the last month on purpose) and a past month's reversal against a longer trend is a real, separate effect.
 GROUPS = {
-    "momentum": (("ret_120", "ret_250", "mom_12_1", "resid_mom"), "orta-uzun vadeli momentum (6-12 ay)"),
-    "short": (("rev_1", "rev_5", "ret_20"), "kısa vadeli getiri (son 1 gün-1 ay)"),
+    "momentum": (("ret_60", "ret_120", "ret_250", "mom_12_1", "resid_mom", "dist_hi"), "orta-uzun vadeli momentum (3-12 ay)"),
+    "short": (("rev_1", "rev_5", "ret_20", "rsi_14", "bb_pos"), "kısa vadeli getiri (son 1 günden 1 aya)"),
     "vol": (("vol_20", "vol_60", "ivol_60", "range_20"), "oynaklık"),
     "value": (("bm", "ep", "sp", "cfp", "ebitda_ev"), "ucuzluk (değerleme oranları)"),
 }

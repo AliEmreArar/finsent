@@ -133,18 +133,21 @@
     bind('fin-mode', 'mode');
   }
 
-  // One answer per stock for a few minutes: the stock page's key figures (F/K, PD/DD, app.js renderValuation) read
-  // the same answer as this card, so the two never disagree and the server is asked once.
+  // One answer per stock and address for a few minutes. Every stock page asks for the light one (finRatios: F/K,
+  // PD/DD, market value for app.js renderValuation, and whether this card has anything to show); the statements
+  // themselves (a few hundred KB of periods and lines) only when the card comes near the screen.
   const KEEP_MS = 10 * 60e3;
   const asked = new Map();
-  window.finData = function finData(sym) {
-    const k = asked.get(sym);
+  const once = (path) => {
+    const k = asked.get(path);
     if (k && Date.now() - k.at < KEEP_MS) return k.p;
-    const p = api(`/financials/${encodeURIComponent(sym)}`);
-    asked.set(sym, { at: Date.now(), p });
-    p.catch(() => { if (asked.get(sym)?.p === p) asked.delete(sym); });
+    const p = api(path);
+    asked.set(path, { at: Date.now(), p });
+    p.catch(() => { if (asked.get(path)?.p === p) asked.delete(path); });
     return p;
   };
+  window.finData = (sym) => once(`/financials/${encodeURIComponent(sym)}`);
+  window.finRatios = (sym) => once(`/financials/${encodeURIComponent(sym)}/ratios`);
 
   async function fill(sym, card) {
     let d;
@@ -161,8 +164,8 @@
     const card = document.getElementById('fin-card');
     if (!card) return;
     // a stock without statements loses the card at once, not when it is scrolled to: the page's section tabs
-    // (app.js stockTabs) then never offer a section that disappears as it is reached. The answer is kept for fill.
-    window.finData(sym).then((d) => { if (!d.periods?.length) card.remove(); }, () => card.remove());
+    // (app.js stockTabs) then never offer a section that disappears as it is reached. The light answer tells.
+    window.finRatios(sym).then((d) => { if (!d.has_periods) card.remove(); }, (e) => { if (e?.status === 404) card.remove(); });
     if (!('IntersectionObserver' in window)) { fill(sym, card); return; }
     const watch = new IntersectionObserver((seen) => {
       if (!seen.some((e) => e.isIntersecting)) return;

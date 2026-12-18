@@ -189,7 +189,7 @@
     const [word, cls] = quint(m.rank_pct);
     const q = m.quintiles ? m.quintiles[Math.min(4, Math.floor(m.rank_pct * 5))] : null;
     box.innerHTML = `<div class="fc-model">
-      <div><div class="note">Sepet sıralaması · en çok işlem gören ${m.universe} hisse, ${m.hold_sessions} işlem günü tutma · ${when.age ? `<b style="color:var(--accent-text)">${fdate(when.asOf)} kapanışı, ${when.age} iş günü önce</b>` : `${fdate(when.asOf)} kapanışı`}</div>
+      <div><div class="note">Sepet sıralaması · en çok işlem gören ${m.universe} hisse, ${m.hold_sessions} işlem günü elde tutma · ${when.age ? `<b style="color:var(--accent-text)">${fdate(when.asOf)} kapanışı, ${when.age} iş günü önce</b>` : `${fdate(when.asOf)} kapanışı`}</div>
         <div style="margin-top:4px"><b class="num" style="font-size:18px">${num(m.rank_pct * 100, 0)}</b><span class="muted small"> / 100</span>
           <span class="pill ${cls}" style="margin-left:8px">${word}</span>${m.in_basket ? '<span class="pill acc" style="margin-left:6px">yürürlükteki sepette</span>' : ''}</div></div>
       <div style="flex:1;min-width:160px"><div class="range-bar"><i style="left:${m.rank_pct * 100}%"></i></div>

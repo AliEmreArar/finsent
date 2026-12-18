@@ -159,8 +159,9 @@ if (!$isApi) {
     header('Content-Type: text/html; charset=utf-8');
     header('Cache-Control: no-cache');
     // Every script and style carries the time it last changed in its address, so a newly published
-    // version is fetched at once, whatever a browser or Cloudflare's edge has kept of the old one.
-    echo preg_replace_callback('#(src|href)="(/assets/[A-Za-z0-9_./-]+\.(?:js|css))"#', function (array $m): string {
+    // version is fetched at once, whatever a browser or Cloudflare's edge has kept of the old one. A meta
+    // tag's content is a script's address that a page script loads itself, later (the indicator engine).
+    echo preg_replace_callback('#(src|href|content)="(/assets/[A-Za-z0-9_./-]+\.(?:js|css))"#', function (array $m): string {
         $changed = @filemtime(__DIR__ . $m[2]);
         return $m[1] . '="' . $m[2] . ($changed ? '?v=' . $changed : '') . '"';
     }, (string) file_get_contents(__DIR__ . '/app.html'));

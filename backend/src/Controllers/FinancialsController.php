@@ -92,6 +92,30 @@ final class FinancialsController
         ];
     }
 
+    /**
+     * GET /api/financials/{symbol}/ratios: the stock page's key figures (F/K, PD/DD, market value) and whether the
+     * statements card has anything to show, without the statements themselves. Every stock page asks for this; the
+     * full answer (show) only when its card comes near the screen.
+     * @return array<string,mixed>
+     */
+    public static function ratiosOnly(string $symbol): array
+    {
+        $symbol = Http::symbol($symbol);
+        if (!self::ready()) {
+            throw new HttpError(404, 'Mali tablolar henüz yüklenmedi');
+        }
+        $summary = Db::one('SELECT * FROM financial_summary WHERE symbol = ?', [$symbol]);
+        if (!$summary) {
+            throw new HttpError(404, "$symbol için mali tablo yok");
+        }
+        $has = (bool) Db::one('SELECT 1 FROM financial_periods WHERE symbol = ? AND fin_group = ? LIMIT 1', [$symbol, (string) $summary['fin_group']]);
+        $price = Db::one('SELECT trade_date, close FROM market_daily WHERE symbol = ? ORDER BY trade_date DESC LIMIT 1', [$symbol]);
+        return [
+            'symbol' => $symbol, 'currency' => (string) $summary['currency'], 'as_of' => (string) $summary['period'], 'has_periods' => $has,
+            'ratios' => self::ratios($price ? (float) $price['close'] : null, self::numbers($summary)) + ['price_date' => $price['trade_date'] ?? null],
+        ];
+    }
+
     /** A stored document: {code: amount}; anything else is an empty one. @return array<string,float> */
     public static function items(mixed $json): array
     {

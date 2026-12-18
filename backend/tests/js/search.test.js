@@ -124,10 +124,11 @@ test('the hint in the search box is shortened to the room it has', () => {
 });
 
 const { searchWarm } = new Function(`${src.slice(from, to)}; return { searchWarm };`)();
-test('the box asks for the prices of the moment of every market whose answer is not held, its own first', () => {
+test('the box asks for the prices of the moment only of the markets it shows rows of, once each, when not held', () => {
   const held = (...ks) => (k) => ks.includes(k);
-  assert.deepEqual(searchWarm('crypto', ['bist', 'crypto', 'us'], held()), ['crypto', 'bist', 'us', 'instrument']);
-  // the stock page holds no live answer of its market; Piyasa's is still fresh: only the rest are asked for
-  assert.deepEqual(searchWarm('bist', ['bist', 'crypto', 'us'], held('bist', 'instrument')), ['crypto', 'us']);
-  assert.deepEqual(searchWarm('bist', ['bist', 'crypto', 'us'], held('bist', 'crypto', 'us', 'instrument')), []);
+  const rows = [{ mk: 'bist' }, { mk: 'bist' }, {}, { mk: 'instrument' }, { mk: null }];
+  assert.deepEqual(searchWarm(rows, held()), ['bist', 'instrument']);       // never crypto or us when no row is theirs
+  assert.deepEqual(searchWarm(rows, held('bist')), ['instrument']);
+  assert.deepEqual(searchWarm([], held()), []);                              // the empty box asks for nothing
+  assert.deepEqual(searchWarm([{}], held()), []);                            // a page row has no prices
 });

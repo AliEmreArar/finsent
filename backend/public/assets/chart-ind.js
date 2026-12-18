@@ -26,24 +26,39 @@
   // Another symbol's closes on this chart's bars: each bar takes the other's last close at or before its time (the
   // two markets need not trade at the same moments), and the line starts where both have a price, at this symbol's
   // own price there, so the gap between the two lines is the difference in return since the start of the range.
+  // A close is carried at most maxGap seconds: past that (a suspended stock, a feed that stopped) the bar is a gap,
+  // not a flat line that reads as current, and both returns are taken up to the last bar the two share (`to`).
   // times: ascending ('YYYY-MM-DD' strings or epoch seconds, as the chart's own); -> null when they never overlap
-  function compareSeries(times, closes, cTimes, cCloses) {
+  const secOf = (t) => (typeof t === 'number' ? t : Date.parse(`${t}T00:00:00Z`) / 1000);
+  function compareSeries(times, closes, cTimes, cCloses, maxGap = Infinity) {
     const at = new Array(times.length).fill(null);
     let j = -1;
     for (let i = 0; i < times.length; i++) {
       while (j + 1 < cTimes.length && cTimes[j + 1] <= times[i]) j++;
-      if (j >= 0 && cCloses[j] > 0) at[i] = cCloses[j];
+      if (j >= 0 && cCloses[j] > 0 && secOf(times[i]) - secOf(cTimes[j]) <= maxGap) at[i] = cCloses[j];
     }
     const i0 = at.findIndex((v, i) => v > 0 && closes[i] > 0);
     if (i0 < 0) return null;
     const k = closes[i0] / at[i0];
-    const last = at.length - 1 - [...at].reverse().findIndex((v) => v > 0);
+    let last = at.length - 1;
+    while (!(at[last] > 0 && closes[last] > 0)) last--;
     return {
       values: at.map((v, i) => (i >= i0 && v > 0 ? v * k : null)),
       from: i0,
-      own: closes[closes.length - 1] / closes[i0] - 1,
+      to: last,
+      own: closes[last] / closes[i0] - 1,
       other: at[last] / at[i0] - 1,
     };
+  }
+  // how long a compared symbol's close may stand in for bars it has none on: daily and longer bars cover a long
+  // holiday (Kurban Bayramı can close a market for nine days) or three of the chart's own bars; intraday bars a
+  // weekend with a holiday
+  function cmpMaxGap(times, intraday) {
+    if (intraday) return 4 * 86400;
+    const st = [];
+    for (let i = 1; i < times.length; i++) st.push(secOf(times[i]) - secOf(times[i - 1]));
+    st.sort((a, b) => a - b);
+    return Math.max(10 * 86400, 3 * (st[st.length >> 1] || 0));
   }
   // ---- end pure ----
 
@@ -51,10 +66,10 @@
   let prefs = indPrefs((() => { try { return JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { return null; } })());
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(prefs)); } catch { /* private window */ } };
 
-  let engine = null;
+  let engine = null, engineWarned = false;
   const loadEngine = () => (engine ||= window.FinSentEngine ? Promise.resolve(window.FinSentEngine) : new Promise((ok, no) => {
     const s = document.createElement('script');
-    s.src = document.getElementById('engine-src')?.getAttribute('href') || '/assets/strategy/engine.js';      // app.html: with its version
+    s.src = document.querySelector('meta[name="engine-src"]')?.content || '/assets/strategy/engine.js';      // app.html: with its version
     s.onload = () => (window.FinSentEngine ? ok(window.FinSentEngine) : no(new Error('engine')));
     s.onerror = () => no(new Error('engine'));
     document.head.appendChild(s);
@@ -169,10 +184,14 @@
       add('addLineSeries', { ...LINE, color: C.sma200 }, pts(sma(closes, 200)));
     }
     keys();
+    // the engine's indicators: if its script cannot be loaded, only they are left out (said once, not on every
+    // range change); the compared line and the keys need none of it
+    let E = null;
     if (prefs.ema || prefs.bb || prefs.rsi || prefs.macd) {
-      let E;
-      try { E = await loadEngine(); } catch { if (live()) toast('Göstergeler yüklenemedi'); return; }
+      try { E = await loadEngine(); } catch { if (live() && !engineWarned) { engineWarned = true; toast('Göstergeler yüklenemedi'); } }
       if (!live()) return;
+    }
+    if (E) {
       const ta = E.ta;
       if (prefs.ema) {
         add('addLineSeries', { ...LINE, color: C.ema20 }, pts(ta.ema(closes, 20)));
@@ -216,19 +235,22 @@
     if (!m) {
       try { m = await api(`/market/${encodeURIComponent(s)}?range=${x.range}&interval=${x.interval}${x.currency ? `&currency=${x.currency}` : ''}`); } catch (e) {
         if (!live()) return;
-        toast(e.status === 404 ? `${s} bulunamadı` : `${s} için karşılaştırma verisi alınamadı`);
-        if (prefs.cmp !== 'bench') { prefs.cmp = null; save(); syncMenu(); }
+        // only a symbol that does not exist is forgotten: a dropped connection keeps the choice for the next draw
+        if (e.status === 404) {
+          toast(`${s} bulunamadı`);
+          if (prefs.cmp !== 'bench') { prefs.cmp = null; save(); syncMenu(); }
+        } else toast(`${s} için karşılaştırma verisi şimdilik alınamadı`);
         return;
       }
       cmpCache.set(k, m);
     }
     if (!live()) return;
     const bars = (m.bars || []).filter((b) => b.close !== null);
-    const r = compareSeries(x.T, x.closes, bars.map((b) => barTime(b, x.intraday)), bars.map((b) => Number(b.close)));
+    const r = compareSeries(x.T, x.closes, bars.map((b) => barTime(b, x.intraday)), bars.map((b) => Number(b.close)), cmpMaxGap(x.T, x.intraday));
     if (!r) { toast(`${s} bu aralıkta veri vermiyor`); return; }
     add('addLineSeries', { ...LINE, color: C.cmp, lineWidth: 1.5 }, r.values.map((v, i) => ({ time: x.T[i], value: v })).filter((p) => p.value !== null));
     r.values.forEach((v, i) => put(i, 'cmp', v === null ? NaN : (v / x.closes[r.from]) - 1));
-    cmpInfo = { sym: s, name: cmpName(x, s), own: r.own, other: r.other };
+    cmpInfo = { sym: s, name: cmpName(x, s), own: r.own, other: r.other, until: r.to < x.T.length - 1 ? x.T[r.to] : null };
   }
 
   // the line keys under the chart (the note's first spans)
@@ -243,12 +265,18 @@
       prefs.bb ? k(C.bb, 'Bollinger (20, 2)') : '',
       prefs.macd ? k(C.macd, 'MACD') + k(C.sig, 'MACD sinyali') : '',
       cmpInfo ? k(C.cmp, `${esc(cmpInfo.name)}: aralığın başında ${esc(ctx.sym)} ile eşitlendi · dönemde <b class="${cmpInfo.other >= 0 ? 'up' : 'down'}">${pct(cmpInfo.other, 1)}</b>
-        <span class="muted">(${esc(ctx.sym)} ${pct(cmpInfo.own, 1)})</span>`) : '',
+        <span class="muted">(${esc(ctx.sym)} ${pct(cmpInfo.own, 1)})${cmpInfo.until !== null ? ` · ${esc(cmpInfo.name)} verisi ${untilText(cmpInfo.until)} tarihinde bitiyor` : ''}</span>`) : '',
     ].join('');
     const n = IND_KEYS.filter((x) => prefs[x]).length + (prefs.cmp ? 1 : 0);
     const badge = document.getElementById('ind-n');
     if (badge) badge.textContent = n ? String(n) : '';
   }
+
+  // a bar's time as the key writes it: 'YYYY-MM-DD' or epoch seconds (intraday; app.js barTime reads the market's
+  // own clock as UTC, so it is shown in UTC to read the same as the chart's axis)
+  const untilText = (t) => (typeof t === 'number'
+    ? new Date(t * 1000).toLocaleString('tr-TR', { timeZone: 'UTC', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+    : new Date(`${t}T00:00:00Z`).toLocaleDateString('tr-TR', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' }));
 
   // what the legend adds for the bar under the cursor
   function legend(t) {
@@ -287,7 +315,15 @@
     menuAt = { market, sym };
     syncMenu();
     const open = (on) => { el.hidden = !on; btn.setAttribute('aria-expanded', String(on)); };
-    btn.onclick = (e) => { e.stopPropagation(); open(el.hidden); };
+    // the ⋯ popover (app.js stockTools) sits at the same spot: opening this one closes it
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      if (el.hidden && document.getElementById('px-card')?.classList.contains('more-open')) {
+        document.getElementById('px-card').classList.remove('more-open');
+        document.getElementById('more-btn')?.setAttribute('aria-expanded', 'false');
+      }
+      open(el.hidden);
+    };
     el.onclick = (e) => e.stopPropagation();
     el.onchange = (e) => {
       const t = e.target;
