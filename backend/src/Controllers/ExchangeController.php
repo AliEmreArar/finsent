@@ -55,7 +55,7 @@ final class ExchangeController
             Db::all('SELECT id, network, key_hint, permissions, created_at, checked_at FROM exchange_keys WHERE owner = ? ORDER BY network', [$owner]));
         $bots = Db::all('SELECT b.id, b.key_id, b.strategy_id, b.name, b.symbols, b.budget_usdt, b.cash_usdt, b.max_order_usdt, b.status, b.last_as_of,
                                 b.last_status, b.last_run_at, b.created_at, b.`mode`, b.bar_interval, b.prompt, b.news, b.stop_loss_pct, b.max_trades_day,
-                                b.last_bar_at, b.last_reason, k.network, s.name AS strategy_name
+                                b.last_bar_at, b.last_reason, b.initial_budget_usdt, b.rebased_at, k.network, s.name AS strategy_name
                            FROM trade_bots b JOIN exchange_keys k ON k.id = b.key_id LEFT JOIN strategies s ON s.id = b.strategy_id AND s.owner = b.owner
                           WHERE b.owner = ? AND b.status <> ? ORDER BY b.id', [$owner, 'deleted']);
         $ids = array_map(fn($b) => (int) $b['id'], $bots);
@@ -64,7 +64,12 @@ final class ExchangeController
             $b['symbols'] = array_values(array_filter(explode(',', (string) $b['symbols'])));
             $b['positions'] = array_values(array_map(fn($p) => ['symbol' => $p['symbol'], 'qty' => (float) $p['qty'], 'cost_usdt' => (float) $p['cost_usdt']],
                 array_filter($pos, fn($p) => (int) $p['bot_id'] === (int) $b['id'])));
-            foreach (['budget_usdt', 'cash_usdt', 'max_order_usdt'] as $k) {
+            // budget_usdt on the page is the budget the bot was started with (the gain is measured from it); stop_base_usdt
+            // is what the stop-loss is measured from, moved to the cash left by a resume after a stop-loss
+            $b['stop_base_usdt'] = (float) $b['budget_usdt'];
+            $b['budget_usdt'] = TradeBots::startBudget($b);
+            unset($b['initial_budget_usdt']);
+            foreach (['cash_usdt', 'max_order_usdt'] as $k) {
                 $b[$k] = (float) $b[$k];
             }
             $b['interval'] = $b['bar_interval'];
@@ -77,7 +82,7 @@ final class ExchangeController
             $ends = Db::all("(SELECT at, value_usdt, prices FROM bot_marks WHERE bot_id = ? AND value_usdt IS NOT NULL ORDER BY at ASC LIMIT 1)
                              UNION ALL (SELECT at, value_usdt, prices FROM bot_marks WHERE bot_id = ? AND value_usdt IS NOT NULL ORDER BY at DESC LIMIT 1)",
                 [(int) $b['id'], (int) $b['id']]);
-            $perf = TradeBots::performance(TradeBots::marksOf($ends), (float) $b['budget_usdt'], $b['symbols']);
+            $perf = TradeBots::performance(TradeBots::marksOf($ends), $b['budget_usdt'], $b['symbols']);
             if ($perf !== null) {
                 unset($perf['series'], $perf['max_drawdown_pct'], $perf['marks']);
             }
@@ -345,16 +350,26 @@ final class ExchangeController
                 throw new HttpError(400, "$symbol şu an Binance'te işlem görmüyor.");
             }
             $qty = null;
-            if ($all) {
-                $free = 0.0;
+            // A sale by hand leaves the coins of the key's bots alone unless the person says otherwise (override_bots):
+            // a bot whose coins are sold here would be valued, and stop-lossed, with coins it no longer has.
+            $override = !empty($b['override_bots']);
+            $bots = $side === 'sell' ? array_map(fn($r) => ['name' => (string) $r['name'], 'qty' => (float) $r['qty']],
+                Db::all("SELECT b.name, p.qty FROM bot_positions p JOIN trade_bots b ON b.id = p.bot_id
+                          WHERE b.key_id = ? AND b.status IN ('active','paused') AND p.symbol = ? AND p.qty > 0 ORDER BY b.id", [(int) $row['id'], $symbol])) : [];
+            $botQty = array_sum(array_column($bots, 'qty'));
+            $free = 0.0;
+            if ($all || $botQty > 0) {
                 foreach ($client->account()['balances'] ?? [] as $x) {
                     if ($x['asset'] === $base) {
                         $free = (float) $x['free'];
                     }
                 }
-                $qty = Binance::floorStep($free, (string) $rules['step']);
+            }
+            $mayFree = self::manualFree($free, $botQty, $override);
+            if ($all) {
+                $qty = Binance::floorStep($mayFree, (string) $rules['step']);
                 if ((float) $qty <= 0) {
-                    throw new HttpError(400, "Hesapta satılacak serbest $base yok.");
+                    throw new HttpError($botQty > 0 && $free > 0 ? 409 : 400, $botQty > 0 && $free > 0 ? self::botCoinsText($base, $bots) : "Hesapta satılacak serbest $base yok.");
                 }
                 $px = $client->prices([$symbol])[$symbol] ?? 0.0;
                 if ($px > 0 && (float) $qty * $px < (float) $rules['min_notional']) {
@@ -364,6 +379,11 @@ final class ExchangeController
                 }
             } elseif ($quote < (float) $rules['min_notional']) {
                 throw new HttpError(400, "$symbol için en küçük işlem tutarı " . rtrim(rtrim(number_format((float) $rules['min_notional'], 2, '.', ''), '0'), '.') . ' USDT.');
+            } elseif ($side === 'sell' && $botQty > 0 && !$override) {
+                $px = $client->prices([$symbol])[$symbol] ?? 0.0;
+                if ($px > 0 && $quote / $px > $mayFree) {
+                    throw new HttpError(409, self::botCoinsText($base, $bots));
+                }
             }
             $o = ['symbol' => $symbol, 'side' => $side, 'qty' => $qty, 'quote' => $qty === null ? number_format($quote, 2, '.', '') : null, 'why' => 'elle verilen emir'];
             $res = TradeBots::place($client, ['owner' => Auth::owner(), 'key_id' => (int) $row['id'], 'network' => $row['network']], $o, 'fsm' . bin2hex(random_bytes(6)));
@@ -414,9 +434,9 @@ final class ExchangeController
                 throw new HttpError(400, ($row['network'] === 'live' ? 'Binance\'te' : 'Deneme ağında') . ' fiyatı olan USDT paritesi değil: ' . implode(', ', $missing) . '.');
             }
         }
-        Db::exec('INSERT INTO trade_bots (owner, key_id, strategy_id, name, symbols, budget_usdt, cash_usdt, max_order_usdt, `mode`, bar_interval, prompt, news,
-                                          stop_loss_pct, max_trades_day) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            [$owner, (int) $row['id'], $strategy ? (int) $strategy['id'] : 0, $in['name'], implode(',', $in['symbols']), $in['budget'], $in['budget'], $in['max_order'],
+        Db::exec('INSERT INTO trade_bots (owner, key_id, strategy_id, name, symbols, budget_usdt, initial_budget_usdt, cash_usdt, max_order_usdt, `mode`, bar_interval,
+                                          prompt, news, stop_loss_pct, max_trades_day) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [$owner, (int) $row['id'], $strategy ? (int) $strategy['id'] : 0, $in['name'], implode(',', $in['symbols']), $in['budget'], $in['budget'], $in['budget'], $in['max_order'],
              $in['mode'], $in['interval'], $in['prompt'], $in['news'] ? 1 : 0, $in['stop_loss_pct'], $in['max_trades_day']]);
         return ['id' => (int) Db::pdo()->lastInsertId(), 'mode' => $in['mode'], 'symbols' => $in['symbols'], 'interval' => $in['interval']];
     }
@@ -582,15 +602,23 @@ final class ExchangeController
         $rows = Db::all('SELECT * FROM ((SELECT at, value_usdt, prices FROM bot_marks WHERE bot_id = ? AND value_usdt IS NOT NULL ORDER BY at DESC LIMIT 20000)
                           UNION ALL (SELECT at, value_usdt, prices FROM bot_marks WHERE bot_id = ? AND value_usdt IS NOT NULL ORDER BY at ASC LIMIT 1)) m ORDER BY at ASC',
             [$botId, $botId]);
+        $aiRows = Db::all("SELECT at, targets, reason, confidence, value_usdt FROM bot_marks WHERE bot_id = ? AND kind = 'ai' ORDER BY at DESC LIMIT 60", [$botId]);
         $decisions = array_map(fn($r) => ['at' => TradeBots::isoOf($r['at']), 'targets' => $r['targets'] !== null ? (json_decode((string) $r['targets'], true) ?: new \stdClass()) : null,
             'reason' => $r['reason'], 'confidence' => $r['confidence'] !== null ? (float) $r['confidence'] : null,
-            'value' => $r['value_usdt'] !== null ? round((float) $r['value_usdt'], 2) : null],
-            Db::all("SELECT at, targets, reason, confidence, value_usdt FROM bot_marks WHERE bot_id = ? AND kind = 'ai' ORDER BY at DESC LIMIT 60", [$botId]));
+            'value' => $r['value_usdt'] !== null ? round((float) $r['value_usdt'], 2) : null], $aiRows);
+        // the bars the host's quiet-bar gate kept from Grok (kind 'gate'): not decisions of Grok, so they are folded
+        // into runs between the decisions, over the same span (all of them while there are fewer than 60 decisions)
+        $since = count($aiRows) >= 60 ? (string) end($aiRows)['at'] : null;
+        $gates = array_map(fn($r) => TradeBots::isoOf($r['at']),
+            Db::all("SELECT at FROM bot_marks WHERE bot_id = ? AND kind = 'gate'" . ($since !== null ? ' AND at >= ?' : '') . ' ORDER BY at DESC LIMIT 5000',
+                $since !== null ? [$botId, $since] : [$botId]));
         $orders = Db::all('SELECT symbol, side, qty, quote_usdt, price, status, note, created_at FROM exchange_orders WHERE bot_id = ? ORDER BY id DESC LIMIT 100', [$botId]);
         $filled = Db::one("SELECT COUNT(*) AS n, COALESCE(SUM(quote_usdt), 0) AS volume FROM exchange_orders WHERE bot_id = ? AND status = 'FILLED'", [$botId]);
-        return ['bot' => $botId, 'budget_usdt' => (float) $bot['budget_usdt'], 'symbols' => $symbols,
-                'perf' => TradeBots::performance(TradeBots::marksOf($rows), (float) $bot['budget_usdt'], $symbols),
-                'decisions' => $decisions, 'orders' => $orders,
+        $budget = TradeBots::startBudget($bot);
+        return ['bot' => $botId, 'budget_usdt' => $budget, 'stop_base_usdt' => (float) $bot['budget_usdt'],
+                'rebased_at' => $bot['rebased_at'] ?? null, 'symbols' => $symbols,
+                'perf' => TradeBots::performance(TradeBots::marksOf($rows), $budget, $symbols),
+                'decisions' => TradeBots::withGates($decisions, $gates), 'gated' => count($gates), 'orders' => $orders,
                 'filled' => ['orders' => (int) $filled['n'], 'volume_usdt' => round((float) $filled['volume'], 2)]];
     }
 
@@ -607,12 +635,16 @@ final class ExchangeController
                 if ($bot['network'] === 'live') {
                     self::liveGate();
                 }
-                // A bot stopped by its stop-loss and left with nothing but cash starts again from what it has: its budget
-                // becomes that cash, so the stop-loss is measured from here and does not fire again at once. The last
-                // weights are forgotten (live and AI bots): the next bar's weights are traded whatever they are.
+                // A bot stopped by its stop-loss and left with nothing but cash starts again from what it has: its stop-loss
+                // base (budget_usdt) becomes that cash, so the stop is measured from here and does not fire again at once.
+                // The budget it was started with is kept first (initial_budget_usdt, set before budget_usdt moves): its
+                // gain is still measured from that, so the loss that stopped it stays on the page. The last weights are
+                // forgotten (live and AI bots): the next bar's weights are traded whatever they are.
                 $rebase = str_starts_with((string) $bot['last_status'], 'Zarar durdur')
                     && !Db::one('SELECT 1 FROM bot_positions WHERE bot_id = ? AND qty > 0 LIMIT 1', [(int) $bot['id']]);
-                Db::exec("UPDATE trade_bots SET status = 'active', last_targets = NULL" . ($rebase ? ', budget_usdt = cash_usdt' : '') . ' WHERE id = ?', [(int) $bot['id']]);
+                Db::exec("UPDATE trade_bots SET status = 'active', last_targets = NULL"
+                    . ($rebase ? ', initial_budget_usdt = COALESCE(initial_budget_usdt, budget_usdt), budget_usdt = cash_usdt, rebased_at = CURRENT_TIMESTAMP' : '')
+                    . ' WHERE id = ?', [(int) $bot['id']]);
                 return ['status' => 'active', 'rebased' => $rebase];
             case 'sell':
                 // The bot's lease (TradeBots::lease): a live rebalance under way would otherwise buy after this sale,
@@ -632,12 +664,49 @@ final class ExchangeController
                 }
                 return ['status' => 'paused', 'orders' => $res['orders']];
             case 'delete':
-                if (Db::one('SELECT 1 FROM bot_positions WHERE bot_id = ? AND qty > 0 LIMIT 1', [(int) $bot['id']]) && empty(Http::body()['keep_coins'])) {
+                $holds = fn() => (bool) Db::one('SELECT 1 FROM bot_positions WHERE bot_id = ? AND qty > 0 LIMIT 1', [(int) $bot['id']]);
+                if ($holds() && empty(Http::body()['keep_coins'])) {
+                    self::syncQuietly($bot);                // coins sold outside the bot no longer hold up its deletion
+                }
+                if ($holds() && empty(Http::body()['keep_coins'])) {
                     throw new HttpError(409, 'Botun elinde coin var: önce "Hepsini sat" de, ya da coinler hesabında kalsın diye silmeyi onayla.');
                 }
                 Db::exec("UPDATE trade_bots SET status = 'deleted' WHERE id = ?", [(int) $bot['id']]);
                 return ['status' => 'deleted'];
         }
         throw new HttpError(400, 'action: pause|resume|sell|delete');
+    }
+
+    /** The bot's coins brought to the account (TradeBots::syncHeld) under its lease; a busy bot or a failed request: left as they are. */
+    private static function syncQuietly(array $bot): void
+    {
+        if (!TradeBots::lease((int) $bot['id'], false)) {
+            return;
+        }
+        try {
+            TradeBots::syncHeld($bot, TradeBots::client($bot));
+        } catch (\Throwable $e) {
+            error_log('[finsent] bot ' . (int) $bot['id'] . ': coins not checked against the account: ' . $e->getMessage());
+        } finally {
+            TradeBots::release((int) $bot['id']);
+        }
+    }
+
+    /**
+     * What a sale by hand may take of a coin's free balance (pure; tested): what the bots of the key do not hold, or all
+     * of it when the person said to sell the bots' share too ($override). A bot's coins sold here would stay in its
+     * books until its next trade corrects them.
+     */
+    public static function manualFree(float $free, float $botQty, bool $override): float
+    {
+        return $override ? max(0.0, $free) : max(0.0, $free - max(0.0, $botQty));
+    }
+
+    /** The words when a sale by hand would take a bot's coins (pure; tested). @param list<array{name:string, qty:float}> $bots */
+    public static function botCoinsText(string $base, array $bots): string
+    {
+        $who = implode(', ', array_map(fn($b) => '"' . $b['name'] . '" ' . rtrim(rtrim(number_format((float) $b['qty'], 8, ',', '.'), '0'), ','), $bots));
+        return "Bu $base bakiyesinin bir kısmı botlarına ait ($who $base tutuyor). Botun coinlerini bot kartındaki \"Hepsini sat\" ile sat; "
+            . 'burada satarsan bot onları hâlâ elinde sanır, bir sonraki işleminde düzeltir.';
     }
 }

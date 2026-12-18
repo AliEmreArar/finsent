@@ -28,7 +28,8 @@ in bot_marks, so a restarted daemon still knows when and why each holding began.
 
 Cost guards: at most ``FINSENT_AI_BOT_DAILY_CALLS`` (default 300) calls per bot per UTC day, counted in a small
 file so that a restart of the daemon does not reset the count; one call at a time per bot (a bar that closes while
-the previous call is still running is skipped); a 60 s timeout with no retry (the next bar asks again). With
+the previous call is still running is skipped); a 60 s timeout with no retry (the next bar asks again), but a quick
+5xx or 429 from xAI (it comes back in about a second) is asked again up to twice within the bar (``RETRY_WAITS``). With
 ``news`` the bot may search the web and X, at most once an hour (``FINSENT_AI_BOT_NEWS_MINUTES``), with a budget of
 three searches; what it found is kept as one sentence and shown to the calls in between.
 """
@@ -38,6 +39,7 @@ import json
 import logging
 import math
 import os
+import re
 import threading
 import time
 from collections import deque
@@ -59,6 +61,13 @@ HIGHER_BARS = 250
 INTERVAL_S = {"5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400}
 NEWS_MINUTES = 60                      # FINSENT_AI_BOT_NEWS_MINUTES: at most one search call this often per bot
 NEWS_SEARCHES = 3
+# A 503 from xAI comes back about a second after the bar closed and the next try a few seconds later usually works,
+# while the next bar is 15 minutes (or 4 hours) away: such a bar is asked again after these waits, as long as the try
+# still starts within RETRY_SHARE of the bar (at most RETRY_MAX_S). A timeout or a network error is not asked again:
+# it already took up to a minute, and a bot whose call runs on skips its next bar.
+RETRY_WAITS = (3.0, 8.0)
+RETRY_SHARE = 0.1
+RETRY_MAX_S = 30.0
 MAX_REASON = 600
 MAX_PROMPT = 4000
 SUM_SLACK = 0.001                      # a total of 1.0004 is rounding, scaled down; 1.2 is a wrong answer
@@ -567,6 +576,47 @@ def call_cost(usage: dict | None, model: str, env: dict | None = None) -> float 
     return ((prompt - cached) * price[0] + cached * price[1] + out * price[2]) / 1e6
 
 
+# --------------------------------------------------------------------------- when Grok does not answer
+_HTTP = re.compile(r"xAI HTTP (\d{3})\b")
+
+
+def http_status(exc) -> int | None:
+    """The HTTP status in a GrokError's text ("xAI HTTP 503: ..."), None for anything else."""
+    m = _HTTP.search(str(exc))
+    return int(m.group(1)) if m else None
+
+
+def retryable(exc) -> bool:
+    """A quick server-side refusal worth asking again within the bar: 429 or 5xx (not a timeout, not a 4xx)."""
+    code = http_status(exc)
+    return code is not None and (code == 429 or 500 <= code <= 599)
+
+
+def grok_failure(exc) -> str:
+    """A short Turkish reason for the page, from what went wrong in a call. Never the raw error body (it may hold
+    anything xAI sent); the full text stays in the log. The copy puts "Grok çalışmadı: " in front of it."""
+    text = str(exc)
+    code = http_status(exc)
+    later = "; bir sonraki mumda yeniden denenecek"
+    if code == 429:
+        return "xAI istek sınırına takıldı" + later
+    if code is not None and code >= 500 or "retries exhausted" in text:
+        return f"xAI geçici olarak yanıt vermedi (HTTP {code or '5xx'})" + later
+    if code in (401, 403) or "XAI_API_KEY" in text:
+        return "xAI anahtarı geçersiz ya da eksik"
+    timeout = False
+    try:
+        import requests
+        timeout = isinstance(exc, (requests.Timeout, requests.ConnectionError))
+    except ImportError:                                     # pragma: no cover - requests is a dependency
+        pass
+    if timeout or isinstance(exc, TimeoutError) or "network error" in text:
+        return "xAI'ye ulaşılamadı (ağ ya da zaman aşımı)" + later
+    if isinstance(exc, (ValueError, KeyError)) or "truncated" in text or "no output_text" in text:
+        return "Grok'un yanıtı okunamadı" + later
+    return "Grok yanıt vermedi" + later
+
+
 # --------------------------------------------------------------------------- the daily call cap
 class CallCounter:
     """Calls per bot per UTC day, kept in a small JSON file (``{"day": "2026-12-06", "calls": {"12": 37}}``) so a
@@ -779,25 +829,41 @@ class AiTrader:
             search = bool(bot.get("news")) and (mono - self.news_at.get(bot_id, -1e12)) >= self.news_minutes * 60
             with self.lock:
                 history = list(self.history.get(bot_id, ()))
-            system, user = build_messages(bot, data, bar_at, prices, history, now, news=search,
-                                          news_seen=self.news_seen.get(bot_id), context=context,
-                                          entries=held[0], exits=held[1])
-            schema = answer_schema(symbols, news=search)
+            # one call per bar in the count (a refused call is normally not billed); a quick 5xx/429 is asked again
             self.calls += 1
-            try:
-                if search:
-                    self.news_at[bot_id] = mono
-                    day = now.astimezone(timezone.utc).date()
-                    tools = [{"type": "web_search"},
-                             {"type": "x_search", "from_date": (day - timedelta(days=1)).isoformat(), "to_date": day.isoformat()}]
-                    answer, _, usage = self.client().search_json(self.model, system, user, schema, "bot_decision", tools,
-                                                                 max_tool_calls=NEWS_SEARCHES, effort="low")
-                else:
-                    answer, usage = self.client().chat_json(self.model, system, user, schema, "bot_decision", temperature=0)
-            except Exception as exc:  # noqa: BLE001 - GrokError, a timeout, a bad JSON body: the bar trades nothing
-                self.gate_last.pop(bot_id, None)
-                log.warning("ai: bot %s: Grok did not answer: %s", bot_id, str(exc)[:200])
-                return {"ok": False, "error": "Grok yanıt vermedi: " + type(exc).__name__}
+            deadline = mono + min(RETRY_MAX_S, INTERVAL_S.get(str(bot.get("interval")), 900) * RETRY_SHARE)
+            attempt = 0
+            while True:
+                system, user = build_messages(bot, data, bar_at, prices, history, now, news=search,
+                                              news_seen=self.news_seen.get(bot_id), context=context,
+                                              entries=held[0], exits=held[1])
+                schema = answer_schema(symbols, news=search)
+                try:
+                    if search:
+                        self.news_at[bot_id] = mono
+                        day = now.astimezone(timezone.utc).date()
+                        tools = [{"type": "web_search"},
+                                 {"type": "x_search", "from_date": (day - timedelta(days=1)).isoformat(), "to_date": day.isoformat()}]
+                        answer, _, usage = self.client().search_json(self.model, system, user, schema, "bot_decision",
+                                                                     tools, max_tool_calls=NEWS_SEARCHES, effort="low")
+                    else:
+                        answer, usage = self.client().chat_json(self.model, system, user, schema, "bot_decision", temperature=0)
+                    break
+                except Exception as exc:  # noqa: BLE001 - GrokError, a timeout, a bad JSON body: the bar trades nothing
+                    wait = RETRY_WAITS[attempt] if attempt < len(RETRY_WAITS) else None
+                    if wait is not None and retryable(exc) and time.monotonic() + wait < deadline:
+                        attempt += 1
+                        log.info("ai: bot %s: xAI HTTP %s, retry %d in %.0fs", bot_id, http_status(exc), attempt, wait)
+                        time.sleep(wait)
+                        # the retry asks without search: the search budget of the hour is not spent twice, and the
+                        # next bar (an hour's news is not urgent) searches instead
+                        if search:
+                            search = False
+                            self.news_at.pop(bot_id, None)
+                        continue
+                    self.gate_last.pop(bot_id, None)
+                    log.warning("ai: bot %s: Grok did not answer: %s", bot_id, str(exc)[:200])
+                    return {"ok": False, "error": grok_failure(exc)}
             decision, why = validate(answer, symbols)
             if decision is None:
                 self.gate_last.pop(bot_id, None)

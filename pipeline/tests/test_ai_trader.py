@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from finsent import ai_trader as ai
+from finsent.sentiment.grok import GrokError
 
 NOW = datetime(2026, 12, 6, 10, 15, tzinfo=timezone.utc)
 
@@ -124,8 +125,8 @@ class FakeClient:
 
     def chat_json(self, model, system, user, schema, name, temperature=None):
         self.chat.append({"model": model, "schema": schema, "temperature": temperature, "user": user})
-        if self.fail:
-            raise RuntimeError("xAI HTTP 500")
+        if self.fail:                              # a refusal not worth asking again within the bar
+            raise RuntimeError("xAI HTTP 400: bad request")
         return self.answer, {"cost_in_usd_ticks": 10_000_000}
 
     def search_json(self, model, system, user, schema, name, tools, max_tool_calls=4, effort=None):
@@ -150,10 +151,11 @@ def test_a_decision_is_asked_checked_and_remembered():
     assert t.history == {}
 
 
-def test_a_wrong_or_missing_answer_trades_nothing():
+def test_a_wrong_or_missing_answer_trades_nothing(monkeypatch):
+    monkeypatch.setattr(ai.time, "sleep", lambda s: None)
     t = ai.AiTrader(client=FakeClient(fail=True), counter=ai.CallCounter(None, 5))
     out = t.decide(_bot(), _data(), "b", {}, NOW)
-    assert out["ok"] is False and "Grok yanıt vermedi" in out["error"]
+    assert out["ok"] is False and out["error"].startswith("Grok yanıt vermedi") and "400" not in out["error"]
     t = ai.AiTrader(client=FakeClient(answer={"targets": {"BTCUSDT": 2}, "reason": "x", "confidence": 1}), counter=ai.CallCounter(None, 5))
     assert t.decide(_bot(), _data(), "b", {}, NOW)["ok"] is False
     assert t.decide(_bot(prompt="  "), _data(), "b", {}, NOW)["ok"] is False
@@ -446,3 +448,96 @@ def test_a_calls_cost_is_xais_count_or_the_tokens_at_the_models_price():
     env = {"FINSENT_AI_BOT_PRICES": json.dumps({"unknown-model": [1, 0.1, 3], "bad": [1, 2]})}
     assert ai.call_cost({"prompt_tokens": 1_000_000, "completion_tokens": 0}, "unknown-model", env) == pytest.approx(1.0)
     assert ai.prices_for("bad", env) is None and ai.prices_for("grok-4.7", {"FINSENT_AI_BOT_PRICES": "{"}) == (2.0, 0.5, 6.0)
+
+
+class FlakyClient(FakeClient):
+    """Fails with the given errors first, then answers."""
+
+    def __init__(self, errors, **kw):
+        super().__init__(**kw)
+        self.errors = list(errors)
+
+    def chat_json(self, model, system, user, schema, name, temperature=None):
+        self.chat.append({"schema": schema, "user": user})
+        if self.errors:
+            raise self.errors.pop(0)
+        return self.answer, {}
+
+    def search_json(self, model, system, user, schema, name, tools, max_tool_calls=4, effort=None):
+        self.search.append({"schema": schema})
+        if self.errors:
+            raise self.errors.pop(0)
+        return {**self.answer, "news": "x"}, [], {}
+
+
+def _no_sleep(monkeypatch):
+    slept = []
+    monkeypatch.setattr(ai.time, "sleep", slept.append)
+    return slept
+
+
+def test_a_quick_503_is_asked_again_within_the_bar(monkeypatch):
+    slept = _no_sleep(monkeypatch)
+    client = FlakyClient([GrokError("xAI HTTP 503: Service temporarily unavailable")])
+    t = ai.AiTrader(client=client, counter=ai.CallCounter(None, 5))
+    out = t.decide(_bot(), _data(), "b", {}, NOW)
+    assert out["ok"] is True and len(client.chat) == 2 and slept == [ai.RETRY_WAITS[0]]
+    assert t.calls == 1 and t.counter.calls == {"7": 1}                        # one call per bar in the count
+
+
+def test_a_timeout_a_4xx_or_a_third_503_is_not_asked_again(monkeypatch):
+    import requests
+    slept = _no_sleep(monkeypatch)
+    for err in (requests.ReadTimeout("read timed out"), GrokError("xAI HTTP 400: bad schema"), ValueError("bad json")):
+        client = FlakyClient([err])
+        out = ai.AiTrader(client=client, counter=ai.CallCounter(None, 5)).decide(_bot(), _data(), "b", {}, NOW)
+        assert out["ok"] is False and len(client.chat) == 1
+    assert slept == []
+    client = FlakyClient([GrokError("xAI HTTP 503: down")] * 3)
+    out = ai.AiTrader(client=client, counter=ai.CallCounter(None, 5)).decide(_bot(), _data(), "b", {}, NOW)
+    assert out["ok"] is False and len(client.chat) == 3 and slept == list(ai.RETRY_WAITS)
+    assert "503" in out["error"] and "down" not in out["error"]
+
+
+def test_the_retries_stay_within_a_share_of_the_bar(monkeypatch):
+    _no_sleep(monkeypatch)
+    clock = [0.0]
+    monkeypatch.setattr(ai.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ai.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    # a 5m bot may retry for 30 s: 3 s, then 8 s (11 s < 30 s)
+    client = FlakyClient([GrokError("xAI HTTP 502: x")] * 2)
+    assert ai.AiTrader(client=client, counter=ai.CallCounter(None, 5)).decide(_bot(interval="5m"), _data(), "b", {}, NOW)["ok"]
+    # with a 10 s window only the first wait fits
+    monkeypatch.setattr(ai, "RETRY_MAX_S", 10.0)
+    client = FlakyClient([GrokError("xAI HTTP 502: x")] * 2)
+    out = ai.AiTrader(client=client, counter=ai.CallCounter(None, 5)).decide(_bot(interval="5m"), _data(), "b", {}, NOW)
+    assert out["ok"] is False and len(client.chat) == 2
+
+
+def test_a_retried_news_call_asks_without_search(monkeypatch):
+    _no_sleep(monkeypatch)
+    client = FlakyClient([GrokError("xAI HTTP 503: x")])
+    t = ai.AiTrader(client=client, counter=ai.CallCounter(None, 5), news_minutes=60)
+    assert t.decide(_bot(news=True), _data(), "b", {}, NOW)["ok"]
+    assert len(client.search) == 1 and len(client.chat) == 1 and 7 not in t.news_at   # the next bar searches
+
+
+@pytest.mark.parametrize("err, has, never", [
+    (GrokError("xAI HTTP 503: <html>Service temporarily unavailable</html>"), ["geçici", "503", "sonraki mumda"], "html"),
+    (GrokError("xAI HTTP 429: slow down"), ["istek sınırı"], "slow"),
+    (GrokError("xAI HTTP 401: invalid key sk-123"), ["anahtarı"], "sk-123"),
+    (GrokError("XAI_API_KEY is not set"), ["anahtarı"], "XAI_API_KEY"),
+    (GrokError("network error: HTTPSConnectionPool(host=api.x.ai)"), ["ulaşılamadı"], "api.x.ai"),
+    (GrokError("xAI retries exhausted"), ["geçici"], "exhausted"),
+    (GrokError("structured output truncated"), ["okunamadı"], "truncated"),
+    (ValueError("Expecting value: line 1"), ["okunamadı"], "Expecting"),
+    (RuntimeError("something odd"), ["Grok yanıt vermedi"], "odd"),
+])
+def test_a_failure_is_told_in_short_turkish_without_the_raw_error(err, has, never):
+    text = ai.grok_failure(err)
+    assert all(h in text for h in has) and never not in text and "GrokError" not in text
+
+
+def test_a_requests_timeout_is_a_network_failure():
+    import requests
+    assert "ulaşılamadı" in ai.grok_failure(requests.ReadTimeout("x"))

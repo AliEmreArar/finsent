@@ -16,12 +16,44 @@
   };
   let cryptoList = null;
 
+  // ---- pure: binance helpers (tested: backend/tests/js/binance.test.js)
+  // How much of each coin the bots hold, by asset ({ BTC: 0.01 }): a sale by hand leaves it to them unless told otherwise.
+  function botQty(bots) {
+    const out = {};
+    for (const b of bots || []) {
+      if (b.status !== 'active' && b.status !== 'paused') continue;
+      for (const p of b.positions || []) {
+        const a = String(p.symbol || '').replace(/USDT$/, '');
+        if (a && Number(p.qty) > 0) out[a] = (out[a] || 0) + Number(p.qty);
+      }
+    }
+    return out;
+  }
+  // Whether a quiet refresh may update the page in place ('part') or must draw it again ('full'): the key, the set of
+  // bots or what the visitor may do on the network changed (then the cards, the forms and the buttons are not the same).
+  function refreshKind(prev, next, net) {
+    if (!prev || !next || prev.vault !== next.vault) return 'full';
+    const key = (o) => { const k = (o.keys || []).find((x) => x.network === net); return k ? `${k.id}:${k.hint}` : ''; };
+    const ids = (o) => (o.bots || []).filter((b) => b.network === net).map((b) => b.id).sort((a, b) => a - b).join(',');
+    const allowed = (o) => !o.live || o.live.allowed !== false;
+    return key(prev) === key(next) && ids(prev) === ids(next) && allowed(prev) === allowed(next) ? 'part' : 'full';
+  }
+  // How often the page asks again: every 30 s while a live or Grok bot runs (they trade on minutes), else every minute.
+  const refreshEvery = (bots) => ((bots || []).some((b) => b.status === 'active' && b.mode && b.mode !== 'daily') ? 30e3 : 60e3);
+  // A run of bars the quiet-bar gate kept from Grok, in words: not a decision of Grok's, so it is told apart.
+  const gateText = (n) => `Grok'a sorulmadı${n > 1 ? ` (${n} mum)` : ''}: coin yok, son karar nakitti ve hiçbir kural tetiklenmeye yakın değildi; nakitte kalındı.`;
+  // ---- end pure ----
+
   window.pageBinance = async function pageBinance(v) {
     let net = 'testnet';
     // the live tab is opened again from the last visit only when live trading is open to this visitor and a live key is
     // connected (checked once the first answer is in); otherwise the page opens on the test network
     let restoring = false;
     try { restoring = localStorage.getItem(NET_KEY) === 'live'; } catch { /* private mode */ }
+    // The page asks again by itself while it is on screen (bots trade on minutes): lastO is the last answer, shown the
+    // bots of this network; acting counts the visitor's requests in flight (a refresh then waits, it would draw over them).
+    const myPage = Live.page;
+    let lastO = null, shown = [], acting = 0, refreshing = false, refreshedAt = 0;
     v.innerHTML = `
       <div class="page-head"><div><h1>Binance hesabım</h1>
         <div class="sub">Kendi Binance hesabını bağla; elle işlem yap ya da kayıtlı stratejilerin senin yerine işlem yapsın. Önce deneme ağında (testnet) dene: orada para gerçek değildir.</div></div>
@@ -35,11 +67,15 @@
     $$('#bn-net button').forEach((b) => (b.onclick = () => { restoring = false; setNet(b.dataset.v); render(); }));
     if (!cryptoList) api('/symbols?market=crypto').then((l) => { cryptoList = Array.isArray(l) ? l : []; }).catch(() => { cryptoList = []; });
 
-    async function render() {
+    async function render(pre) {
       const body = $('#bn-body');
       acct = null; side = 'buy';        // another network or a fresh look: nothing of the last answer is offered
-      let o;
-      try { o = await api('/exchange'); } catch (e) { body.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+      let o = pre;
+      if (!o) {
+        try { o = await api('/exchange'); } catch (e) { body.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+      }
+      if (Live.page !== myPage) return;  // the user left while the answer was on its way
+      lastO = o; refreshedAt = Date.now();
       if (!o.vault) {
         body.innerHTML = `<div class="card"><h2>Binance bağlantısı henüz açık değil</h2>
           <p class="muted">Anahtarlar sunucuda şifreli tutulur; bunun için uygulamanın sahibinin sunucuya bir şifreleme anahtarı
@@ -55,6 +91,7 @@
       const key = o.keys.find((k) => k.network === net);
       const bots = o.bots.filter((b) => b.network === net);
       const orders = o.orders.filter((x) => x.network === net);
+      shown = bots;
       if (net === 'live' && !live.allowed) { closedLive(body, live, key, bots, orders); return; }
       if (net === 'live' && !key) {
         body.innerHTML = `${live.fresh_session === false ? '<div class="note bn-warn">Güvenlik için gerçek hesap anahtarı yalnızca son 30 dakikada açılmış bir oturumdan eklenebilir. Sistem → "Kendi giriş bağlantım"a bas, e-postana gelen bağlantıyla yeniden gir, sonra buraya dön.</div>' : ''}
@@ -69,12 +106,13 @@
           <div class="card col" id="bn-bal"><div class="card-head"><h2>Bakiyeler</h2><button class="btn sm" id="bn-refresh">Yenile</button></div><div class="skeleton" style="height:120px"></div></div>
           <div class="card">${orderForm(net)}</div></div>
           <div class="card" style="margin-top:16px">${botsCard(bots, o.limits, net, o.engine)}</div>
-          <div class="card" style="margin-top:16px"><div class="card-head"><h2>Son emirler</h2><span class="hint">${NETS[net]}</span></div>${ordersTable(orders, bots)}</div>` : ''}`;
+          <div class="card" style="margin-top:16px"><div class="card-head"><h2>Son emirler</h2><span class="hint">${NETS[net]}</span></div><div id="bn-orders">${ordersTable(orders, bots)}</div></div>` : ''}`;
       if (!key) { wireConnect(); return; }
       $('#bn-forget').onclick = forget;
-      $('#bn-refresh').onclick = balances;
+      $('#bn-refresh').onclick = refreshAll;
       balances();
       wireOrder();
+      stamp();
       wireBots(bots, o.limits, o.engine);
     }
 
@@ -102,10 +140,66 @@
       body.innerHTML = `<div class="note bn-warn">Bu bağlantı kural değişmeden önce eklendi. Botların artık işlem yapmaz; coinlerini satıp bağlantıyı kaldırabilirsin.</div>
         ${key ? connected(key) : ''}
         ${bots.length ? `<div class="card" style="margin-top:16px"><div class="card-head"><h2>Botlar</h2></div><div class="bn-bots">${bots.map((b) => botCard(b, true)).join('')}</div></div>` : ''}
-        <div class="card" style="margin-top:16px"><div class="card-head"><h2>Son emirler</h2><span class="hint">${NETS[net]}</span></div>${ordersTable(orders, bots)}</div>`;
+        <div class="card" style="margin-top:16px"><div class="card-head"><h2>Son emirler</h2><span class="hint">${NETS[net]}</span></div><div id="bn-orders">${ordersTable(orders, bots)}</div></div>`;
       if (key) $('#bn-forget').onclick = forget;
-      wireBotActions(bots);
+      wireBotActions();
     }
+
+    // ------------------------------------------------------------------ refreshing by itself
+    // The bots, the engine line and the last orders, asked again: drawn in place, so an open "Son sinyaller", an open
+    // chart and whatever is being typed in the order box or the new-bot form stay as they are. The balances are
+    // Binance's own (a request that costs): they are read again by "Yenile", which also refreshes the rest.
+    async function refreshQuiet(force = false) {
+      if ((!force && document.hidden) || acting || refreshing || Live.page !== myPage || !$('#bn-body')) return;
+      refreshing = true;
+      try {
+        let o;
+        try { o = await api('/exchange'); } catch { return; }          // a failed refresh changes nothing on screen
+        if (acting || Live.page !== myPage) return;
+        if (refreshKind(lastO, o, net) === 'full') { await render(o); return; }
+        lastO = o; refreshedAt = Date.now();
+        const bots = o.bots.filter((b) => b.network === net), exitOnly = net === 'live' && o.live && o.live.allowed === false;
+        shown = bots;
+        const eng = $('.bn-engine');
+        if (eng) eng.outerHTML = engineLine(o.engine, bots);
+        for (const b of bots) {
+          const old = $(`.bn-bot[data-id="${b.id}"]`);
+          if (!old) continue;
+          const tpl = document.createElement('template');
+          tpl.innerHTML = botCard(b, exitOnly).trim();
+          const card = tpl.content.firstElementChild;
+          for (const sel of ['.bn-ticks', '.bn-prompt']) {
+            const was = old.querySelector(sel), now = card.querySelector(sel);
+            if (was && now) now.open = was.open;
+          }
+          const hist = old.querySelector('.bn-hist-d'), slot = card.querySelector('.bn-hist-d');
+          if (hist && slot) slot.replaceWith(hist);    // the chart already drawn (and its toggle) moves over as it is
+          old.replaceWith(card);
+        }
+        wireBotActions();
+        const box = $('#bn-orders');
+        if (box) box.innerHTML = ordersTable(o.orders.filter((x) => x.network === net), bots);
+        stamp();
+      } finally { refreshing = false; }
+    }
+    function refreshAll() { balances(); refreshQuiet(true); }
+    function stamp() {
+      const el = $('#bn-upd');
+      if (el && refreshedAt) el.textContent = `güncellendi ${new Date(refreshedAt).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}`;
+    }
+    // the clock: one timer per visit of the page, stopped once the user has gone to another page
+    const beat = () => {
+      if (Live.page !== myPage) return;
+      refreshQuiet().finally(() => { if (Live.page === myPage) setTimeout(beat, refreshEvery(shown)); });
+    };
+    setTimeout(beat, 30e3);
+    const onShow = () => {
+      if (Live.page !== myPage) { document.removeEventListener('visibilitychange', onShow); return; }
+      if (!document.hidden && Date.now() - refreshedAt > 30e3) refreshQuiet();
+    };
+    document.addEventListener('visibilitychange', onShow);
+    // a request of the visitor's own: a refresh in the meantime would draw over what it is doing
+    const acts = async (fn) => { acting++; try { return await fn(); } finally { acting--; } };
 
     async function forget() {
       if (!confirm(`${NETS[net]} için kayıtlı anahtar silinsin mi? Bu hesaptaki botlar durur (coinlerin Binance'te kalır).`)) return;
@@ -188,7 +282,7 @@
         acct = await api(`/exchange/account?network=${net}`);
       } catch (e) {
         box.innerHTML = `<div class="card-head"><h2>Bakiyeler</h2><button class="btn sm" id="bn-refresh">Yenile</button></div><div class="down small">${esc(e.message)}</div>`;
-        $('#bn-refresh').onclick = balances;
+        $('#bn-refresh').onclick = refreshAll;
         return;
       }
       const a = acct, small = a.balances.filter((b) => b.asset !== 'USDT' && !((b.usdt || 0) >= 1)).length;
@@ -201,7 +295,7 @@
             ${small ? `<label class="small muted"><input type="checkbox" id="bn-dust" ${hideDust ? 'checked' : ''}> 1 USDT altını gizle (${small})</label>` : ''}</div>
           <div class="tbl-wrap scroll" style="max-height:360px" id="bn-rows"></div>` : '<div class="empty">Hesapta bakiye yok.</div>'}
         ${a.can_trade ? '' : '<p class="down small">Binance bu hesapta işlem izni vermiyor.</p>'}`;
-      $('#bn-refresh').onclick = balances;
+      $('#bn-refresh').onclick = refreshAll;
       const q = $('#bn-bal-q');
       if (q) q.oninput = () => { balQ = q.value; rows(); };
       const d = $('#bn-dust');
@@ -215,8 +309,9 @@
       if (!box || !acct) return;
       const q = balQ.trim().toUpperCase();
       const list = acct.balances.filter((b) => (q ? b.asset.includes(q) : !(hideDust && b.asset !== 'USDT' && !((b.usdt || 0) >= 1))));
+      const mine = botQty(shown);
       box.innerHTML = list.length ? `<table class="tbl"><tr><th>Varlık</th><th>Serbest</th><th>Emirde</th><th>Değer</th><th></th></tr>
-        ${list.map((b) => `<tr><td><b>${esc(b.asset)}</b></td><td class="num">${qtyTxt(b.free)}</td><td class="num">${b.locked ? qtyTxt(b.locked) : ''}</td>
+        ${list.map((b) => `<tr><td><b>${esc(b.asset)}</b></td><td class="num">${qtyTxt(b.free)}${mine[b.asset] ? `<div class="muted small" title="Botlarının aldığı ve yönettiği miktar">botlarda ${qtyTxt(mine[b.asset])}</div>` : ''}</td><td class="num">${b.locked ? qtyTxt(b.locked) : ''}</td>
           <td class="num">${b.usdt !== null ? usd(b.usdt) : '<span class="muted">–</span>'}</td>
           <td class="bn-act">${b.pair ? `<button class="btn sm" data-buy="${esc(b.asset)}">Al</button><button class="btn sm" data-sell="${esc(b.asset)}"${b.free > 0 ? '' : ' disabled'}>Sat</button>`
             : b.asset === 'USDT' ? '' : '<span class="muted small" title="Bu ağda bu coinin USDT paritesi yok">parite yok</span>'}</td></tr>`).join('')}</table>`
@@ -231,8 +326,10 @@
       if (!sym) return;
       sym.value = `${asset}USDT`;
       setSide(s);
-      $('#bn-all').checked = s === 'sell';
-      $('#bn-amt').disabled = s === 'sell';
+      // "sell all" starts ticked, unless the whole free balance is the bots' (then nothing would be sold)
+      const h = held(asset), bq = botQty(shown)[asset] || 0;
+      $('#bn-all').checked = s === 'sell' && !(h && bq >= h.free);
+      $('#bn-amt').disabled = $('#bn-all').checked;
       $('#bn-amt').value = '';
       orderInfo();
       sym.closest('.card')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -247,7 +344,7 @@
           <div class="seg" id="bn-side"><button data-v="buy" class="on">Al</button><button data-v="sell">Sat</button></div>
           <input type="number" class="field" id="bn-amt" placeholder="Tutar (USDT)" min="0" step="0.01">
           <div class="bn-pct" id="bn-pct">${[25, 50, 100].map((p) => `<button class="btn sm" data-p="${p}">%${p}</button>`).join('')}</div>
-          <label class="small muted" id="bn-all-l" hidden><input type="checkbox" id="bn-all"> Serbest bakiyenin hepsini sat</label>
+          <label class="small muted" id="bn-all-l" hidden><input type="checkbox" id="bn-all"> <span id="bn-all-t">Serbest bakiyenin hepsini sat</span></label>
           <div class="small muted" id="bn-info"></div>
           <button class="btn primary" id="bn-go">Emri gönder</button>
         </div>
@@ -270,10 +367,14 @@
       if (!box) return;
       const base = baseOf($('#bn-sym')?.value), h = base ? held(base) : null, parts = [];
       if (acct) parts.push(`Serbest USDT: <b class="num">${num(acct.free_usdt || 0, 2)}</b>`);
+      const bq = base ? botQty(shown)[base] || 0 : 0;
       if (base && acct) {
         parts.push(h && h.free > 0 ? `Serbest ${esc(base)}: <b class="num">${qtyTxt(h.free)}</b>${h.price ? ` ≈ ${usd(h.free * h.price)}` : ''}` : `Hesapta ${esc(base)} yok`);
+        if (bq) parts.push(`botlarında ${qtyTxt(bq)} (satışa dahil edilmez)`);
         if (!hasPair(base)) parts.push(`<span class="down">Bu ağda ${esc(base)}USDT paritesi yok</span>`);
       }
+      const t = $('#bn-all-t');
+      if (t) t.textContent = bq ? 'Botlara ait olmayan serbest bakiyenin hepsini sat' : 'Serbest bakiyenin hepsini sat';
       box.innerHTML = parts.join(' · ');
     }
 
@@ -302,10 +403,11 @@
       $$('#bn-pct button').forEach((b) => (b.onclick = () => {
         const p = Number(b.dataset.p), base = baseOf(sym.value), h = base ? held(base) : null;
         if (side === 'sell') {
-          if (!h || !(h.free > 0) || !h.price) { toast(base ? `Hesapta satılacak ${base} yok` : 'Önce bir coin seç'); return; }
+          const own = h ? Math.max(0, h.free - (botQty(shown)[base] || 0)) : 0;      // the bots' coins are not offered
+          if (!h || !(own > 0) || !h.price) { toast(base ? `Hesapta satılacak (botlarına ait olmayan) ${base} yok` : 'Önce bir coin seç'); return; }
           if (p === 100) { $('#bn-all').checked = true; $('#bn-amt').disabled = true; $('#bn-amt').value = ''; return; }
           $('#bn-all').checked = false; $('#bn-amt').disabled = false;
-          $('#bn-amt').value = (Math.floor(h.free * h.price * p) / 100).toFixed(2);
+          $('#bn-amt').value = (Math.floor(own * h.price * p) / 100).toFixed(2);
         } else {
           if (!acct || !(acct.free_usdt > 0)) { toast('Serbest USDT yok'); return; }
           $('#bn-amt').value = (Math.floor(acct.free_usdt * p) / 100).toFixed(2);
@@ -321,12 +423,20 @@
         if (!confirm(`${net === 'live' ? 'GERÇEK HESAPTA ' : 'Deneme ağında '}piyasa emri verilecek.\n\n${what}\n\nOnaylıyor musun?`)) return;
         const btn = $('#bn-go');
         btn.disabled = true;
-        try {
-          const r = await api('/exchange/order', { method: 'POST', body: JSON.stringify({ network: net, symbol, side, quote_usdt: all ? null : amt, all }) });
-          toast(`${r.side === 'buy' ? 'Alındı' : 'Satıldı'}: ${qtyTxt(r.qty)} ${base} · ${usd(r.quote)}`);
-          $('#bn-amt').value = '';
-          render();
-        } catch (e) { toast(e.message); btn.disabled = false; }
+        const send = (override) => api('/exchange/order', { method: 'POST', body: JSON.stringify({ network: net, symbol, side, quote_usdt: all ? null : amt, all, ...(override ? { override_bots: true } : {}) }) });
+        await acts(async () => {
+          try {
+            let r;
+            try { r = await send(false); } catch (e) {
+              // the sale would take coins a bot holds: said, and done only if the visitor says so again
+              if (e.status !== 409 || side !== 'sell' || !confirm(`${e.message}\n\nYine de botların payı dahil satılsın mı?`)) throw e;
+              r = await send(true);
+            }
+            toast(`${r.side === 'buy' ? 'Alındı' : 'Satıldı'}: ${qtyTxt(r.qty)} ${base} · ${usd(r.quote)}`);
+            $('#bn-amt').value = '';
+            await render();
+          } catch (e) { toast(e.message); btn.disabled = false; }
+        });
       };
     }
 
@@ -372,20 +482,25 @@
       try { h = await api(`/exchange/bots/${id}/history`); } catch (e) { box.innerHTML = `<div class="empty small">${esc(e.message)}</div>`; return; }
       const pf = h.perf;
       const dec = h.decisions || [];
+      const asked = dec.filter((d) => d.kind !== 'gate').length;
       const ord = h.orders || [];
       const cid = `bn-chart-${id}`;
+      // after a resume from a stop-loss the stop is measured from the cash left; the gain still from the first budget
+      const rebased = h.stop_base_usdt !== undefined && Math.abs(h.stop_base_usdt - h.budget_usdt) >= 0.01;
       box.innerHTML = `${pf ? `<div class="bn-stats small">
           <div class="stat"><div class="l">Değer</div><div class="v num">${usd(pf.value)}</div></div>
           <div class="stat"><div class="l">Kâr/zarar</div><div class="v num ${cls(pf.pnl)}">${sgnPct(pf.pnl_pct)}</div></div>
           <div class="stat"><div class="l">Al-tut (eşit)</div><div class="v num ${cls(pf.hold_pct)}">${sgnPct(pf.hold_pct)}</div></div>
           <div class="stat"><div class="l">En büyük düşüş</div><div class="v num ${pf.max_drawdown_pct ? 'down' : ''}">${pf.max_drawdown_pct ? `-%${num(pf.max_drawdown_pct, 2)}` : '%0'}</div></div></div>
-        <div class="small muted">Gerçekleşen ${h.filled.orders} emir, toplam ${usd(h.filled.volume_usdt, 0)} işlem hacmi (Binance her işlemde yaklaşık %0,1 komisyon alır). Bütçe ${usd(h.budget_usdt)}.</div>
+        <div class="small muted">Gerçekleşen ${h.filled.orders} emir, toplam ${usd(h.filled.volume_usdt, 0)} işlem hacmi (Binance her işlemde yaklaşık %0,1 komisyon alır). Bütçe ${usd(h.budget_usdt)}${rebased ? `; zarar durdur ile durduktan sonra ${h.rebased_at ? `${fdate(h.rebased_at, true)} tarihinde ` : ''}yeniden başlatıldı; zarar durdur artık ${usd(h.stop_base_usdt)} üzerinden ölçülüyor (kâr/zarar ilk bütçeye göre)` : ''}.</div>
         <div style="height:200px;margin-top:8px"><canvas id="${cid}"></canvas></div>`
         : '<div class="small muted">Henüz değer kaydı yok: motor botun değerini 15 dakikada bir yazar.</div>'}
-        ${dec.length ? `<details style="margin-top:8px" open><summary class="small">Grok'un son kararları (${dec.length}) · bekle kararları dahil</summary>
+        ${dec.length ? `<details style="margin-top:8px" open><summary class="small">Grok'un son kararları (${asked}) · bekle kararları dahil${h.gated ? ` · ${h.gated} mumda Grok'a sorulmadı` : ''}</summary>
           <table class="tbl flat small"><tr><th>Mum</th><th>Hedef</th><th>Güven</th><th>Gerekçe</th></tr>
-          ${dec.map((d) => `<tr><td class="num">${barTime(d.at)}</td><td>${d.targets ? weightsTxt(d.targets) : '–'}</td>
-            <td class="num">${d.confidence !== null && d.confidence !== undefined ? `%${num(d.confidence * 100, 0)}` : '–'}</td><td class="wrap muted">${esc(d.reason || '')}</td></tr>`).join('')}</table></details>` : ''}
+          ${dec.map((d) => (d.kind === 'gate'
+            ? `<tr class="bn-gated"><td class="num muted">${d.n > 1 ? `${barTime(d.from)} – ${barTime(d.at)}` : barTime(d.at)}</td><td colspan="3" class="wrap muted">${esc(gateText(d.n))}</td></tr>`
+            : `<tr><td class="num">${barTime(d.at)}</td><td>${d.targets ? weightsTxt(d.targets) : '–'}</td>
+            <td class="num">${d.confidence !== null && d.confidence !== undefined ? `%${num(d.confidence * 100, 0)}` : '–'}</td><td class="wrap muted">${esc(d.reason || '')}</td></tr>`)).join('')}</table></details>` : ''}
         ${ord.length ? `<details style="margin-top:8px"><summary class="small">Botun emirleri (${ord.length})</summary>
           <table class="tbl flat small"><tr><th>Zaman</th><th>Parite</th><th>Yön</th><th>Miktar</th><th>Tutar</th><th>Fiyat</th><th>Durum</th></tr>
           ${ord.map((o) => `<tr><td>${ftime(o.created_at)}</td><td>${esc(o.symbol)}</td><td class="${o.side === 'buy' ? 'up' : 'down'}">${o.side === 'buy' ? 'al' : 'sat'}</td>
@@ -420,7 +535,8 @@
       const st = isStopped(b) ? ['zarar durdur', 'neg'] : (status[b.status] || [b.status, '']);
       const mode = b.mode || 'daily', sec = b.interval === '1s';
       const pos = b.positions.map((p) => `${esc(p.symbol.replace(/USDT$/, ''))} ${qtyTxt(p.qty)}`).join(' · ');
-      const limits = [b.stop_loss_pct && mode !== 'daily' ? `zarar durdur %${num(b.stop_loss_pct, decimals(b.stop_loss_pct))}` : '', mode !== 'daily' ? `günde en çok ${b.max_trades_day} emir` : ''].filter(Boolean).join(' · ');
+      const rebased = b.stop_base_usdt !== undefined && Math.abs(b.stop_base_usdt - b.budget_usdt) >= 0.01;      // resumed after a stop-loss
+      const limits = [b.stop_loss_pct && mode !== 'daily' ? `zarar durdur %${num(b.stop_loss_pct, decimals(b.stop_loss_pct))}${rebased ? ` (${usd(b.stop_base_usdt)} üzerinden)` : ''}` : '', mode !== 'daily' ? `günde en çok ${b.max_trades_day} emir` : ''].filter(Boolean).join(' · ');
       const ticks = b.ticks || [];
       return `<div class="bn-bot" data-id="${b.id}"><div class="bn-bot-h"><b>${esc(b.name)}</b> <span class="pill ${st[1]}">${st[0]}</span>
           <span class="pill">${MODE_TXT[mode] || esc(mode)}${b.interval ? ` · ${IV[b.interval] || esc(b.interval)}` : ''}</span>
@@ -449,7 +565,7 @@
 
     function botsCard(bots, limits, n, engine) {
       const ivs = (list) => list.map((i) => IV[i] || i).join(', ');
-      return `<div class="card-head"><h2>Botlar</h2><span class="hint">en çok ${limits.bots} bot (${limits.ai_bots ?? 2}'si Grok) · bot başına en çok ${limits.symbols} parite</span></div>
+      return `<div class="card-head"><h2>Botlar</h2><span class="hint">en çok ${limits.bots} bot (${limits.ai_bots ?? 2}'si Grok) · bot başına en çok ${limits.symbols} parite · <span id="bn-upd"></span></span></div>
         ${engineLine(engine, bots)}
         <p class="muted small" style="margin-top:6px">Bir bot kendi bütçesini stratejinin istediği dağılıma getirir: önce satar, sonra kalan parayla alır. Yalnızca kendi aldığı coinleri satar;
           senin önceden tuttuklarına dokunmaz. <b>Günlük</b> bot Strateji Laboratuvarı'ndaki stratejini her gün Türkiye saatiyle 03:50'de kapanan günlük muma göre çalıştırır.
@@ -479,17 +595,21 @@
           <p class="muted small" id="bn-new-help"></p></details>`;
     }
 
-    // a bot's own buttons: pause or resume, sell everything and pause, delete
-    function wireBotActions(bots) {
-      $$('.bn-bot .bn-hist-d').forEach((d) => d.addEventListener('toggle', () => {
-        if (d.open) loadHistory(d.querySelector('.bn-hist'), d.closest('.bn-bot').dataset.id);
-      }));
-      $$('.bn-bot [data-act]').forEach((b) => (b.onclick = async () => {
+    // a bot's own buttons: pause or resume, sell everything and pause, delete. The bot is looked up when the button is
+    // pressed, in the last answer (shown): a bot that bought in the background since is asked about its coins.
+    function wireBotActions() {
+      $$('.bn-bot .bn-hist-d').forEach((d) => {
+        if (d.dataset.wired) return;
+        d.dataset.wired = '1';
+        d.addEventListener('toggle', () => { if (d.open) loadHistory(d.querySelector('.bn-hist'), d.closest('.bn-bot').dataset.id); });
+      });
+      $$('.bn-bot [data-act]').forEach((b) => (b.onclick = () => acts(async () => {
         const id = b.closest('.bn-bot').dataset.id, act = b.dataset.act;
-        const bot = bots.find((x) => String(x.id) === id);
+        const bot = shown.find((x) => String(x.id) === id);
+        if (!bot) return;
         let body = {};
         if (act === 'sell' && !confirm(`${net === 'live' ? 'GERÇEK HESAPTA ' : ''}"${bot.name}" botunun aldığı bütün coinler piyasa fiyatından satılacak ve bot duraklayacak. Onaylıyor musun?`)) return;
-        if (act === 'resume' && isStopped(bot) && !confirm(`"${bot.name}" zarar durdur ile durmuştu. Sürdürürsen zarar durdur sınırı botun şu anki nakdine göre yeniden hesaplanır. Sürdürülsün mü?`)) return;
+        if (act === 'resume' && isStopped(bot) && !confirm(`"${bot.name}" zarar durdur ile durmuştu. Sürdürürsen zarar durdur sınırı botun şu anki nakdine göre yeniden hesaplanır; kâr/zarar ilk bütçeye göre gösterilmeye devam eder. Sürdürülsün mü?`)) return;
         if (act === 'delete') {
           if (!confirm(`"${bot.name}" botu silinsin mi?`)) return;
           if (bot.positions.length) {
@@ -505,12 +625,12 @@
             toast(`${ok} satış yapıldı${bad.length ? `; ${bad.length} olmadı: ${bad[0].error}` : ''}`);
           }
         } catch (e) { toast(e.message); }
-        render();
-      }));
+        await render();
+      })));
     }
 
     async function wireBots(bots, limits, engine) {
-      wireBotActions(bots);
+      wireBotActions();
       const f = $('#bn-bot-form');
       if (!f) return;
       let mode = 'daily', strategies = null, chips = [];
@@ -613,12 +733,14 @@
         if (mode === 'ai') Object.assign(body, { prompt: f.prompt.value, news: f.news.checked, name: f.bot_name.value.trim() });
         const btn = f.querySelector('button[type=submit]');
         btn.disabled = true;
-        try {
-          await api('/exchange/bots', { method: 'POST', body: JSON.stringify(body) });
-          toast(mode === 'daily' ? 'Bot başladı: ilk çalışma bu gece 03:50\'de'
-            : `Bot başladı: ilk sinyal bir sonraki mum kapanınca${engine?.alive ? '' : ' (canlı motor şu an çalışmıyor)'}`);
-          render();
-        } catch (err) { toast(err.message); btn.disabled = false; }
+        await acts(async () => {
+          try {
+            await api('/exchange/bots', { method: 'POST', body: JSON.stringify(body) });
+            toast(mode === 'daily' ? 'Bot başladı: ilk çalışma bu gece 03:50\'de'
+              : `Bot başladı: ilk sinyal bir sonraki mum kapanınca${engine?.alive ? '' : ' (canlı motor şu an çalışmıyor)'}`);
+            await render();
+          } catch (err) { toast(err.message); btn.disabled = false; }
+        });
       };
     }
 

@@ -213,9 +213,11 @@ final class Binance
 
     /**
      * What an order's answer means for the account (pure; tested): the coin received or given (net of a fee taken in
-     * the coin), the quote currency paid or received (net of a fee taken in it), and the average price.
+     * the coin), the quote currency paid or received (net of a fee taken in it), and the average price. A fee taken in a
+     * third coin (BNB) is given apart, as text for the order's note and as amounts per coin (fee_assets) for the caller
+     * to price (TradeBots::place).
      * @param array<string,mixed> $order
-     * @return array{qty:float, quote:float, price:float, fee_other:string}
+     * @return array{qty:float, quote:float, price:float, fee_other:string, fee_assets:array<string,float>}
      */
     public static function fillOf(array $order, string $base, string $quote): array
     {
@@ -237,6 +239,7 @@ final class Binance
         $buy = ($order['side'] ?? 'BUY') === 'BUY';
         return ['qty' => $buy ? $qty - $feeBase : $qty, 'quote' => $buy ? $q + $feeQuote : $q - $feeQuote,
                 'price' => $qty > 0 ? $q / $qty : 0.0,
-                'fee_other' => implode(', ', array_map(fn($k, $v) => rtrim(rtrim(number_format($v, 8, '.', ''), '0'), '.') . " $k", array_keys($other), $other))];
+                'fee_other' => implode(', ', array_map(fn($k, $v) => rtrim(rtrim(number_format($v, 8, '.', ''), '0'), '.') . " $k", array_keys($other), $other)),
+                'fee_assets' => $other];
     }
 }
